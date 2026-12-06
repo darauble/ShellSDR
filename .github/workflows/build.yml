@@ -1,6 +1,8 @@
 # Builds the x64 and arm64 release tarballs and .deb packages with the same container build as
 # `tools/dev build` and `tools/dev deb` (libfax and libdbldrm from assets/lib/<arch>/), and
-# installs the .deb on Ubuntu 24.04, Ubuntu 26.04 and Debian 13. Builds the Windows network
+# installs the .deb on Ubuntu 24.04, Ubuntu 26.04 and Debian 13. The two libraries are built
+# from their own repositories at the release tag named below (FAX_REF, DRM_REF): change a tag
+# to put a newer library into the packages. Builds the Windows network
 # client (`tools/dev build release win64`: the NSIS installer and the portable zip, spec 56)
 # and installs, runs and uninstalls it on Windows.
 #   push to main/master   -> tarballs and .debs downloadable as workflow-run artifacts
@@ -15,6 +17,12 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # libfax.so.1, the FAX type: https://github.com/darauble/radio_fax_decoder
+  FAX_REF: v1.3.0
+  # libdbldrm.so.1 (DBL-DRM 1.0.0), the DRM type: https://github.com/darauble/DBL-DRM
+  DRM_REF: v1.0.0
 
 jobs:
   build:
@@ -47,8 +55,30 @@ jobs:
           key: docker-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'docker/Dockerfile.build') }}
           restore-keys: docker-${{ matrix.arch }}-
 
+      # The VFO-type libraries' sources; tools/dev builds them in the same container first.
+      - uses: actions/checkout@v4
+        with:
+          repository: darauble/radio_fax_decoder
+          ref: ${{ env.FAX_REF }}
+          path: .deps/FAX
+      - uses: actions/checkout@v4
+        with:
+          repository: darauble/DBL-DRM
+          ref: ${{ env.DRM_REF }}
+          path: .deps/DBL-DRM
+
       - name: Build and pack
+        env:
+          FAX_DIR: ${{ github.workspace }}/.deps/FAX
+          DRM_DIR: ${{ github.workspace }}/.deps/DBL-DRM
         run: tools/dev build release ${{ matrix.arch }}
+
+      # A package without them would still build (those types unavailable): fail instead.
+      - name: Check the FAX and DRM libraries are packed
+        run: |
+          tar tzf dist/shellsdr-*-${{ matrix.arch }}.tar.gz > contents.txt
+          grep -x 'lib/shellsdr/libfax.so.1' contents.txt
+          grep -x 'lib/shellsdr/libdbldrm.so.1' contents.txt
 
       - name: Debian package
         run: tools/dev deb ${{ matrix.arch }}
@@ -86,6 +116,8 @@ jobs:
           shellsdr --version
           shellsdr-client --version
           ls /usr/lib/shellsdr
+          test -f /usr/lib/shellsdr/libfax.so.1
+          test -f /usr/lib/shellsdr/libdbldrm.so.1
           ! ldd /usr/bin/shellsdr /usr/bin/shellsdr-client /usr/lib/shellsdr/*.so* | grep 'not found'
       - name: Resolve the arm64 package's dependencies
         run: |
