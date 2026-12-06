@@ -1,0 +1,15 @@
+{
+  "name": "Default",
+  "text": "#FFFFFF",
+  "background": "#000000",
+  "opacity": 90,
+  "other": "#A0A0A0",
+  "types": {
+    "amateur": "#E04848",
+    "aviation": "#48C048",
+    "broadcast": "#4878E8",
+    "marine": "#30C0C0",
+    "military": "#D8C030",
+    "satellite": "#C058C8"
+  }
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ShellSDR Client
+GenericName=SDR remote viewer
+Comment=A window into a ShellSDR that shares its screen
+Exec=shellsdr-client
+Icon=shellsdr
+Terminal=false
+Categories=AudioVideo;Audio;HamRadio;Network;
+Keywords=SDR;radio;remote;client;
+StartupWMClass=shellsdr-client

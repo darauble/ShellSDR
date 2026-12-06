@@ -6,6 +6,10 @@
 //! `[Open] [Up] [Home] [Path…] [WAV only] [Cancel]` ("no hidden shortcuts":
 //! the keys are accelerators for these). The model touches the file system
 //! only to list a folder and read a header, so it is tested on a temp dir.
+//!
+//! The same dialog chooses a folder (0.4.42, a folder prompt's
+//! `[Browse…]`): only folders are listed, `[Select]` takes the highlighted
+//! folder (or the shown one when the cursor is on `../`), no filter button.
 
 use std::path::{Path, PathBuf};
 
@@ -57,8 +61,9 @@ impl BrowserButton {
         BrowserButton::Cancel,
     ];
 
-    fn label(self, show_all: bool) -> &'static str {
+    fn label(self, show_all: bool, folders: bool) -> &'static str {
         match self {
+            BrowserButton::Open if folders => "[Select]",
             BrowserButton::Open => "[Open]",
             BrowserButton::Up => "[Up]",
             BrowserButton::Home => "[Home]",
@@ -82,7 +87,7 @@ pub enum BrowserFocus {
 pub enum Outcome {
     /// Nothing for the app (navigation happened inside the dialog).
     Stay,
-    /// Load this file.
+    /// Load this file (the chosen folder when choosing a folder).
     Choose(PathBuf),
     /// Switch to the typed-path prompt, starting in this folder.
     TypePath(PathBuf),
@@ -108,6 +113,8 @@ pub struct FileBrowser {
     pub details: String,
     /// Rows the list showed in the last draw (for paging).
     pub page: usize,
+    /// Choosing a folder: only folders listed, `[Select]` returns one.
+    pub folders: bool,
 }
 
 /// The user's home folder, if known.
@@ -192,6 +199,7 @@ impl FileBrowser {
             error: None,
             details: String::new(),
             page: 10,
+            folders: false,
         };
         let mut candidates: Vec<PathBuf> = dir.ancestors().map(Path::to_path_buf).collect();
         candidates.extend(home_dir());
@@ -206,12 +214,69 @@ impl FileBrowser {
         b
     }
 
+    /// Open for choosing a folder: in `path`'s parent with the cursor on it
+    /// when it is a folder (so `[Select]` keeps it), else in its nearest
+    /// existing ancestor, else home (in it when `path` is empty).
+    pub fn open_folder(path: &Path) -> Self {
+        let mut b = Self::open(Path::new("/"), None);
+        b.folders = true;
+        b.button = BrowserButton::Open;
+        if path.as_os_str().is_empty()
+            && let Some(h) = home_dir()
+            && b.enter(&h).is_ok()
+        {
+            return b;
+        }
+        let candidates: Vec<PathBuf> = path
+            .ancestors()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .chain(home_dir())
+            .chain(std::iter::once(PathBuf::from("/")))
+            .collect();
+        for d in candidates {
+            if d.is_dir() {
+                match (d.parent(), d.file_name()) {
+                    (Some(parent), Some(name)) if b.enter(parent).is_ok() => {
+                        b.select_name(&name.to_string_lossy());
+                    }
+                    _ => {
+                        let _ = b.enter(&d);
+                    }
+                }
+                break;
+            }
+        }
+        b.refresh_details();
+        b
+    }
+
+    /// The folder `[Select]` returns: the highlighted folder, else the
+    /// shown one.
+    pub fn folder_choice(&self) -> PathBuf {
+        match self.selected() {
+            Some(e) if e.kind == EntryKind::Dir => self.dir.join(&e.name),
+            _ => self.dir.clone(),
+        }
+    }
+
+    /// The buttons shown (no filter when choosing a folder).
+    pub fn buttons(&self) -> Vec<BrowserButton> {
+        BrowserButton::ALL
+            .into_iter()
+            .filter(|b| !(self.folders && *b == BrowserButton::Filter))
+            .collect()
+    }
+
     /// List `dir` and make it current (cursor on the first real entry).
     /// On failure the current listing is kept and the error is shown.
     pub fn enter(&mut self, dir: &Path) -> Result<(), String> {
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         match list_dir(&dir, self.show_all) {
-            Ok(entries) => {
+            Ok(mut entries) => {
+                if self.folders {
+                    entries.retain(|e| e.kind != EntryKind::File);
+                }
                 self.dir = dir;
                 self.entries = entries;
                 self.cursor = usize::from(
@@ -325,6 +390,7 @@ impl FileBrowser {
     pub fn press(&mut self, b: BrowserButton) -> Outcome {
         self.button = b;
         match b {
+            BrowserButton::Open if self.folders => return Outcome::Choose(self.folder_choice()),
             BrowserButton::Open => return self.activate(),
             BrowserButton::Up => self.up(),
             BrowserButton::Home => self.home(),
@@ -337,7 +403,7 @@ impl FileBrowser {
 
     /// Select the previous/next button (wraps).
     pub fn step_button(&mut self, dir: i32) {
-        let all = BrowserButton::ALL;
+        let all = self.buttons();
         let i = all.iter().position(|b| *b == self.button).unwrap_or(0) as i32;
         self.button = all[(i + dir).rem_euclid(all.len() as i32) as usize];
     }
@@ -367,6 +433,10 @@ impl FileBrowser {
 
     /// Recompute the details line for the selected entry.
     fn refresh_details(&mut self) {
+        if self.folders {
+            self.details = format!("Select: {}", self.folder_choice().display());
+            return;
+        }
         self.details = match self.selected() {
             None => "(empty folder)".to_string(),
             Some(e) => match e.kind {
@@ -481,7 +551,11 @@ pub fn render_browser(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.border_style(true))
-        .title("Open baseband WAV");
+        .title(if b.folders {
+            "Choose a folder"
+        } else {
+            "Open baseband WAV"
+        });
     let inner = block.inner(rect);
     block.render(rect, buf);
     // Rows: folder, list..., details, buttons.
@@ -503,7 +577,14 @@ pub fn render_browser(
         let Some(e) = b.entries.get(i) else {
             if i == 0 {
                 rows.push(vec![(
-                    Span::styled("(no WAV files here)", theme.dim_style()),
+                    Span::styled(
+                        if b.folders {
+                            "(no folders here)"
+                        } else {
+                            "(no WAV files here)"
+                        },
+                        theme.dim_style(),
+                    ),
                     None,
                 )]);
             } else {
@@ -534,17 +615,21 @@ pub fn render_browser(
     }
     let details = match &b.error {
         Some(e) => Span::styled(tail(e, iw), Style::default().fg(theme.accent)),
+        None if b.folders => Span::styled(tail(&b.details, iw), theme.dim_style()),
         None => Span::styled(head(&b.details, iw), theme.dim_style()),
     };
     rows.push(vec![(details, None)]);
     let mut br: Vec<Tagged> = Vec::new();
-    for (k, btn) in BrowserButton::ALL.iter().enumerate() {
+    for (k, btn) in b.buttons().iter().enumerate() {
         if k > 0 {
             br.push((Span::raw(" "), None));
         }
         let sel = b.focus == BrowserFocus::Buttons && b.button == *btn;
         br.push((
-            Span::styled(btn.label(b.show_all), theme.field_style(sel, false)),
+            Span::styled(
+                btn.label(b.show_all, b.folders),
+                theme.field_style(sel, false),
+            ),
             Some(HitTarget::BrowserButton(*btn)),
         ));
     }
@@ -566,6 +651,32 @@ pub fn render_browser(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choosing_a_folder_lists_folders_and_selects_the_highlighted_one() {
+        let root = tree("folders").canonicalize().unwrap();
+        let mut b = FileBrowser::open_folder(&root.join("sub"));
+        assert_eq!(b.dir, root, "at the parent");
+        assert_eq!(b.selected().unwrap().name, "sub");
+        let names: Vec<&str> = b.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["..", "Beta", "sub"], "folders only");
+        assert!(!b.buttons().contains(&BrowserButton::Filter));
+        assert_eq!(
+            b.press(BrowserButton::Open),
+            Outcome::Choose(root.join("sub"))
+        );
+        assert!(b.details.ends_with("sub"), "{}", b.details);
+        b.select_name("..");
+        assert_eq!(b.folder_choice(), root, "on ../: the shown folder");
+        // a folder that is not there: its nearest existing ancestor
+        let b = FileBrowser::open_folder(&root.join("nope").join("deeper"));
+        assert_eq!(b.dir, root.parent().unwrap());
+        assert_eq!(
+            b.selected().unwrap().name,
+            root.file_name().unwrap().to_string_lossy()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// A temp tree: sub/ (with x.wav), Beta/, .hidden/, a.wav (a real I/Q
     /// file), B.WAV, notes.txt, .secret.wav.

@@ -216,6 +216,21 @@ mod tests {
     }
 
     #[test]
+    fn a_literal_z_marks_the_utc_time() {
+        let name = expand("$y$M$d-$h$m$sZ_$t_$f", &fields(RecKind::Baseband));
+        assert_eq!(name, "20261105-134029Z_baseband_13264000Hz");
+        assert_eq!(
+            crate::source::file::center_from_name(&format!("{name}.wav")),
+            Some(13_264_000)
+        );
+        let tz = jiff::tz::TimeZone::get("Europe/Vilnius").unwrap();
+        assert_eq!(
+            crate::dsc::time::base_time_from_name(&name, &tz),
+            Some((1_793_886_029, 0))
+        );
+    }
+
+    #[test]
     fn unknown_tokens_and_trailing_dollar_stay_literal() {
         assert_eq!(expand("x$q$$t", &fields(RecKind::Native)), "x$q$audio");
     }

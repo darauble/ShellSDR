@@ -63,6 +63,7 @@ impl UtcNow {
 /// The local wall-clock time as HHMM, in the system time zone (the C
 /// library's `localtime_r`, so `TZ` and `/etc/localtime` are honored).
 /// `None` if the conversion fails.
+#[cfg(unix)]
 pub fn local_hhmm_now() -> Option<u16> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     let t = libc::time_t::try_from(now).ok()?;
@@ -76,6 +77,13 @@ pub fn local_hhmm_now() -> Option<u16> {
         tm
     };
     Some((tm.tm_hour * 100 + tm.tm_min) as u16)
+}
+
+/// The same elsewhere (Windows): from jiff's system time zone.
+#[cfg(not(unix))]
+pub fn local_hhmm_now() -> Option<u16> {
+    let z = jiff::Zoned::now();
+    Some((z.hour() as u16) * 100 + z.minute() as u16)
 }
 
 /// "HH:MM" for an HHMM value.
@@ -325,7 +333,36 @@ pub struct BookmarkList {
     pub name: String,
     /// Whether this list's bookmarks are drawn on the strip.
     pub show_on_strip: bool,
+    /// The list's color (`#RRGGBB`, as SDR++'s Bookmark Manager): its
+    /// bookmarks' labels on the strip; none: the theme's text color.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     pub bookmarks: Vec<Bookmark>,
+}
+
+/// The colors a list can take: (name, `#RRGGBB`). Readable on dark and
+/// light backgrounds.
+pub const LIST_COLORS: [(&str, &str); 10] = [
+    ("Red", "#E05050"),
+    ("Orange", "#E09030"),
+    ("Yellow", "#D0C040"),
+    ("Green", "#50C050"),
+    ("Cyan", "#40C0C0"),
+    ("Blue", "#5080E0"),
+    ("Purple", "#A060E0"),
+    ("Pink", "#E070B0"),
+    ("Brown", "#A07040"),
+    ("White", "#E0E0E0"),
+];
+
+/// `#RRGGBB` as RGB; None when malformed.
+pub fn parse_color(s: &str) -> Option<(u8, u8, u8)> {
+    let h = s.trim().strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let c = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some((c(0)?, c(2)?, c(4)?))
 }
 
 impl Default for BookmarkList {
@@ -339,6 +376,7 @@ impl BookmarkList {
         Self {
             name: name.into(),
             show_on_strip: true,
+            color: None,
             bookmarks: Vec::new(),
         }
     }
@@ -716,7 +754,7 @@ mod tests {
         s.lists[0].bookmarks.push(Bookmark {
             name: "NAVTEX 518".into(),
             frequency_hz: 156_525_000,
-            vfo_type: "NAVTEX".into(),
+            vfo_type: "ALE".into(),
             settings: serde_json::json!({"channel": 70, "format": "VHF"})
                 .as_object()
                 .unwrap()
@@ -873,11 +911,11 @@ mod tests {
     #[test]
     fn an_unknown_type_is_inert_but_kept() {
         let b = Bookmark {
-            vfo_type: "NAVTEX".into(),
+            vfo_type: "ALE".into(),
             ..Bookmark::default()
         };
         assert!(b.type_def().is_none());
-        assert_eq!(b.summary(), "?NAVTEX");
+        assert_eq!(b.summary(), "?ALE");
         assert_eq!(b.bandwidth(), 0.0);
         assert!(b.voice_settings().is_none());
     }

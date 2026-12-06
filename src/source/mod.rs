@@ -15,6 +15,7 @@
 pub mod file;
 mod mock;
 pub mod model;
+#[cfg_attr(not(feature = "soapy"), path = "soapy_none.rs")]
 pub mod soapy;
 
 pub use mock::MockSource;

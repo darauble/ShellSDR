@@ -1,9 +1,22 @@
 # ShellSDR
 
-A terminal (TUI) software-defined-radio receiver and recorder for Linux, optimized to run on an old **Raspberry Pi 3** (1 GB RAM). It talks to SDR hardware through **SoapySDR** (primary target: an **SDRplay RSPduo**), demodulates audio (**NFM/WFM/AM/DSB/USB/LSB/CW**), decodes maritime **DSC**, aircraft **HFDL** (ACARS, CPDLC, ADS-C), **weather fax** and **MFSK** text with pictures (RSID), shows a power spectrum and waterfall, keeps bookmarks, records audio and baseband to WAV (also on a schedule), and plays back **SDR++/ShellSDR** baseband WAV files (baseband files have metadata saved in the RIFF Comment section). The UI is keyboard-first: every action has a visible control. Multiple simultaneous VFOs are planned (see `SPECIFICATION.md`).
+A terminal (TUI) software-defined-radio receiver and recorder for Linux, optimized to run on an old **Raspberry Pi 3** (1 GB RAM). It talks to SDR hardware through **SoapySDR** (primary target: an **SDRplay RSPduo**), demodulates audio (**NFM/WFM/AM/DSB/USB/LSB/CW**), decodes maritime **DSC**, aircraft **HFDL** (ACARS, CPDLC, ADS-C), **weather fax**, **MFSK** text with pictures (RSID) and **DRM** (Digital Radio Mondiale) broadcasts, shows a power spectrum and waterfall, keeps bookmarks, records audio and baseband to WAV (also on a schedule), and plays back **SDR++/ShellSDR** baseband WAV files (baseband files have metadata saved in the RIFF Comment section). The UI is keyboard-first: every action has a visible control. Up to four VFOs run at once inside the received band, each of any type, each decoding and recording on its own. A running ShellSDR can be shared and used from another machine, also from Windows with the **ShellSDR Client**.
 
+## At a glance
+- **A whole receiver station in a terminal:** spectrum, waterfall, band plan, bookmarks, the EiBi broadcast schedule, recording, a scheduler and a daily report. It runs over SSH, in tmux or on a Pi without a desktop, and is driven from the keyboard (every action also has a clickable control).
+- **Up to four VFOs at once** inside the received band, each of any type, each decoding and recording on its own: for example DSC, NAVTEX, HFDL and a voice channel at the same time from one RSPduo tuner.
+- **Decoders built in, working straight from the IQ:** the DSC, NAVTEX/SITOR-B, RTTY, Digital (MFSK with pictures and RSID), FAX, HFDL and DRM VFOs take their channel directly from the receiver's samples. There is no USB/LSB/AM demodulator in front of them, no virtual audio cable and no second program, and nothing to set except the frequency. Their messages are separated, enriched (station names and distances, ships, aircraft, the ITU NAVTEX stations) and kept in day files.
+- **HFDL across a whole band:** every HFDL channel of a band is decoded at once, each by two demodulators (about 6 % more frames than one).
+- **DRM tuned for weak signals:** the Dream receiver with fixes that keep its lock through short fades.
+- **Made for small single-board computers:** written in Rust and optimised for a Raspberry Pi 3 (1 GB RAM). Decoding from the IQ skips the audio stage, and the channelizer only halves the rate down to each VFO's channel; four VFOs at 2 MHz take about a fifth of one desktop core.
+- **Minimised baseband recording:** besides audio and the full baseband, a VFO can record only its own channel, shifted to the center and reduced to the lowest rate its decoder needs (for example 7.8 kHz for USB instead of 2 MHz). An overnight DSC or HFDL watch then takes megabytes instead of gigabytes. The WAV files carry their frequency in SDR++'s metadata format and play back in ShellSDR with the VFO restored.
+- **Unattended operation:** a scheduler (per VFO, named lists of jobs, "then return to" the previous tuning), a report of what was decoded with a midnight summary, an event hook for phone notifications and a read-only status page for your phone.
+- **A remote desktop for the radio:** a ShellSDR running unattended in a terminal (on the Pi, in tmux) can be shared. Another ShellSDR, or the **ShellSDR Client on Windows**, then shows its full screen and works it as if sitting at it, with its audio compressed by Opus, while the radio keeps recording and decoding where it is. The window version draws the spectrum, waterfalls and pictures at full pixel resolution. A headless server mode (`--serve`) streams the IQ instead.
+- **Open:** GPL v3 or later, with Debian packages for x86_64 and arm64.
 
-**ShellSDR** (0.1.x) running happily on **RSPDuo** with a [DSC Decoder](https://github.com/darauble/DSC-Decoder-Seed) on a **Raspberry Pi 3** in a [Twin Terminal Multiplexer](https://github.com/cosmos72/twin):
+**How it compares** (as found in December 2026): IQ-based DSC, NAVTEX and RTTY demodulators exist in [SDRangel](https://github.com/f4exb/sdrangel/wiki/Channel-Rx-plugins), and SDRangel's [File Sink](https://github.com/f4exb/sdrangel/tree/master/plugins/channelrx/filesink) records a single channel, decimated by at most a factor of two. Multi-mode decoding is otherwise mostly split across separate programs fed with audio ([MultiPSK](https://wiki.radioreference.com/index.php/HF_Software_Decoders), Dream, dumphfdl, fldigi) or done in a web receiver ([OpenWebRX](https://github.com/luarvique/openwebrx)). The terminal SDRs found ([sdrrat](https://github.com/qewer33/sdrrat/wiki), [spectrs](https://codeberg.org/Caigh/spectrs), [sdrtop](https://hackaday.io/project/206911-sdrtop), [TSDR](https://github.com/floens/tsdr)) listen to FM/AM/SSB or measure. I found no other program that combines these HF utility decoders in one terminal receiver with several VFOs, records each channel at its decoder's minimum rate, and can be taken over as a remote desktop while it runs unattended.
+
+**ShellSDR** (0.1.x) running happily on **RSPDuo** with a separate [DSC Decoder](https://github.com/darauble/DSC-Decoder-Seed) application on a **Raspberry Pi 3** in a [Twin Terminal Multiplexer](https://github.com/cosmos72/twin):
 
 ![Dual ShellSDR](screenshots/ShellSDR-Pi.png)
 
@@ -29,127 +42,113 @@ Another view of decoded messages with details (similar to DSC):
 
 HFDL Decoder specification and seed can be found [here](https://github.com/darauble/HFDL-ACARS-Decoder-Seed).
 
-## What is new in 0.4.8
-- **Pictures as pictures in the window:** in the window (`--gui`), FAX pictures, MFSK pictures and the MFSK waterfall are now painted at pixel resolution, like the spectrum and the waterfall, instead of the terminal's half blocks. This works in a window into a sharing ShellSDR too (the pictures travel compressed, at most twice a second), when both ShellSDRs are 0.4.8 or newer.
+**Several VFOs** (0.4.27-b): up to four VFOs of any type inside the received band, each decoding and recording on its own:
 
-## What is new in 0.4.7
-- **HFDL in the Report:** HFDL messages are counted live and from files, by severity, by station and by hour, with the frames that failed their check. Two new measures: **planes seen** (distinct aircraft heard) and **stations received** (distinct ground stations heard), for the day, the month and the lifetime, kept in `<profile>_seen_YYYY-MM.json` next to the other report files (live reception only). HFDL alerts go to the log (category `HFDL`): emergency and caution as warnings, watched aircraft as info; the hook gets emergency and caution alerts (`on HFDL alerts` in Settings, on by default). The panel, Today, Month, Lifetime and the midnight report show them.
+![Four VFOs on one band](screenshots/ShellSDR-Multi-VFO.png)
 
-## What is new in 0.4.6
-- **HFDL sensitivity:** each channel is demodulated twice with different settings and the copy of a frame that checks is kept. On five real recordings this decodes about 6% more frames than one demodulator (1058 against 999; dumphfdl 1040 on the same recordings), at about twice the receiver's CPU.
+**DRM** (0.4.10): Digital Radio Mondiale broadcasts, with the receiver's state, the services and their text:
 
-## What is new in 0.4.5
-- **HFDL in a VFO:** a new VFO type, `HFDL`, decodes every HFDL channel of a band at once (aeronautical HF data link: ACARS, CPDLC, ADS-C, MIAM and the link messages), live or from a baseband recording. Put the VFO on a band center and set its `Span` (280 kHz by default, enough for the widest band); the channels inside it are found from the ground-station table. `F9` > Tools > `Add HFDL band bookmarks` adds a bookmark list `HFDL` with the 13 band centers.
-- **The HFDL view** (Work Area, as the DSC view): the channels with their state (silent, activity, decoding), frames, errors and last frame; three tabs: **Messages** (time, severity, frequency, aircraft, flight, type, subject; details beside or below), **Aircraft** (ICAO address, registration, flight, type, last position and its distance, last frequency, messages; watched aircraft marked) and **Ground stations** (the system table with what was heard). Keys `F1` to `F9` as in the DSC view: save, views, watch, copy, details, search, follow, menu.
-- **Alerts:** emergency and caution content (keywords you can edit, CPDLC MAYDAY / PAN PAN, ADS-C emergency reports) and watched aircraft give a banner, the status bar mark, a bell and an optional desktop notification. Link traffic and the blocks of an ACARS message joined later are stored but hidden by default (`n`, `j`).
-- **Day files:** every message is stored, one NDJSON line per message (`YYYY-MM-DD.ndjson` in the VFO's `Messages` folder, the recordings folder by default), with what was known at reception; another ShellSDR writing the same folder shows up live.
-- **Your location** is now one setting for the whole program (`[location]` in the profile), used by DSC and HFDL for distances; a DSC location from an older profile is taken over once.
-- **Enrichment (optional):** name an aircraft file (OpenSky `aircraftDatabase.csv`), an airlines file (OpenFlights with a header) and an airports file (OurAirports `airports.csv`) in the Aircraft menu, and messages show the aircraft's type, operator, airline and route airports with distances. **Online lookups** at hexdb.io and adsbdb.com can be switched on separately (both off by default): aircraft and routes are asked at most once a second per service and cached (`lookup-cache.ndjson`) for display only.
-- A recording's center frequency is also read from names with `kHz` or `MHz` (`8902.5kHz`, `8.9025MHz`).
+![DRM view](screenshots/ShellSDR-DRM.png)
 
-## What is new in 0.4.4
-- **An application icon:** the window (`--gui`) shows the ShellSDR icon (`assets/icon/shell-sdr-icon.svg`, compiled in). Both packages install it (`share/icons/hicolor/scalable/apps/shellsdr.svg`) with menu entries in `share/applications/`: `ShellSDR` (the window, in a build with the GUI) and `ShellSDR (terminal)` (every build), so the desktop's menu and dock show the icon for either.
 
-## What is new in 0.4.3
-- **Compression you can see and change:** the Network source's `Audio` row is now `Compression` (Opus 16 to 96 kb/s, or Off: PCM). What a connection actually uses is shown on both ends: in a window's bar (`Audio [Opus 32 kb/s]`), in the status bar of a running headless stream (`Network: Opus 32 kb/s`), and on the sharing ShellSDR in the viewer line and its status bar (`Shared: viewer 10.0.0.2, Opus 32 kb/s`), so a window shows it on the shared screen too. When Opus was asked for but cannot be had, it says why: `PCM 768 kb/s (no libopus on the server)` or `(no libopus here)`.
-- **Changed while connected:** a click on the window bar's `[Opus 32 kb/s]` (or `Alt+C`) steps the compression, a right click steps back; on a running headless stream the `Compression` row does the same. The audio switches without reconnecting, with a 0.4.3 server; an older server reconnects (a stream) or says it changes only on a new connection (a window).
-- **A window's own bar:** a window into a sharing ShellSDR keeps one line at the top for what stays on this side: `[Back]` (also `F12`, or `Ctrl+]` where the keyboard has `]`), the compression, and the audio heard here: `[Mute]` (`Alt+M`) and the volume `[-]` / `[+]` (`Ctrl+Up` / `Ctrl+Down`). Every other key and click goes to the shared screen, whose own Mute and volume are the server's speakers.
-- **Start opens the window:** on a Network source pointing at a sharing ShellSDR, Space or `[Start]` opens its window (there is no stream to start), as `[Open window]` does.
-- Fixed: `Ctrl+]` did not leave a window in `--gui`.
+**NAVTEX** (0.4.13, 0.4.44-b): maritime safety messages with the station that sent them and its distance:
 
-## What is new in 0.4.2
-- **ShellSDR in a window:** `shellsdr --gui` is the same ShellSDR as in a terminal (the profile, the radio, every module, sharing, the Network source), drawn in a graphical window: the same screen and keys, with the **spectrum and the waterfall at the window's pixel resolution, and the Voice view's channel spectrum, channel waterfall and audio waterfall too** (with the filter edges). The window's own keys: `Ctrl+=` / `Ctrl+-` the text size, `Ctrl+0` back to normal; closing the window is quitting (it asks first while running, as `q` does). Its size and text size are kept in `~/.config/ShellSDR/gui.toml`.
-- A window into a sharing ShellSDR opened from it (Network source, `[Open window]`) gets the same pixel plots.
-- While a popup or dialog is open over the plots they are drawn as cells (the dialog stays readable).
-- In both packages; without a desktop `--gui` says what is missing and exits (the terminal version needs none of it).
-- Fixed: a Network source that asked a headless server and then pressed Start at once could be refused as busy.
+![NAVTEX view](screenshots/ShellSDR-NAVTEX.png)
 
-## What is new in 0.4.1
-- **A window into a running ShellSDR:** a ShellSDR with its TUI (e.g. on the Pi in tmux) can be shared, and another ShellSDR shows its screen and works it like a remote desktop, with its audio. Everything keeps running where the radio is: the source, the decoders, recordings, the schedule, the Report; the window is only a window. One focus for both sides: a key or a click from either acts on the same screen, each side laid out for its own size.
-- **Sharing:** at the end of the Source module (every kind): `Share: [On]`, `Listen` (`127.0.0.1:7373`, only this machine; `0.0.0.0:7373` for the network), `Token` (the secret a viewer must give), the status (`waiting`, or the viewer and its size), and while a viewer is connected `[ ] Mute while viewed` (the audio here, the viewer hears it either way) and `[Disconnect]`. Saved in the profile: a profile with Share on shares from the start. The status bar shows `Shared: viewer <ip>`, the Report logs viewers coming, leaving and refused. A viewer cannot quit the program.
-- **Viewing in a terminal:** the Network source (0.4.0) tells a sharing ShellSDR from a headless server: enter its address and token, and `[Open window]` shows its screen in this terminal. `Ctrl+]` comes back (this ShellSDR kept running underneath), `Ctrl+Up` / `Ctrl+Down` set the window's volume (0.4.3: a bar with `[Back]`, `F12`, the compression, the local Mute and volume).
-- **Viewing in a graphical window:** see 0.4.2 (`shellsdr --gui` became the whole ShellSDR in a window). The window loads its display libraries only when it opens, so the package runs on a Pi without a desktop too; there `--gui` says what is missing (no `DISPLAY` / `WAYLAND_DISPLAY`, or the X11 / Wayland / OpenGL libraries: `libx11-6`, `libxkbcommon-x11-0` or `libwayland-client0`, `libegl1`, all on a desktop system already) and exits.
-- One viewer at a time; the traffic is not encrypted (an SSH tunnel for the internet, as for the Network source).
 
-## What is new in 0.4.0
-- **Network source:** a ShellSDR can listen through another one. On the machine with the radio run `shellsdr --serve` (headless, no TUI); on the other choose **Kind: Network** in the Source module, enter the server's address and token, pick its device and press Start. The server runs the SDR and the DSP; the client gets the spectrum (1024 bins, the peak of each group kept), the VFO view, the decoders' input and the audio, compressed with **Opus** (16 to 96 kb/s, or uncompressed PCM), and sends tuning, mode, gains and the other settings back. Decoding (DSC, FAX, Digital), recording, bookmarks, the schedule and the Report work on the client as with a local radio. A native (audio) recording is made from the audio received; a baseband recording needs the radio's machine.
-- **The server:** `shellsdr --serve` listens on `127.0.0.1:7373` (only this machine); `--serve 0.0.0.0` (or an address, `host:port`) for the network, with `--token SECRET` so that only who knows it can use the radio. One client at a time; the SoapySDR devices are offered, and `--serve-file WAV` (repeatable) also offers a baseband recording, played in a loop, for testing without a radio. `Ctrl+C` stops it and releases the device. The traffic is not encrypted: over the internet use an SSH tunnel (`ssh -L 7373:localhost:7373 pi4`, client server `localhost`).
-- **Opus** is the system's **libopus** (`libopus0`, installed on most systems), loaded at run time; without it both ends fall back to PCM (about 0.8 Mb/s).
-- **Upgrading:** a profile saved with the Network source selected needs 0.4.0 (an older ShellSDR opens it read only).
+**RTTY** (0.4.29-b): fldigi's receiver, messages from ZCZC to NNNN, here a DWD weather bulletin:
 
-## What is new in 0.3.0
-- **Module pages in the Work Area:** Bookmarks, Schedule and the new Report have a page that takes the Work Area (the VFO's tab, or its half in Split) when you open it with the module's button (`[Manager]`, `[Report]`) or `o`. `Esc` in the page gives the Work Area back to the VFO. Focusing a module never switches the Work Area.
-- **Bookmarks:** the panel keeps the list, Find, the bookmarks and **[Quick Add]** (the active VFO into the list, no editor). The **Manager page** has the lists (with their strip visibility and buttons), a table with every column, the selected bookmark in full (with the jobs that use it), and function keys: F2 Add, F3 Edit (the editor is drawn in the page), F4 Copy and F5 Move to another list, F6 Tune, F7 Find, F8 Delete.
-- **Schedule lists:** jobs live in named lists and **only the active list runs**, so you can plan e.g. a day of faxes and go back to DSC tracking with one `[Activate]`. Existing jobs become the list "Default". The **Manager page** has the switches, the lists, the job table with every column, a day **timeline**, the selected job's **last runs** (from the Report), and F2 Add, F3 Edit, F4 Copy, F5 On/Off, F6 Move, F8 Delete.
-- **Switching the Scheduler on (or activating a list) brings back the current job:** a recording whose window is open starts again (also one you stopped), else the Tune only job that fired last is applied again, so casual listening with the scheduler off does not lose your place.
-- **Report:** a new module for mostly unattended operation. The panel shows the uptime, the station the VFO is on and for how long, what was decoded today, free disk space and the newest problem. The page has **Today** (running times, work done live and from files, stations with their noise floor, activity by hour, health, the day's pictures), **Month**, **Lifetime**, **Log** (every event, filtered) and **Settings**. Logged are starts, quits and crashes, the source, bookmarks tuned, scheduled jobs (also ones that decoded nothing), recordings, DSC distress and urgency calls, fax and Digital pictures, and health: disk low, CPU hot, Raspberry Pi throttling, DSP overload, dropped IQ, the clock not synchronised, a noise floor 6 dB off its week. A **watchdog** restarts a SoapySDR source that stops delivering samples.
-- **Report files** go to a folder of your choice (Settings: a NAS works; changing it offers Move or Start fresh), named by the profile: `default_report.v1.json`, `default_log_YYYY-MM-DD.log`, and at midnight `default_report_YYYY-MM-DD.md`, the day as Markdown with its pictures. Days follow local time or UTC (a switch); retention is configurable.
-- **Event hook:** a command run for chosen events (errors, warnings, DSC alerts, health), e.g. a phone notification with Simplepush: `curl -s --data-urlencode "key=XXXXXX" --data-urlencode "title=ShellSDR $2" --data-urlencode "msg=$3" https://api.simplepush.io/send` (`$1` level, `$2` category, `$3` text; also `SHELLSDR_*` environment variables). `[Test the hook]` in Settings tries it.
-- **Upgrading:** the schedule moves to `<profile>.schedule.v3.json` (the 0.2.x `.v2.json` is read once and kept, so a 0.2.x build still works with it).
+![RTTY view](screenshots/ShellSDR-RTTY.png)
 
-## What is new in 0.2.7
-- **Digital picture names follow the recording template:** a received picture is saved as `pictures/pic_` + the VFO's recording name at the picture's time (e.g. `pic_20261122-225707_digital_3955000Hz.png`), so two Digital recordings at the same time no longer write over each other's pictures. The `pictures/` subfolder is unchanged.
 
-## What is new in 0.2.6
-- **[Max] playback of a baseband file:** the File source has a **[Max]** button beside [Start]: the file plays as fast as the computer can decode it, for a recording you want decoded now (fax, DSC, Digital). The position line shows the speed reached (`▶▶45×`); **[1×]** returns to real time, Stop ends it. Nothing is played to the speakers at Max (recordings still get every sample), the spectrum and waterfall show every so many frames instead of scrolling faster, and the times of the decoded calls, marks and pictures are still the file's. A 30 min Shortwave Radiogram (minimized baseband) is decoded in about 40 s on a desktop PC; a 250 kHz baseband with a Voice VFO plays at about 8×.
+**Voice with a notch and the bandplan** (0.4.9, 0.4.14): notch on the channel before the demodulator; the bands drawn under the spectrum:
 
-## What is new in 0.2.5
-- **Digital modes: MFSK with pictures and RSID** (e.g. Shortwave Radiogram, VOA Radiogram style broadcasts, amateur MFSK): set a VFO's `Type:` to **Digital** and tune it to the dial (the AM carrier of a broadcast, or the USB dial). Modes MFSK-4, 8, 11, 16, 22, 31, 32, 64, 128, 64L and 128L; `Carrier:` is the signal's audio offset (default 1500 Hz, or click the view's waterfall).
-- **RSID** switches mode and carrier by itself, as in fldigi, and the text gets fldigi's marks as blue highlighted italic paragraphs (Obsidian): `==🔵*Before RSID: <<2026-11-18T18:51Z MFSK-32 @ 15770000+1496>>*==`, then `New RSID: ...`. An RSID of a mode ShellSDR does not decode yet (BPSK31, Olivia...) is only noted.
-- **Pictures** (`Sending Pic:199x145C;`) are shown beside the text as they arrive; older ones with Left/Right.
-- **Sideband:** `Upper`, `Lower` or `Both`. For an AM broadcast where one sideband is congested, take the other; `Both` locks onto the AM carrier and uses both sidebands as diversity (on a real Radiogram it found every RSID and picture, where one sideband missed some).
-- **No garbage in the hiss:** a squelch on the decoder's quality (on by default, F7/F8 change it, 0 is off) keeps noise out of the text.
-- **Saving:** the Digital recordings folder (`Dir:`) is the root. **[Record]** with Native writes a Markdown file that grows as the text arrives, pictures in its `pictures/` folder, linked in the paragraph after their `Sending Pic:` line. Without recording (or a `Tune only` job) everything is decoded and shown but nothing is written; **F2** saves the session so far the same way.
-- It decodes straight from the IQ (no audio is made). The decoder is fldigi's, ported to Rust; ShellSDR is therefore under the **GPL v3 or later** from this version (see License).
+![Voice view with notches](screenshots/ShellSDR-Voice-Notches.png)
 
-## What is new in 0.2.4
-- **One folder for everything a decoder writes:** F2 Save of a fax picture writes to the FAX recordings folder (`Dir:`); the separate `Pictures:` folder is gone.
-- DSC writes its day files (`.ndjson`) to the DSC recordings folder when `Messages:` is empty, and Save offers the message folder. Messages from before stay in `~/.local/share/ShellSDR/dsc`: move them, or set `Messages:` to that folder.
-- A `~` in `Dir:` now means the home folder for recordings too (it made a folder named `~`).
-- The screen is no longer left half drawn after Start with an SDRplay device.
+Multiple notches can be added if there are multiple offending interferences.
 
-## What is new in 0.2.3
-- **A recordings folder per VFO type:** the `Dir:` row of the VFO panel sets the folder of the VFO's type (Voice, DSC, FAX), so DSC baseband recordings and fax pictures can go to different folders. A type without its own folder uses the common one (`recordings_dir` in the profile, default `~/ShellSDR/recordings`).
 
-## What is new in 0.2.2
-- **Weather fax** (HF radiofax, e.g. DWD Hamburg 3855, 7880, 13882.5 kHz): set a VFO's `Type:` to **FAX** and tune it to the fax's published frequency (the receiver listens in USB 1.9 kHz below, so you hear the fax as usual). The Work Area view shows the picture as it comes in: with Unicode half blocks on any terminal, or as a real picture on terminals with the Kitty graphics protocol (Kitty, WezTerm, Ghostty; F3 switches).
-- A new picture starts at each fax's START tone and is aligned on its phasing lines; a STOP tone ends it. Older pictures stay in memory (up to half of the computer's memory) and can be paged with F7/F8.
-- **Straightening:** the slant (the sample clock error) is measured automatically every 100 lines; the status line says `Slant: measuring` until it is found, then the picture is redrawn straight. F4/F5 step the correction by hand (0.1 or 1 ppm), F6 switches Auto off and keeps the value.
-- **F2 Save** writes the picture on screen to a PNG in the recordings folder (`Dir:` in the VFO panel) and frees the memory before it. **[Record]** with Native writes each fax to its own PNG in the recordings folder, line by line (the file opens at any time); a change of the correction rewrites it straight. The scheduler can record faxes too.
-- Try it without a radio: `cargo run --release --example fax_baseband -- fax-audio.wav fax_3855000Hz.wav 3855000` makes a baseband file from a fax audio recording (USB, 1.9 kHz carrier) for the File source.
-- The fax decoder is the [FAX library](https://github.com/darauble/radio_fax_decoder) (C++), loaded from `lib/shellsdr/libfax.so.1`. Without it the FAX type is shown as unavailable.
+**The scheduler on several VFOs** (0.4.22-b): jobs on different VFOs at the same time, a timeline lane each (here DSC at 8 MHz and Olympia SVO side by side):
 
-## What is new in 0.2.1
-- **DSC decoder** (maritime Digital Selective Calling, ITU-R M.493): set a VFO's `Type:` to **DSC** and tune it to a DSC frequency (e.g. 2187.5, 8414.5 or 12577.0 kHz). It decodes straight from the IQ (no audio), and every call is written to `<folder>/YYYY-MM-DD.ndjson` (the `Messages:` folder in the VFO panel; empty = the DSC recordings folder, `Dir:`; until 0.2.2 `~/.local/share/ShellSDR/dsc`). Its Work Area view is the DSC decoder screen: the channel status, today's messages, the details (country, station names, positions and distances), alerts for distress (and urgency, if chosen), search, distress-only filter, follow/hold, save and copy.
-- The DSC view is driven by **function keys** (F1 help, F2 save, F3 detail layout, F5 copy, F6 details, F7 search, F8 follow, F9 menu with your location, the aprs.fi ship lookup and the alert settings). ShellSDR itself uses no function keys.
-- Two instances (both RSPduo tuners) can write to the same message folder; each view shows both. Only today's messages are shown; older day files stay in the folder.
-- Scheduler: a DSC job's messages are always recorded; `Tune only` keeps DSC until another job or you change it, `Record` switches back when it ends (and can add the baseband).
+![Schedule page](screenshots/ShellSDR-Schedule.png)
 
-## What is new in 0.2.0
-- **VFO types**: a VFO has a `Type:` (only **Voice**, the audio demodulators, in 0.2.0; a **DSC** decoder is planned for 0.2.1). Every type keeps its own settings, so switching back and forth restores them.
-- **Work Area**: the spectrum side now has a second view, the active VFO's own: for Voice a zoomed channel (fine click-to-tune for CW/SSB), an audio waterfall, level/SNR/AGC meters and this session's recordings. Show it as a tab (`w` switches) or side by side with the spectrum (`l`, or `[Tabs]`/`[Split]` in the Global bar).
-- **Recording**: record the VFO's native output (audio), the baseband, or both at once. **Minimize baseband** keeps only the VFO's channel at the lowest rate it decodes from (e.g. 15.6 kHz for AM instead of 2 MHz); opening such a file puts the VFO back on it. Without `$t` in the name template, files end in `_n` (native) or `_b` (baseband).
-- **Scheduler**: each job is `Tune only` or `Record` with Native and/or Baseband, and switches the VFO to its bookmark's type for the run.
-- **Bookmarks** store the VFO type and its settings; the editor is built from the type. Bookmarks of a type your build does not have (borrowed from someone else's build) are kept and shown as `?Name`, but cannot be tuned.
-- **Upgrading from 0.1.x** is automatic: the profile is backed up as `<profile>.toml.0.1.0.bak` and converted; bookmarks and schedules are converted into new files (`bookmarks.v2.json`, `<profile>.schedule.v2.json`), and the 0.1.x files are left untouched for an older ShellSDR. A file written by a newer ShellSDR is opened read-only (the status bar says so).
+Scheduler may tune existing "static" VFOs, configured by user. However, for recording purposes, when it fits into the band, a scheduled job can create "own" VFO on demand and destroy it after the recording is done. This eases configuration and screen clutter.
 
-Documentation for developers: `HANDOVER.md` (start here), `SPECIFICATION.md` (feature spec and step checklist), `LESSONS.md` (decisions and lessons learned).
+
+**Stations** (0.4.47-b): the EiBi schedule looked up at the VFO's frequency, with a page to search it and stations displayed in the bookmarks row:
+
+![Stations module and page](screenshots/ShellSDR-Stations.png)
+
+
+**Status on the phone** (0.4.43-b): a *read-only* page served by the running ShellSDR:
+
+![Phone status page](screenshots/ShellSDR-Phone-Status.png)
+
+Server configuration is in the **Report** module.
+
+**Your own order of modules** (0.4.50-b): `A` folds every module to its title, the arrows move them:
+
+![Arranging the modules](screenshots/ShellSDR-Arrange.png)
+
+Click `A`, then `Tab` or `Shift+Tab` to select a module and arrows to change the position, `Enter` to apply.
+
+**TIP:** In normal mode active module can be moved up/down with `Alt` and arrows.
+
+**ShellSDR Client for Windows** (0.5.0-b): named servers:
+
+![ShellSDR Client: servers](screenshots/ShellSDR-Client-Servers.png)
+
+The remote ShellSDR in the window, with its audio:
+
+![ShellSDR Client connected](screenshots/ShellSDR-Client-Windows.png)
+
+
+## What is new
+**0.5.0:** the **ShellSDR Client for Windows** (and Linux): a window into a sharing ShellSDR with a list of named servers, as a self-contained Windows installer. Every version's changes are in [VERSION_HISTORY.md](VERSION_HISTORY.md).
+
+## Documentation
+- [VERSION_HISTORY.md](VERSION_HISTORY.md): what changed in each version.
+- [SPECIFICATION.md](SPECIFICATION.md): the feature specification, with the as-built notes and the step checklist.
+- For developers: [HANDOVER.md](HANDOVER.md) (start here) and [LESSONS.md](LESSONS.md) (decisions and lessons learned).
 
 ## Supported systems
 
-| Package | Architecture | Oldest supported system |
+| Package | Architecture | Supported system |
 |---|---|---|
-| `shellsdr-<version>-x64.tar.gz` | x86_64 | Ubuntu 24.04 (also Debian 13 Trixie and newer) |
-| `shellsdr-<version>-arm64.tar.gz` | aarch64 | Debian 13 Trixie / Raspberry Pi OS 13 64-bit (Pi 3, 4, 5, Zero 2 W) |
+| `shellsdr-<version>-x64.tar.gz`, `shellsdr_<version>-1_amd64.deb` | x86_64 | Ubuntu 24.04 (also Debian 13 Trixie and newer) |
+| `shellsdr-<version>-arm64.tar.gz`, `shellsdr_<version>-1_arm64.deb` | aarch64 | Debian 13 Trixie / Raspberry Pi OS 13 64-bit (Pi 3, 4, 5, Zero 2 W) |
+| `ShellSDR-Client-<version>-win64-setup.exe` | x86_64 | Windows 10 and 11: the network client only (installer) |
+| `ShellSDR-Client-<version>-win64.zip` | x86_64 | the same, portable (unzip and run) |
 
-32-bit (armhf) systems are not built.
+32-bit (armhf) systems are not built. On Windows only the client runs: the receiver itself (SoapySDR devices, decoders, recording) is Linux.
+
+## The ShellSDR Client on Windows
+A window into a ShellSDR that shares its screen (Source module, `Share: [On]`; `Listen` on `0.0.0.0:7373` for the network, a `Token` to keep others out): you see and work it as at its terminal, and hear its audio.
+
+- **Install:** run `ShellSDR-Client-<version>-win64-setup.exe`. It needs no administrator rights and installs into `%LOCALAPPDATA%\Programs\ShellSDR Client` for your user, with a Start menu shortcut (and a desktop one if you tick it). Everything it needs comes with it, `opus.dll` included. Windows may warn about an unknown publisher (the installer is not signed): *More info*, *Run anyway*. Or unzip `ShellSDR-Client-<version>-win64.zip` anywhere and run `shellsdr-client.exe`.
+- **Servers:** give each a **name** of your own ("ShellSDR on the Pi, HFDL"), its address (`192.168.1.20` or `192.168.1.20:7373`), the token and the audio compression, and `[Save]`. They are listed on the left: double-click one, or select it and `[Connect]`. A server without a name is used as typed and not saved.
+- **Connected:** the bar on top has `[Disconnect]`, the link's speed, the audio's compression (changed while connected), `Mute` and the volume of this computer. Everything below is the remote ShellSDR: its keys, clicks and wheel. `Ctrl+=` / `Ctrl+-` / `Ctrl+0`: larger / smaller / normal text.
+- **Settings:** `%APPDATA%\ShellSDR\client.toml` (the servers, the tokens in plain text, the window and text size).
+- **Uninstall:** Settings > Apps > ShellSDR Client. It asks whether to remove the saved servers too.
+- The link is not encrypted: across the internet use a VPN or an SSH tunnel.
+
+## Installing the Debian package
+`tools/dev deb [x64|arm64|all]` (and the GitHub workflow, with each release) makes `dist/shellsdr_<version>-1_<amd64|arm64>.deb`: the release build with the themes, band plans, menu entries and, when built or in `assets/lib/<arch>/`, the FAX (`libfax.so.1`) and DRM (`libdbldrm.so.1`) libraries in `/usr/lib/shellsdr`. apt installs what it needs with it; Opus, the SoapySDR modules and the window's display libraries are recommended, `libfdk-aac2` (xHE-AAC) suggested. A beta `0.4.36-b` is version `0.4.36~b-1`, so the release sorts after it.
+
+```sh
+sudo apt install ./shellsdr_<version>-1_amd64.deb   # Ubuntu 24.04, 26.04, Debian 13 (x86_64)
+sudo apt install ./shellsdr_<version>-1_arm64.deb   # Debian 13, Raspberry Pi OS 13, Ubuntu 26.04 (aarch64)
+```
+
+`sudo apt remove shellsdr` removes it again; the settings in `~/.config/ShellSDR` stay.
 
 ## Installing a release package
 Install the runtime libraries (same names on **Ubuntu 24.04** and **Debian 13**) and the **SoapySDR** module for your device:
 
 ```sh
 sudo apt install libsoapysdr0.8 libasound2t64
-sudo apt install libopus0     # optional: Opus audio for the Network source (else PCM)
+sudo apt install libopus0     # optional: Opus audio for the Network source (else PCM) and Opus DRM services
+sudo apt install libfdk-aac2  # optional: xHE-AAC DRM services (Ubuntu: multiverse, Debian: non-free)
 sudo apt install soapysdr0.8-module-rtlsdr
 # e.g. for an RTL-SDR; SDRplay devices need
 # SDRplay's API and the SoapySDRPlay3 module
@@ -158,17 +157,18 @@ sudo apt install soapysdr0.8-module-rtlsdr
 Unpack the package into `/usr/local`:
 
 ```sh
-sudo tar -C /usr/local -xzf shellsdr-0.4.0-arm64.tar.gz
+sudo tar -C /usr/local -xzf shellsdr-<version>-arm64.tar.gz
 ```
 
 This installs:
 
 - `/usr/local/bin/shellsdr`, the program
-- `/usr/local/share/shellsdr/themes/*.json`, the bundled color themes (**ShellSDR** finds them there; the **Default**, **Candy** and **Retro** themes are also built into the binary)
-- `/usr/local/lib/shellsdr/`, the libraries of VFO types that need one (0.2.2: `libfax.so.1` for FAX). A type whose library is missing is shown as unavailable; **ShellSDR** itself always starts. Libraries are also looked for in `$SHELLSDR_LIB_DIR`, next to the program (`<bin>/../lib/shellsdr`) and in `/usr/lib/shellsdr`.
-- `/usr/local/share/doc/shellsdr/`, the licence notice of `libfax.so.1` and the GPL v3 text.
+- `/usr/local/share/shellsdr/themes/*.json`, the bundled color themes, waterfall colors and bandplan colors (**ShellSDR** finds them there; they are also built into the binary)
+- `/usr/local/share/shellsdr/bandplans/*.json`, the bundled bandplans (**Mixed**, also built into the binary)
+- `/usr/local/lib/shellsdr/`, the libraries of VFO types that need one (0.2.2: `libfax.so.1` for FAX; 0.4.10: `libdbldrm.so.1` for DRM). A type whose library is missing is shown as unavailable; **ShellSDR** itself always starts. Libraries are also looked for in `$SHELLSDR_LIB_DIR`, next to the program (`<bin>/../lib/shellsdr`) and in `/usr/lib/shellsdr`.
+- `/usr/local/share/doc/shellsdr/`, the licence notices of `libfax.so.1` and `libdbldrm.so.1`, the GPL v3 and v2 texts and the FDK AAC licence (of the headers `libdbldrm.so.1` is built with).
 
-To uninstall, remove those four paths.
+To uninstall, remove those five paths.
 
 ## Running
 
@@ -182,22 +182,33 @@ shellsdr --serve                      # headless server for another ShellSDR's N
 shellsdr --serve 0.0.0.0 --token SECRET   # the same, reachable from the network
 shellsdr --serve --serve-file rec.wav  # also offer a baseband recording (looped) as an input
 shellsdr --gui                        # the same ShellSDR in a graphical window (pixel spectrum and waterfalls)
+shellsdr-client                       # only a window into a sharing ShellSDR (as on Windows): its server list
 ```
 
-Settings are saved to the config file on exit, per VFO and per VFO type. **Bookmarks are shared by all instances** in `~/.config/ShellSDR/bookmarks.v2.json`. Your own themes go in `~/.config/ShellSDR/themes/`.
+Settings are saved to the config file on exit, per VFO and per VFO type. **Bookmarks are shared by all instances** in `~/.config/ShellSDR/bookmarks.v2.json`. Your own themes go in `~/.config/ShellSDR/themes/`, your own bandplans in `~/.config/ShellSDR/bandplans/`.
 
 The **RSPduo's** two tuners are used by running two instances, each with its own `--config`. If two instances are run with the same profile, the last to exit overwrites the configuration.
 
 ## Building release packages (Docker)
+
+**Required beside this checkout:** the full packages are built from three projects side by side. **ShellSDR** itself is pure Rust; the two VFO types that need a C or C++ decoder get it from a shared library built from its own project:
+
+| Directory | Project | Gives |
+|---|---|---|
+| `../FAX` | [FAX 1.3.0 or newer](https://github.com/darauble/radio_fax_decoder) | `libfax.so.1`, the FAX type |
+| `../DBL-DRM` | [DBL-DRM 1.0.0 or newer](https://github.com/darauble/DBL-DRM) | `libdbldrm.so.1`, the DRM type |
+
+Other places can be given with `FAX_DIR` and `DRM_DIR`. Without one of them the package is still built, with whatever library is already in `assets/lib/<arch>/` (or none, and that type is unavailable).
 
 `tools/dev` compiles **ShellSDR** inside a container built on the oldest supported system, so the binary links against the oldest **glibc**, **libSoapySDR** and **libasound** it has to run with. Only **Docker** is needed on the host. This only compiles: the cross-built **arm64** binary is not run or tested (no **qemu**).
 
 ```sh
 tools/dev build release arm64      # -> dist/shellsdr-<version>-arm64.tar.gz
 tools/dev build release x64        # -> dist/shellsdr-<version>-x64.tar.gz
-tools/dev build release all        # both
+tools/dev build release win64      # -> dist/ShellSDR-Client-<version>-win64-setup.exe and -win64.zip
+tools/dev build release all        # all three
 tools/dev build debug x64          # unoptimized, unstripped -> dist/shellsdr-<version>-x64-debug.tar.gz
-tools/dev image arm64              # rebuild the build image (e.g. after editing the Dockerfile)
+tools/dev image arm64              # rebuild the build images (base and ShellSDR's)
 tools/dev shell arm64              # a shell in the build container
 ```
 
@@ -205,17 +216,23 @@ The defaults are `release` and `x64`. The version comes from `Cargo.toml`.
 
 | Target | Image | How |
 |---|---|---|
-| `x64` | `shellsdr-build:x64`, from `ubuntu:24.04` | native build, `x86_64-unknown-linux-gnu` |
-| `arm64` | `shellsdr-build:arm64`, from `debian:trixie` | cross build with Debian's `aarch64-linux-gnu-gcc` and the arm64 multiarch `libsoapysdr-dev` / `libasound2-dev`, `aarch64-unknown-linux-gnu` |
+| `x64` | `shellsdr-build:x64`, on `radio-build-base:x64-<hash>` from `ubuntu:24.04` | native build, `x86_64-unknown-linux-gnu` |
+| `arm64` | `shellsdr-build:arm64`, on `radio-build-base:arm64-<hash>` from `debian:trixie` | cross build with Debian's `aarch64-linux-gnu-gcc` and the arm64 multiarch `libsoapysdr-dev` / `libasound2-dev`, `aarch64-unknown-linux-gnu` |
+| `win64` | `shellsdr-build:win64` from `ubuntu:24.04` (`docker/Dockerfile.win`, no shared base) | the client only, cross build with MinGW-w64 (`x86_64-pc-windows-gnu`, no SoapySDR: `--no-default-features --features gui`); `opus.dll` built in the image from the Xiph source (its SHA-256 checked); the installer by NSIS (`assets/windows/shellsdr-client.nsi`), the icon and version information by `build.rs` with `windres` |
 
 **Details:**
 
-- The image (`docker/Dockerfile.build`) is built on first use. Rust is installed with **rustup** and pinned (`RUST_VERSION`, currently 1.99.0); after changing it, run `tools/dev image <arch>`.
+- Two images per target, built on first use. `docker/Dockerfile.base` makes the shared base, `radio-build-base:<arch>-<hash>`: the distribution, the compilers (with the arm64 cross toolchain), cmake and Rust (installed with **rustup** and pinned: `RUST_VERSION`, currently 1.99.0). `docker/Dockerfile.build` adds ShellSDR's `-dev` packages on top, as `shellsdr-build:<arch>`.
+- The base is shared with **DSQrust**, whose `tools/dev` works the same way and keeps a byte-identical `docker/Dockerfile.base`: the tag carries the file's hash, so on a machine that builds both, the base is built once and used by both (a copy that differs gets its own tag instead of replacing the other's). Keep the two copies the same.
+- Each image is labelled with the hash of the Dockerfiles it was built from and is rebuilt by itself when they change; `tools/dev image <arch>` rebuilds by hand.
 - The build runs as your user with `cargo build --locked`, so it follows `Cargo.lock` exactly.
 - Build files go to `target/docker/<arch>/`, downloaded crates to `target/docker/cargo-home/`. The host's own `target/` builds are not touched, and later builds are incremental.
 - Each build prints the binary type, the shared libraries it needs and the newest glibc symbol version it uses (2.39 for both targets at the moment), as a check against the oldest supported system.
 - `libfax.so.1` (the FAX type) is built first, in the same container, from the FAX source in `$FAX_DIR` (default `../FAX`; FAX 1.3.0 or newer), portable (no AVX-512), into `assets/lib/<arch>/` (git-ignored). `tools/dev libfax [x64|arm64|all]` builds only it. Without the FAX source the package has whatever is in `assets/lib/<arch>/`.
+- `libdbldrm.so.1` (the DRM type) is built the same way from the DBL-DRM source in `$DRM_DIR` (default `../DBL-DRM`) with CMake, into `assets/lib/<arch>/`. `tools/dev libdbldrm [x64|arm64|all]` builds only it. It contains Dream and faad2 and needs only the C and C++ runtime; xHE-AAC uses the system's `libfdk-aac.so.2` when present.
 - VFO-type libraries in `assets/lib/<arch>/*.so*` are packed into `lib/shellsdr/`.
+- The Linux packages carry both programs, `bin/shellsdr` and `bin/shellsdr-client`.
+- The Windows client's packages need nothing but Windows' own DLLs: each build prints what the `.exe` and `opus.dll` import. The GitHub workflow installs, runs and uninstalls the installer on a Windows machine.
 - `dist/` is git-ignored.
 
 ## Building from source on the machine itself
@@ -228,18 +245,20 @@ cargo run --release                # always use an optimized build with real har
 cargo run --profile fast           # optimized too, but rebuilds in seconds on all cores
 cargo test                         # unit tests
 SHELLSDR_LIB_DIR=../FAX/build/src cargo run --release   # with a locally built libfax.so.1
+tools/dev libdbldrm x64            # libdbldrm.so.1 into assets/lib/x64/ (needs Docker and ../DBL-DRM)
 ```
 
 `release` (link-time optimization, one code unit) gives the fastest binary, for the Pi and the packages, but compiles the program on one core: a rebuild takes about a minute and a half. `fast` has the same optimization level without those two and is the one for everyday runs while developing. The debug build is usually too slow for real-time audio and skips; it is fine for `--test` mode and development.
 
-A build run from the checkout's `target/` also finds the type libraries in `assets/lib/<arch>/` (e.g. `libfax.so.1` for the FAX type), where the packages take them from.
+A build run from the checkout's `target/` also finds the type libraries in `assets/lib/<arch>/` (e.g. `libfax.so.1` for the FAX type, `libdbldrm.so.1` for DRM), where the packages take them from.
 
 ## License
-**GPL v3 or later** (`COPYING`) from 0.2.5: the Digital type's decoder is ported from fldigi, which is GPL v3 or later. Versions up to 0.2.4 were released under the MIT licence and stay available under it. The release packages also include `libfax.so.1`, whose decoder core (from OpenCPN's weatherfax plugin via KiwiSDR) is licensed under the GPL v3 (see `share/doc/shellsdr/libfax-NOTICE`).
+**GPL v3 or later** (`COPYING`) from 0.2.5: the Digital type's decoder is ported from fldigi, which is GPL v3 or later. Versions up to 0.2.4 were released under the MIT licence and stay available under it. The release packages also include `libfax.so.1`, whose decoder core (from OpenCPN's weatherfax plugin via KiwiSDR) is licensed under the GPL v3 (see `share/doc/shellsdr/libfax-NOTICE`), and `libdbldrm.so.1`, GPL v3 or later, which contains Dream and faad2 (GPL v2 or later) and is built with the FDK AAC headers (see `share/doc/shellsdr/libdbldrm-NOTICE`). The Windows client includes `opus.dll` (Opus, BSD licence) and the built-in DejaVu Sans Mono font (Bitstream Vera licence); both licences are in its `licenses` folder.
 
 ## Credits
 - **[fldigi](http://www.w1hkj.com/)** (Dave Freese W1HKJ, Stelios Bounanos M0GLD, John Douyere VK2ETA and its contributors): the MFSK modem with pictures and the RSID detector of the Digital type are ported from fldigi 4.1.23, and its marks and picture names are kept. fldigi's MFSK code comes from **gMFSK** by Tomi Manninen OH2BNS; the MFSK varicode is by Nino Porcino IZ8BLY and Murray Greenman ZL1BPU; RSID by Patrick Lindecker F6CTE. Thank you.
 - The DSC signal core follows fldigi's NAVTEX/DSC modem (Rik van Riel AB1KW), as adapted by Franco Venturi IW2DHW.
 - The fax decoder core comes from OpenCPN's weatherfax plugin via KiwiSDR.
 - The HFDL decoder follows **dumphfdl** and **libacars** by Tomasz Lemiech (szpajder): their message structure and JSON names, the ground-station table and the reference decodes of the test recordings.
+- The DRM type is the **Dream** DRM receiver (Volker Fischer, Alexander Kurpiers, Andrea Russo, Julian Cable, Andrew Murphy, Oliver Haffenden, David Flamand and its other authors; Technische Universität Darmstadt) as fixed and wrapped by **[sdroxide](https://github.com/dividebysandwich/sdroxide)** (dividebysandwich), with **FAAD2** (M. Bakker, Nero AG and contributors) for AAC; all built into DBL-DRM. xHE-AAC is decoded by the **Fraunhofer FDK AAC** library when installed, Opus by **libopus** (Xiph.Org). Thank you.
 - **SDR++** for the DSP structure and **tuiner** for the Rust/Ratatui reference.

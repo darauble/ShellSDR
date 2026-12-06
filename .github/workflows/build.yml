@@ -1,11 +1,15 @@
-# Builds the x64 and arm64 release tarballs with the same container build as `tools/dev build`.
-#   push to main          -> tarballs downloadable as workflow-run artifacts
+# Builds the x64 and arm64 release tarballs and .deb packages with the same container build as
+# `tools/dev build` and `tools/dev deb` (libfax and libdbldrm from assets/lib/<arch>/), and
+# installs the .deb on Ubuntu 24.04, Ubuntu 26.04 and Debian 13. Builds the Windows network
+# client (`tools/dev build release win64`: the NSIS installer and the portable zip, spec 56)
+# and installs, runs and uninstalls it on Windows.
+#   push to main/master   -> tarballs and .debs downloadable as workflow-run artifacts
 #   tag release/vX.Y.Z    -> also attached to a GitHub Release named vX.Y.Z
 name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
     tags: ['release/v*.*.*']
   workflow_dispatch:
 
@@ -46,15 +50,122 @@ jobs:
       - name: Build and pack
         run: tools/dev build release ${{ matrix.arch }}
 
+      - name: Debian package
+        run: tools/dev deb ${{ matrix.arch }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: shellsdr-${{ matrix.arch }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
           if-no-files-found: error
+
+  # The amd64 .deb installs with apt (its dependencies from the archive) and runs, on every
+  # supported distribution. The arm64 one is checked by apt's resolver (no arm64 runner).
+  install-test:
+    name: install on ${{ matrix.distro }}
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:trixie']
+    container: ${{ matrix.distro }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Install the amd64 package with apt
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ./dist/*_amd64.deb
+      - name: Run it
+        run: |
+          shellsdr --version
+          shellsdr-client --version
+          ls /usr/lib/shellsdr
+          ! ldd /usr/bin/shellsdr /usr/bin/shellsdr-client /usr/lib/shellsdr/*.so* | grep 'not found'
+      - name: Resolve the arm64 package's dependencies
+        run: |
+          dpkg --add-architecture arm64
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+            . /etc/os-release
+            printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: %s %s-updates\nComponents: main universe\nArchitectures: arm64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+              "$VERSION_CODENAME" "$VERSION_CODENAME" > /etc/apt/sources.list.d/ports.sources
+          fi
+          apt-get update -qq
+          apt-get install -s -y --no-install-recommends ./dist/*_arm64.deb > /dev/null
+
+  # The Windows client, cross-built in its container (docker/Dockerfile.win).
+  windows:
+    name: build win64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/docker/cargo-home/registry
+            target/docker/cargo-home/git
+            target/docker/win64
+          key: docker-win64-${{ hashFiles('Cargo.lock', 'docker/Dockerfile.win') }}
+          restore-keys: docker-win64-
+      - name: Build and pack
+        run: tools/dev build release win64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shellsdr-win64
+          path: |
+            dist/*-win64-setup.exe
+            dist/*-win64.zip
+          if-no-files-found: error
+
+  # The installer on Windows: silent install for the user, the files and the Apps entry, the
+  # client runs (--version), the portable zip has the same files, the silent uninstall removes
+  # everything it installed.
+  windows-install-test:
+    name: install on Windows
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: shellsdr-win64
+          path: dist
+      - name: Install, run, uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-ChildItem dist\*-win64-setup.exe).FullName
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\ShellSDR Client'
+          Start-Process -FilePath $setup -ArgumentList '/S' -Wait
+          foreach ($f in 'shellsdr-client.exe','opus.dll','uninstall.exe','README.txt','COPYING.txt') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "missing $f" }
+          }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\ShellSDR Client.lnk")) { throw 'no Start menu shortcut' }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ShellSDRClient'
+          $entry = Get-ItemProperty $key
+          Write-Host "Apps entry: $($entry.DisplayName) $($entry.DisplayVersion)"
+          $p = Start-Process -FilePath (Join-Path $dir 'shellsdr-client.exe') -ArgumentList '--version' `
+            -Wait -PassThru -RedirectStandardOutput version.txt
+          if ($p.ExitCode -ne 0) { throw "shellsdr-client --version exited $($p.ExitCode)" }
+          Get-Content version.txt
+          if (-not (Select-String -Path version.txt -Pattern 'shellsdr-client')) { throw 'no version' }
+          Expand-Archive (Get-ChildItem dist\*-win64.zip).FullName -DestinationPath portable
+          if (-not (Test-Path 'portable\ShellSDR Client\opus.dll')) { throw 'the zip lacks opus.dll' }
+          Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
+          # the uninstaller runs from a copy in TEMP: wait for it
+          for ($i = 0; $i -lt 60 -and (Test-Path $dir); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $dir) { throw 'the folder is still there' }
+          if (Test-Path $key) { throw 'the Apps entry is still there' }
+          Write-Host 'installed, ran and uninstalled'
 
   release:
     if: startsWith(github.ref, 'refs/tags/release/v')
-    needs: build
+    needs: [build, install-test, windows, windows-install-test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -70,5 +181,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           ver=${GITHUB_REF_NAME#release/}
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz \
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.deb dist/*-win64-setup.exe dist/*-win64.zip \
             --title "ShellSDR $ver" --generate-notes

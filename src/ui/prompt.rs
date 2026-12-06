@@ -4,7 +4,9 @@
 //! used to name a new bookmark list or rename one. While it is open every
 //! printable key is text (no accelerators), ENTER confirms and Esc cancels;
 //! the buttons and the field are clickable. A validation error from the
-//! caller is shown under the field and keeps the prompt open.
+//! caller is shown under the field and keeps the prompt open. A folder's
+//! prompt (0.4.42) also has `[Browse…]` (F3): the folder dialog, whose
+//! choice comes back into the field.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -43,13 +45,21 @@ pub struct PromptHits {
     pub field: Rect,
     pub ok: Rect,
     pub cancel: Rect,
+    /// `[Browse…]` (a folder's prompt only; empty otherwise).
+    pub browse: Rect,
 }
 
 /// Width of the prompt box.
 const PROMPT_WIDTH: u16 = 44;
 
 /// Render `p` centered in `area`.
-pub fn render_prompt(p: &TextPrompt, area: Rect, theme: &Theme, buf: &mut Buffer) -> PromptHits {
+pub fn render_prompt(
+    p: &TextPrompt,
+    browse: bool,
+    area: Rect,
+    theme: &Theme,
+    buf: &mut Buffer,
+) -> PromptHits {
     let w = PROMPT_WIDTH.min(area.width);
     let h = 6u16.min(area.height);
     let rect = Rect::new(
@@ -94,6 +104,10 @@ pub fn render_prompt(p: &TextPrompt, area: Rect, theme: &Theme, buf: &mut Buffer
     // Row 1: error (accent) or hint (dim).
     let (msg, st) = match &p.error {
         Some(e) => (e.clone(), Style::default().fg(theme.accent)),
+        None if browse => (
+            "ENTER = OK, Esc = Cancel, F3 = Browse".to_string(),
+            theme.dim_style(),
+        ),
         None => ("ENTER = OK, Esc = Cancel".to_string(), theme.dim_style()),
     };
     buf.set_stringn(inner.x, inner.y + 1, msg, inner.width as usize, st);
@@ -106,6 +120,15 @@ pub fn render_prompt(p: &TextPrompt, area: Rect, theme: &Theme, buf: &mut Buffer
     buf.set_string(cx, y, cancel, theme.field_style(false, false));
     hits.ok = Rect::new(inner.x, y, ok.len() as u16, 1);
     hits.cancel = Rect::new(cx, y, cancel.len() as u16, 1);
+    if browse {
+        let b = "[Browse…]";
+        let bx = cx + cancel.len() as u16 + 2;
+        let w = b.chars().count() as u16;
+        if bx + w <= inner.x + inner.width {
+            buf.set_string(bx, y, b, theme.field_style(false, false));
+            hits.browse = Rect::new(bx, y, w, 1);
+        }
+    }
     hits
 }
 
@@ -120,7 +143,7 @@ mod tests {
         p.error = Some("A list named \"Laivyba\" exists".into());
         let area = Rect::new(0, 0, 60, 20);
         let mut buf = Buffer::empty(area);
-        let hits = render_prompt(&p, area, &theme, &mut buf);
+        let hits = render_prompt(&p, false, area, &theme, &mut buf);
         let text: String = (0..20)
             .flat_map(|y| (0..60).map(move |x| (x, y)))
             .map(|(x, y)| buf[(x, y)].symbol().to_string())
@@ -131,5 +154,9 @@ mod tests {
         assert_eq!(buf[(hits.ok.x, hits.ok.y)].symbol(), "[");
         assert_eq!(hits.cancel.width, 8);
         assert!(hits.frame.x <= hits.field.x && hits.field.y > hits.frame.y);
+        assert_eq!(hits.browse.width, 0, "no [Browse…] but for a folder");
+        let hits = render_prompt(&p, true, area, &theme, &mut buf);
+        assert_eq!(buf[(hits.browse.x, hits.browse.y)].symbol(), "[");
+        assert!(hits.browse.x > hits.cancel.x);
     }
 }

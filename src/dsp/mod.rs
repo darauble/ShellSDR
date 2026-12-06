@@ -21,5 +21,6 @@ pub mod demod;
 pub mod fft;
 pub mod fir;
 pub mod nco;
+pub mod notch;
 pub mod power_decimator;
 pub mod resampler;

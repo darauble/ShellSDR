@@ -108,6 +108,7 @@ mod tests {
             decimation: 1,
             center_hz: CENTER as f64,
             vfo_hz: (CENTER + 4_000) as f64,
+            vfo_name: "Master".into(),
             vfo_type: crate::vfo::types::VOICE.into(),
             settings: VoiceSettings::for_mode(Mode::Usb).to_settings(),
             audio_target: Default::default(),
@@ -193,8 +194,39 @@ mod tests {
             at(&after, 1_000.0) > 10.0 * at(&after, 2_000.0),
             "still the tone after the change"
         );
+        // Several VFOs (1.0): the mix goes to the server, which sends the
+        // other VFOs' meters by name.
+        e.command(Command::SetMix {
+            active_name: "Master".into(),
+            active_gain: 1.0,
+            active_audio: None,
+            others: vec![crate::engine::MixVfo {
+                name: "Ship".into(),
+                hz: (CENTER + 5_000) as f64,
+                vfo_type: crate::vfo::types::DSC.into(),
+                settings: Default::default(),
+                gain: 0.0,
+                audio: None,
+            }],
+        });
+        let mut meters = None;
+        let t0 = Instant::now();
+        while meters.is_none() && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = e.take_audio();
+            for ev in e.poll() {
+                match ev {
+                    Event::Meters(m) => meters = Some(m),
+                    Event::Notice(n) => panic!("{n}"),
+                    Event::Failed(m) => panic!("{m}"),
+                    _ => {}
+                }
+            }
+        }
+        let meters = meters.expect("the other VFO's meters");
+        assert_eq!(meters[0].0, "Ship");
         let left = Box::new(e).stop();
-        assert!(left.is_empty());
+        assert!(left.iter().all(|(v, _)| v.is_some()), "{left:?}");
 
         // the server is free for the next client
         let q2 = query(&addr, Some("s3cret"), Some(&input.args)).unwrap();

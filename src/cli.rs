@@ -29,6 +29,11 @@ pub struct Cli {
     #[arg(long)]
     pub gui: bool,
 
+    /// The status page's server (spec 49.9): started by ShellSDR itself,
+    /// fed on stdin; not for the command line.
+    #[arg(long, hide = true)]
+    pub status_server: bool,
+
     /// Run headless as a network server for another ShellSDR's Network
     /// source, listening on ADDR (default 127.0.0.1:7373; 0.0.0.0 for every
     /// interface).

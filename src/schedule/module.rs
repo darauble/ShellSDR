@@ -425,6 +425,20 @@ impl ScheduleModule {
         self.clamp();
     }
 
+    /// A VFO was renamed: the jobs of every list follow (spec 37.7).
+    pub fn rename_vfo(&mut self, old: &str, new: &str) {
+        self.scheduler.rename_vfo(old, new);
+        for l in &mut self.lists {
+            for j in l.jobs.iter_mut().filter(|j| j.vfo == old) {
+                j.vfo = new.to_string();
+                self.dirty = true;
+            }
+        }
+        if self.scheduler.take_dirty() {
+            self.dirty = true;
+        }
+    }
+
     pub fn to_doc(&self) -> ScheduleDoc {
         let mut lists = self.lists.clone();
         lists[self.active].jobs = self.scheduler.jobs.clone();

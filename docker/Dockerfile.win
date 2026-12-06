@@ -1,0 +1,47 @@
+# Build-only image for the Windows network client (spec 56), used by tools/dev (arch win64):
+# cross-compiles shellsdr-client.exe with MinGW-w64 on Ubuntu 24.04, builds opus.dll from
+# the Xiph source (checked against its published SHA-256), and packs the NSIS installer and
+# the portable zip. Nothing here runs Windows code.
+FROM ubuntu:24.04
+ARG RUST_VERSION=1.99.0
+ARG OPUS_VERSION=1.5.2
+ARG OPUS_SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends build-essential gcc-mingw-w64-x86-64 \
+        g++-mingw-w64-x86-64 binutils-mingw-w64-x86-64 cmake nsis zip curl ca-certificates \
+        file rustup; \
+    rm -rf /var/lib/apt/lists/*
+
+ENV RUSTUP_HOME=/opt/rustup \
+    RUSTUP_TOOLCHAIN=${RUST_VERSION}
+RUN set -eux; \
+    rustup toolchain install ${RUST_VERSION} --profile minimal --no-self-update \
+        --target x86_64-pc-windows-gnu; \
+    chmod -R a+rwX /opt/rustup
+
+# opus.dll (the client's Opus audio, loaded at run time), with libgcc linked in so it needs
+# only Windows' own DLLs.
+RUN set -eux; \
+    cd /tmp; \
+    curl -fsSLO https://downloads.xiph.org/releases/opus/opus-${OPUS_VERSION}.tar.gz; \
+    echo "${OPUS_SHA256}  opus-${OPUS_VERSION}.tar.gz" | sha256sum -c -; \
+    tar xzf opus-${OPUS_VERSION}.tar.gz; \
+    cmake -S opus-${OPUS_VERSION} -B opus-build -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc \
+        -DBUILD_SHARED_LIBS=ON -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF \
+        -DOPUS_FORTIFY_SOURCE=OFF -DOPUS_STACK_PROTECTOR=OFF \
+        -DCMAKE_SHARED_LINKER_FLAGS="-static-libgcc" > /dev/null; \
+    cmake --build opus-build -j"$(nproc)" > /dev/null; \
+    mkdir -p /opt/win64; \
+    cp opus-build/libopus.dll /opt/win64/opus.dll; \
+    x86_64-w64-mingw32-strip --strip-unneeded /opt/win64/opus.dll; \
+    cp opus-${OPUS_VERSION}/COPYING /opt/win64/opus-COPYING; \
+    rm -rf /tmp/opus-*
+
+ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+
+WORKDIR /work

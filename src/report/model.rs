@@ -35,6 +35,15 @@ pub mod keys {
     /// and a month's count, spec 27).
     pub const HFDL_AIRCRAFT: &str = "hfdl.aircraft";
     pub const HFDL_STATIONS: &str = "hfdl.stations";
+    /// NAVTEX / SITOR-B (0.4.13, spec 34.7): messages (a repeat counts
+    /// once), of them safety (A, B, D, L) and search and rescue (D), free
+    /// texts, repeats received again, and the stations heard (maxima).
+    pub const NAVTEX_MESSAGES: &str = "navtex.messages";
+    pub const NAVTEX_SAFETY: &str = "navtex.safety";
+    pub const NAVTEX_SAR: &str = "navtex.sar";
+    pub const NAVTEX_TEXTS: &str = "navtex.texts";
+    pub const NAVTEX_REPEATS: &str = "navtex.repeats";
+    pub const NAVTEX_STATIONS: &str = "navtex.stations";
     pub const FAX_PICTURES: &str = "fax.pictures";
     pub const FAX_LINES: &str = "fax.lines";
     pub const FAX_SAVED: &str = "fax.saved";
@@ -42,6 +51,10 @@ pub mod keys {
     pub const DIGITAL_PICTURES: &str = "digital.pictures";
     pub const DIGITAL_RSID: &str = "digital.rsid";
     pub const DIGITAL_SWITCHES: &str = "digital.switches";
+    /// RTTY characters received (0.4.29).
+    pub const RTTY_CHARS: &str = "rtty.chars";
+    /// RTTY messages (`ZCZC` ... `NNNN`) written (0.4.31).
+    pub const RTTY_MESSAGES: &str = "rtty.messages";
     pub const REC_FILES: &str = "rec.files";
     pub const REC_BYTES: &str = "rec.bytes";
     pub const SCHED_RUNS: &str = "sched.runs";
@@ -72,9 +85,10 @@ pub const NOISE_MIN_READINGS: u64 = 30;
 pub const NOISE_CHANGE_DB: f64 = 6.0;
 
 /// Counters whose hours are kept for the "Activity by hour" row.
-pub const HOURLY: [&str; 4] = [
+pub const HOURLY: [&str; 5] = [
     keys::DSC_MESSAGES,
     keys::HFDL_MESSAGES,
+    keys::NAVTEX_MESSAGES,
     keys::FAX_PICTURES,
     keys::DIGITAL_BYTES,
 ];
@@ -455,13 +469,14 @@ pub enum Category {
     Rec,
     Dsc,
     Hfdl,
+    Navtex,
     Fax,
     Digital,
     Health,
 }
 
 impl Category {
-    pub const ALL: [Category; 10] = [
+    pub const ALL: [Category; 11] = [
         Category::App,
         Category::Source,
         Category::User,
@@ -469,6 +484,7 @@ impl Category {
         Category::Rec,
         Category::Dsc,
         Category::Hfdl,
+        Category::Navtex,
         Category::Fax,
         Category::Digital,
         Category::Health,
@@ -483,6 +499,7 @@ impl Category {
             Category::Rec => "REC",
             Category::Dsc => "DSC",
             Category::Hfdl => "HFDL",
+            Category::Navtex => "NAVTEX",
             Category::Fax => "FAX",
             Category::Digital => "DIGITAL",
             Category::Health => "HEALTH",

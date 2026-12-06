@@ -11,9 +11,14 @@
 //! The action is two radio rows, `( ) Tune only` and `( ) Record`, with
 //! `[x] Native` / `[ ] Baseband` under Record (0.2.0, spec 13.8). With
 //! "Tune only" the End, Mute and output fields are disabled (skipped, drawn
-//! blank/dim): such a job only tunes, once, at its start.
+//! blank/dim): such a job only tunes, once, at its start. "Then" (0.4.11)
+//! picks what a Record job leaves the radio on when it ends: None, the
+//! previous Tune only job, or another job of the list (Left/Right cycle,
+//! ENTER opens a picker). `( ) Turn VFO off` (0.4.38) switches the job's
+//! VFO off at its start: it needs no bookmark, and Bookmark, Center, End,
+//! the outputs, Mute and Then are disabled.
 
-use super::job::{BookmarkRef, Job, JobAction, Repeat, Tuning};
+use super::job::{After, BookmarkRef, Job, JobAction, OWN, Repeat, Tuning};
 use super::window::Window;
 use crate::bookmarks::editor::EditorButton;
 use crate::bookmarks::model::{Bookmark, DAY_LABELS, time_valid};
@@ -23,12 +28,22 @@ use crate::ui::text_input::TextInput;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchedEditorField {
     Bookmark,
+    /// The VFO it runs on (1.0.0, spec 37.7).
+    Vfo,
+    /// `[x]` sets the center when it starts.
+    Center,
+    /// The fixed center (Hz; empty: the bookmark's frequency).
+    CenterAt,
+    /// `[Fit] [Bookmark]`.
+    CenterTools,
     Start,
     End,
     Days,
     Repeat,
     /// `( ) Tune only` (radio).
     TuneOnly,
+    /// `( ) Turn VFO off` (radio, 0.4.38).
+    TurnOff,
     /// `( ) Record` (radio).
     Record,
     /// `[x] Native` under Record.
@@ -37,21 +52,29 @@ pub enum SchedEditorField {
     RecBaseband,
     /// Mute the VFO while the job runs.
     Mute,
+    /// What a Record job tunes to when it ends (0.4.11).
+    Then,
     Buttons,
 }
 
 impl SchedEditorField {
-    pub const ALL: [SchedEditorField; 11] = [
+    pub const ALL: [SchedEditorField; 17] = [
         SchedEditorField::Bookmark,
+        SchedEditorField::Vfo,
+        SchedEditorField::Center,
+        SchedEditorField::CenterAt,
+        SchedEditorField::CenterTools,
         SchedEditorField::Start,
         SchedEditorField::End,
         SchedEditorField::Days,
         SchedEditorField::Repeat,
         SchedEditorField::TuneOnly,
+        SchedEditorField::TurnOff,
         SchedEditorField::Record,
         SchedEditorField::RecNative,
         SchedEditorField::RecBaseband,
         SchedEditorField::Mute,
+        SchedEditorField::Then,
         SchedEditorField::Buttons,
     ];
 
@@ -59,6 +82,10 @@ impl SchedEditorField {
     pub fn label(self, local: bool) -> &'static str {
         match self {
             SchedEditorField::Bookmark => "Bookmark",
+            SchedEditorField::Vfo => "VFO",
+            SchedEditorField::Center => "Center",
+            SchedEditorField::CenterAt => "  at",
+            SchedEditorField::CenterTools => "",
             SchedEditorField::Start if local => "Start loc",
             SchedEditorField::Start => "Start UTC",
             SchedEditorField::End if local => "End local",
@@ -66,17 +93,55 @@ impl SchedEditorField {
             SchedEditorField::Days => "Days",
             SchedEditorField::Repeat => "Repeat",
             SchedEditorField::TuneOnly => "Action",
-            SchedEditorField::Record
+            SchedEditorField::TurnOff
+            | SchedEditorField::Record
             | SchedEditorField::RecNative
             | SchedEditorField::RecBaseband => "",
             SchedEditorField::Mute => "Mute",
+            SchedEditorField::Then => "Then",
             SchedEditorField::Buttons => "",
         }
     }
 
     fn is_text(self) -> bool {
-        matches!(self, SchedEditorField::Start | SchedEditorField::End)
+        matches!(
+            self,
+            SchedEditorField::Start | SchedEditorField::End | SchedEditorField::CenterAt
+        )
     }
+}
+
+/// The buttons beside the center (spec 37.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CenterTool {
+    /// A center that fits this job and the overlapping ones.
+    Fit,
+    /// Back to the bookmark's frequency (empties the field).
+    Bookmark,
+}
+
+impl CenterTool {
+    pub const ALL: [CenterTool; 2] = [CenterTool::Fit, CenterTool::Bookmark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CenterTool::Fit => "[Fit]",
+            CenterTool::Bookmark => "[Bookmark]",
+        }
+    }
+}
+
+/// `8 650 000`: Hz in groups of three.
+pub fn hz_grouped(hz: u64) -> String {
+    let d = hz.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i).is_multiple_of(3) {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// What an input did to the form.
@@ -88,6 +153,12 @@ pub enum SchedEditorOutcome {
     Cancel,
     /// Open the bookmark picker.
     PickBookmark,
+    /// Open the "Then" picker.
+    PickThen,
+    /// Open the VFO picker.
+    PickVfo,
+    /// Fill the center with one that fits (the app computes it).
+    Fit,
 }
 
 /// The job editor form.
@@ -110,6 +181,20 @@ pub struct ScheduleEditor {
     pub record_native: bool,
     pub record_baseband: bool,
     pub mute: bool,
+    /// What a Record job tunes to when it ends (kept while Tune only is
+    /// chosen, not saved then).
+    pub after: After,
+    /// The jobs "Then" may name: (id, "1400 DSC 4"), the list's others.
+    pub after_jobs: Vec<(u64, String)>,
+    /// The VFO it runs on and its center rule (1.0.0, spec 37.7; a new
+    /// job takes the active VFO).
+    pub vfo: String,
+    pub center: bool,
+    /// The fixed center in Hz (empty: the bookmark's frequency).
+    pub center_at: TextInput,
+    pub center_tool: CenterTool,
+    /// The VFOs it may run on, in panel order: (name, type).
+    pub vfos: Vec<(String, String)>,
     /// Displayed clock's offset from UTC in minutes (0 = UTC).
     pub offset_min: i32,
     /// Whether times are shown in local time.
@@ -141,6 +226,13 @@ impl ScheduleEditor {
             record_native: true,
             record_baseband: false,
             mute: false,
+            after: After::None,
+            after_jobs: Vec::new(),
+            vfo: super::job::MASTER.to_string(),
+            center: true,
+            center_at: TextInput::digits("", 10),
+            center_tool: CenterTool::Fit,
+            vfos: Vec::new(),
             offset_min: if local { offset_min } else { 0 },
             local,
             enabled: true,
@@ -159,16 +251,77 @@ impl ScheduleEditor {
         let mut e = Self::new_add(local, offset_min);
         e.original = Some(idx);
         e.title = "Edit scheduled job".to_string();
-        e.bookmark = Some(job.bookmark.clone());
+        e.bookmark = (!job.turns_off()).then(|| job.bookmark.clone());
         e.tuning = job.tuning.clone();
         e.repeat = job.repeat;
         e.action = job.action;
         e.record_native = job.record_native;
         e.record_baseband = job.record_baseband;
         e.mute = job.mute;
+        e.after = job.after;
+        e.vfo = job.vfo.clone();
+        e.center = job.center;
+        e.set_center_hz(job.center_hz);
         e.enabled = job.enabled;
         e.set_window(job.window);
+        if !e.is_enabled(e.field) {
+            e.field = SchedEditorField::Vfo;
+        }
         e
+    }
+
+    /// The fixed center typed (None: empty, the bookmark's frequency).
+    pub fn center_hz(&self) -> Option<u64> {
+        self.center_at.text().parse::<u64>().ok().filter(|h| *h > 0)
+    }
+
+    pub fn set_center_hz(&mut self, hz: Option<u64>) {
+        self.center_at
+            .set(hz.map_or(String::new(), |h| h.to_string()));
+    }
+
+    /// `2 DSC 8M`: the chosen VFO with its number (`DSC 8M (gone)` when it
+    /// does not exist).
+    pub fn vfo_label(&self) -> String {
+        if self.vfo == OWN {
+            return OWN.to_string();
+        }
+        match self.vfos.iter().position(|(n, _)| *n == self.vfo) {
+            Some(i) => format!("{} {}", i + 1, self.vfo),
+            None if self.vfos.is_empty() => self.vfo.clone(),
+            None => format!("{} (gone)", self.vfo),
+        }
+    }
+
+    /// The VFO choices: the VFOs, then `(own)` for a Record job (spec
+    /// 37.7).
+    pub fn vfo_options(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.vfos.iter().map(|(n, _)| n.clone()).collect();
+        if self.action == JobAction::Record && !v.is_empty() {
+            v.push(OWN.to_string());
+        }
+        v
+    }
+
+    /// Left/Right on VFO: the previous / next VFO.
+    fn cycle_vfo(&mut self, dir: i32) {
+        let opts = self.vfo_options();
+        let n = opts.len() as i32;
+        if n == 0 {
+            return;
+        }
+        let i = opts
+            .iter()
+            .position(|v| *v == self.vfo)
+            .map_or(if dir > 0 { -1 } else { 0 }, |i| i as i32);
+        self.vfo = opts[(i + dir).rem_euclid(n) as usize].clone();
+    }
+
+    /// Choose option `i` of [`Self::vfo_options`] (the picker).
+    pub fn set_vfo_index(&mut self, i: usize) {
+        if let Some(n) = self.vfo_options().get(i) {
+            self.vfo = n.clone();
+        }
     }
 
     /// Fill Start/End/Days from a UTC window, in the displayed clock.
@@ -220,6 +373,7 @@ impl ScheduleEditor {
         match f {
             SchedEditorField::Start => Some(&self.start),
             SchedEditorField::End => Some(&self.end),
+            SchedEditorField::CenterAt => Some(&self.center_at),
             _ => None,
         }
     }
@@ -228,6 +382,7 @@ impl ScheduleEditor {
         match f {
             SchedEditorField::Start => Some(&mut self.start),
             SchedEditorField::End => Some(&mut self.end),
+            SchedEditorField::CenterAt => Some(&mut self.center_at),
             _ => None,
         }
     }
@@ -241,13 +396,36 @@ impl ScheduleEditor {
     /// Whether field `f` can be used: a "Tune only" job has no end (it
     /// only tunes at its start) and so nothing to mute.
     pub fn is_enabled(&self, f: SchedEditorField) -> bool {
-        !(self.action == JobAction::Tune
+        if !self.center
+            && matches!(
+                f,
+                SchedEditorField::CenterAt | SchedEditorField::CenterTools
+            )
+        {
+            return false;
+        }
+        if self.vfo == OWN && f == SchedEditorField::Then {
+            return false;
+        }
+        if self.action == JobAction::Off
+            && matches!(
+                f,
+                SchedEditorField::Bookmark
+                    | SchedEditorField::Center
+                    | SchedEditorField::CenterAt
+                    | SchedEditorField::CenterTools
+            )
+        {
+            return false;
+        }
+        !(self.action != JobAction::Record
             && matches!(
                 f,
                 SchedEditorField::End
                     | SchedEditorField::Mute
                     | SchedEditorField::RecNative
                     | SchedEditorField::RecBaseband
+                    | SchedEditorField::Then
             ))
     }
 
@@ -312,10 +490,20 @@ impl ScheduleEditor {
             }
             SchedEditorField::Repeat => self.repeat = self.repeat.toggled(),
             f @ (SchedEditorField::TuneOnly
+            | SchedEditorField::TurnOff
             | SchedEditorField::Record
             | SchedEditorField::RecNative
             | SchedEditorField::RecBaseband
-            | SchedEditorField::Mute) => self.activate(f),
+            | SchedEditorField::Mute
+            | SchedEditorField::Center) => self.activate(f),
+            SchedEditorField::Then => self.cycle_after(dir),
+            SchedEditorField::Vfo => self.cycle_vfo(dir),
+            SchedEditorField::CenterTools => {
+                self.center_tool = match self.center_tool {
+                    CenterTool::Fit => CenterTool::Bookmark,
+                    CenterTool::Bookmark => CenterTool::Fit,
+                }
+            }
             SchedEditorField::Buttons => {
                 self.button = if self.button == EditorButton::Apply {
                     EditorButton::Cancel
@@ -334,11 +522,13 @@ impl ScheduleEditor {
         }
         match f {
             SchedEditorField::TuneOnly => self.action = JobAction::Tune,
+            SchedEditorField::TurnOff => self.action = JobAction::Off,
             SchedEditorField::Record => self.action = JobAction::Record,
             SchedEditorField::RecNative if self.native_locked() => self.record_native = true,
             SchedEditorField::RecNative => self.record_native = !self.record_native,
             SchedEditorField::RecBaseband => self.record_baseband = !self.record_baseband,
             SchedEditorField::Mute => self.mute = !self.mute,
+            SchedEditorField::Center => self.center = !self.center,
             _ => {}
         }
     }
@@ -351,6 +541,9 @@ impl ScheduleEditor {
             SchedEditorField::TuneOnly => {
                 format!("{} Tune only", radio(self.action == JobAction::Tune))
             }
+            SchedEditorField::TurnOff => {
+                format!("{} Turn VFO off", radio(self.action == JobAction::Off))
+            }
             SchedEditorField::Record => {
                 format!("{} Record", radio(self.action == JobAction::Record))
             }
@@ -360,8 +553,52 @@ impl ScheduleEditor {
                 format!("    {} Baseband", check(self.record_baseband))
             }
             SchedEditorField::Mute => format!("{} while it runs", check(self.mute)),
+            SchedEditorField::Then if self.vfo == OWN && self.action == JobAction::Record => {
+                "own VFO: it goes when the job ends".into()
+            }
+            SchedEditorField::Then => format!("◂ {} ▸", self.after_label()),
+            SchedEditorField::Vfo => format!("◂ {} ▸", self.vfo_label()),
+            SchedEditorField::Center if self.center => "[x] set when it starts".into(),
+            SchedEditorField::Center => "[ ] keep (moves only if it does not fit)".into(),
             _ => String::new(),
         }
+    }
+
+    /// The "Then" choices in order: None, Previous Tune, the list's jobs.
+    pub fn after_options(&self) -> Vec<After> {
+        let mut v = vec![After::None, After::PrevTune];
+        v.extend(self.after_jobs.iter().map(|(id, _)| After::Job(*id)));
+        v
+    }
+
+    /// The text of a "Then" choice ("↴ 1400 DSC 4").
+    pub fn after_option_label(&self, a: After) -> String {
+        match a {
+            After::None => "None: stay".to_string(),
+            After::PrevTune => "▲ Previous Tune".to_string(),
+            After::Job(id) => match self.after_jobs.iter().find(|(i, _)| *i == id) {
+                Some((_, l)) => format!("↴ {l}"),
+                None => "↴ (job gone)".to_string(),
+            },
+        }
+    }
+
+    pub fn after_label(&self) -> String {
+        self.after_option_label(self.after)
+    }
+
+    /// Choose option `i` of [`Self::after_options`] (the picker).
+    pub fn set_after_index(&mut self, i: usize) {
+        if let Some(a) = self.after_options().get(i) {
+            self.after = *a;
+        }
+    }
+
+    /// Left/Right on "Then": the previous / next choice.
+    fn cycle_after(&mut self, dir: i32) {
+        let opts = self.after_options();
+        let i = opts.iter().position(|a| *a == self.after).unwrap_or(0) as i32;
+        self.after = opts[(i + dir).rem_euclid(opts.len() as i32) as usize];
     }
 
     pub fn toggle_day(&mut self, i: usize) {
@@ -382,13 +619,18 @@ impl ScheduleEditor {
         }
         match self.field {
             SchedEditorField::Bookmark => return SchedEditorOutcome::PickBookmark,
+            SchedEditorField::Then => return SchedEditorOutcome::PickThen,
+            SchedEditorField::Vfo => return SchedEditorOutcome::PickVfo,
+            SchedEditorField::CenterTools => return self.press_center(self.center_tool),
             SchedEditorField::Days => self.days[self.day_cursor] = !self.days[self.day_cursor],
             SchedEditorField::Repeat => self.repeat = self.repeat.toggled(),
             f @ (SchedEditorField::TuneOnly
+            | SchedEditorField::TurnOff
             | SchedEditorField::Record
             | SchedEditorField::RecNative
             | SchedEditorField::RecBaseband
-            | SchedEditorField::Mute) => self.activate(f),
+            | SchedEditorField::Mute
+            | SchedEditorField::Center) => self.activate(f),
             SchedEditorField::Buttons => return self.press(self.button),
             f => self.begin_text_edit(f),
         }
@@ -405,6 +647,24 @@ impl ScheduleEditor {
             let snapshot = t.clone();
             self.backup = Some(snapshot);
             self.editing = true;
+        }
+    }
+
+    /// `[Fit]` (the app fills the center) or `[Bookmark]` (empties it).
+    pub fn press_center(&mut self, t: CenterTool) -> SchedEditorOutcome {
+        if !self.center {
+            return SchedEditorOutcome::Open;
+        }
+        self.finish_edit();
+        self.field = SchedEditorField::CenterTools;
+        self.center_tool = t;
+        match t {
+            CenterTool::Fit => SchedEditorOutcome::Fit,
+            CenterTool::Bookmark => {
+                self.center_at.set("");
+                self.error = None;
+                SchedEditorOutcome::Open
+            }
         }
     }
 
@@ -495,7 +755,13 @@ impl ScheduleEditor {
     /// Validate and build the job (id 0: the module assigns or keeps it),
     /// with its window converted back to UTC.
     pub fn build(&self) -> Result<Job, String> {
-        let bookmark = self.bookmark.clone().ok_or("Choose a bookmark")?;
+        let off = self.action == JobAction::Off;
+        // A Turn off job keeps no bookmark (the form keeps the one chosen).
+        let bookmark = match &self.bookmark {
+            _ if off => BookmarkRef::default(),
+            Some(b) => b.clone(),
+            None => return Err("Choose a bookmark".into()),
+        };
         let time = |t: &TextInput, what: &str| -> Result<u16, String> {
             t.text()
                 .parse::<u16>()
@@ -504,8 +770,9 @@ impl ScheduleEditor {
                 .ok_or(format!("{what} must be a time HHMM (0000..2359)"))
         };
         let start = time(&self.start, "Start")?;
-        let tune = self.action == JobAction::Tune;
-        // A "Tune only" job has no end: it is kept as its start minute.
+        // A "Tune only" or "Turn VFO off" job has no end: it is kept as its
+        // start minute.
+        let tune = self.action != JobAction::Record;
         let end = if tune {
             Window::new(start, start, self.days).first_minute().end
         } else {
@@ -521,12 +788,23 @@ impl ScheduleEditor {
         if !tune && !record_native && !self.record_baseband {
             return Err("Choose Native or Baseband to record".into());
         }
+        let own = self.vfo == OWN;
+        if own && tune {
+            return Err(format!("{OWN} is for Record jobs: choose a VFO"));
+        }
+        if !own && !self.vfos.is_empty() && !self.vfos.iter().any(|(n, _)| *n == self.vfo) {
+            return Err(format!("VFO {} is gone: choose a VFO", self.vfo));
+        }
         let shown = Window::new(start, end, self.days);
         Ok(Job {
             id: 0,
             enabled: self.enabled,
             bookmark,
-            tuning: self.tuning.clone(),
+            tuning: if off {
+                Tuning::default()
+            } else {
+                self.tuning.clone()
+            },
             window: shown.shifted(-self.offset_min),
             repeat: self.repeat,
             action: self.action,
@@ -534,6 +812,10 @@ impl ScheduleEditor {
             record_baseband: self.record_baseband,
             rec_type: None,
             mute: self.mute && !tune,
+            after: if tune || own { After::None } else { self.after },
+            vfo: self.vfo.clone(),
+            center: self.center || off,
+            center_hz: self.center_hz().filter(|_| self.center && !off),
         })
     }
 }
@@ -559,6 +841,75 @@ mod tests {
         for c in s.chars() {
             e.type_char(c);
         }
+    }
+
+    #[test]
+    fn the_vfo_and_center_rows() {
+        let mut e = ScheduleEditor::new_add(false, 0);
+        e.set_bookmark("Ships", &navtex());
+        e.vfos = vec![
+            ("Master".into(), "Voice".into()),
+            ("DSC 8M".into(), "DSC".into()),
+        ];
+        e.select_field(SchedEditorField::Vfo);
+        assert_eq!(e.choice_label(SchedEditorField::Vfo), "◂ 1 Master ▸");
+        e.horizontal(1);
+        assert_eq!(e.choice_label(SchedEditorField::Vfo), "◂ 2 DSC 8M ▸");
+        e.horizontal(1);
+        assert_eq!(e.choice_label(SchedEditorField::Vfo), "◂ (own) ▸");
+        e.select_field(SchedEditorField::Then);
+        assert!(
+            !e.is_enabled(SchedEditorField::Then),
+            "no Then on its own VFO"
+        );
+        assert_eq!(
+            e.choice_label(SchedEditorField::Then),
+            "own VFO: it goes when the job ends"
+        );
+        assert_eq!(e.build().unwrap().vfo, OWN);
+        e.action = JobAction::Tune;
+        assert_eq!(
+            e.build().unwrap_err(),
+            "(own) is for Record jobs: choose a VFO"
+        );
+        assert_eq!(e.vfo_options().len(), 2, "not offered to Tune only");
+        e.action = JobAction::Record;
+        e.select_field(SchedEditorField::Vfo);
+        e.horizontal(1);
+        assert_eq!(e.vfo, "Master", "wraps");
+        assert_eq!(e.enter(), SchedEditorOutcome::PickVfo);
+        e.set_vfo_index(1);
+        // the fixed center: typed, then back to the bookmark
+        e.down();
+        e.down();
+        assert_eq!(e.field(), SchedEditorField::CenterAt);
+        type_str(&mut e, "8650000");
+        e.enter();
+        assert_eq!(e.field(), SchedEditorField::CenterTools);
+        let j = e.build().unwrap();
+        assert_eq!(
+            (j.vfo.as_str(), j.center, j.center_hz),
+            ("DSC 8M", true, Some(8_650_000))
+        );
+        assert_eq!(e.enter(), SchedEditorOutcome::Fit, "[Fit] is the app's");
+        e.horizontal(1);
+        assert_eq!(e.enter(), SchedEditorOutcome::Open);
+        assert_eq!(e.build().unwrap().center_hz, None, "[Bookmark] empties it");
+        // unchecked: the field and the buttons are skipped
+        e.set_center_hz(Some(9_000_000));
+        e.select_field(SchedEditorField::Center);
+        e.enter();
+        assert!(!e.is_enabled(SchedEditorField::CenterAt));
+        e.down();
+        assert_eq!(e.field(), SchedEditorField::Start);
+        let j = e.build().unwrap();
+        assert_eq!((j.center, j.center_hz), (false, None), "keep has no center");
+        // a gone VFO is refused
+        e.vfo = "Gone".into();
+        assert_eq!(e.choice_label(SchedEditorField::Vfo), "◂ Gone (gone) ▸");
+        assert_eq!(e.build().unwrap_err(), "VFO Gone is gone: choose a VFO");
+        assert_eq!(hz_grouped(8_650_000), "8 650 000");
+        assert_eq!(hz_grouped(518_000), "518 000");
     }
 
     #[test]
@@ -714,6 +1065,49 @@ mod tests {
         assert!(j.mute);
         let back = ScheduleEditor::new_edit(0, &j, false, 0);
         assert!(back.mute);
+    }
+
+    #[test]
+    fn turn_vfo_off_needs_no_bookmark_and_has_only_its_start() {
+        let mut e = ScheduleEditor::new_add(false, 0);
+        e.vfos = vec![
+            ("Master".into(), "Voice".into()),
+            ("Ship".into(), "DSC".into()),
+        ];
+        e.vfo = "Ship".into();
+        e.select_field(SchedEditorField::TurnOff);
+        e.enter();
+        assert_eq!(
+            e.choice_label(SchedEditorField::TurnOff),
+            "(•) Turn VFO off"
+        );
+        for f in [
+            SchedEditorField::Bookmark,
+            SchedEditorField::Center,
+            SchedEditorField::CenterAt,
+            SchedEditorField::CenterTools,
+            SchedEditorField::End,
+            SchedEditorField::Mute,
+            SchedEditorField::Then,
+        ] {
+            assert!(!e.is_enabled(f), "{f:?}");
+        }
+        assert_eq!(e.vfo_options(), vec!["Master", "Ship"], "no (own)");
+        e.start.set("0800");
+        let j = e.build().unwrap();
+        assert_eq!(j.action, JobAction::Off);
+        assert_eq!((j.window.start, j.window.end), (800, 801));
+        assert_eq!(
+            (j.name(), j.kind_label(), j.vfo.as_str()),
+            ("Turn off", "O", "Ship")
+        );
+        assert!(j.can_fire() && j.needs_multi_vfo());
+        // edited again: it opens on the VFO row; Record needs a bookmark
+        let mut e = ScheduleEditor::new_edit(0, &j, false, 0);
+        assert_eq!(e.field(), SchedEditorField::Vfo);
+        e.select_field(SchedEditorField::Record);
+        e.enter();
+        assert_eq!(e.build().unwrap_err(), "Choose a bookmark");
     }
 
     #[test]

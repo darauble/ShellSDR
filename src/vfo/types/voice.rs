@@ -11,8 +11,6 @@ use crate::vfo::model::{AmAgcMode, CW_TONE_MAX_HZ, CW_TONE_MIN_HZ, Mode};
 
 /// Highest bandwidth the Bandwidth field allows (Hz; WFM is 150 kHz).
 pub const MAX_BANDWIDTH_HZ: f64 = 500_000.0;
-/// Snap field step (Hz).
-pub const SNAP_STEP_HZ: i64 = 500;
 
 /// Voice settings as a typed struct (the JSON object's keys).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -100,6 +98,77 @@ impl VoiceSettings {
     }
 }
 
+/// The settings keys of the notches (0.4.14). Not schema fields: the
+/// Voice view edits them, bookmarks do not carry them, the VFO keeps them
+/// across restarts.
+pub const NOTCHES: &str = "notches";
+pub const NOTCH_ON: &str = "notch_on";
+/// At most this many notches.
+pub const MAX_NOTCHES: usize = 8;
+/// Notch width limits and the width of a new one (Hz).
+pub const NOTCH_MIN_WIDTH_HZ: f64 = 20.0;
+pub const NOTCH_MAX_WIDTH_HZ: f64 = 3_000.0;
+pub const NOTCH_DEFAULT_WIDTH_HZ: f64 = 100.0;
+
+/// One notch on the channel: its centre as an offset from the dial
+/// frequency (Hz, signed: below the dial is negative) and its -3 dB width.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Notch {
+    pub offset_hz: f64,
+    pub width_hz: f64,
+}
+
+/// The notches of a Voice VFO: the list (by frequency) and the On/Off
+/// switch.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Notches {
+    pub on: bool,
+    pub list: Vec<Notch>,
+}
+
+impl Notches {
+    /// From a settings object (missing or bad: none, off).
+    pub fn from_settings(s: &Settings) -> Self {
+        let mut list: Vec<Notch> = s
+            .get(NOTCHES)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        list.retain(|n| n.offset_hz.is_finite() && n.width_hz.is_finite());
+        list.truncate(MAX_NOTCHES);
+        for n in &mut list {
+            n.width_hz = n.width_hz.clamp(NOTCH_MIN_WIDTH_HZ, NOTCH_MAX_WIDTH_HZ);
+        }
+        list.sort_by(|a, b| a.offset_hz.total_cmp(&b.offset_hz));
+        Self {
+            on: s.get(NOTCH_ON).and_then(Value::as_bool).unwrap_or(false),
+            list,
+        }
+    }
+
+    /// Write into a settings object (no notches: the keys are removed).
+    pub fn write(&self, s: &mut Settings) {
+        if self.list.is_empty() && !self.on {
+            s.remove(NOTCHES);
+            s.remove(NOTCH_ON);
+            return;
+        }
+        s.insert(NOTCHES.into(), json!(self.list));
+        s.insert(NOTCH_ON.into(), json!(self.on));
+    }
+
+    /// The notches the channel passes through, as (offset, width) (none
+    /// while off).
+    pub fn active(&self) -> Vec<(f64, f64)> {
+        if !self.on {
+            return Vec::new();
+        }
+        self.list
+            .iter()
+            .map(|n| (n.offset_hz, n.width_hz))
+            .collect()
+    }
+}
+
 /// The Voice type.
 pub struct VoiceType;
 
@@ -128,9 +197,6 @@ impl VfoType for VoiceType {
                  "default": d.bandwidth_hz, "min": v.mode.min_bandwidth(),
                  "max": MAX_BANDWIDTH_HZ, "step": v.mode.bandwidth_step(), "unit": "Hz",
                  "bookmark": true},
-                {"key": "snap_hz", "label": "Snap", "kind": "integer",
-                 "default": d.snap_hz, "min": 0, "max": 1_000_000, "step": SNAP_STEP_HZ,
-                 "unit": "Hz"},
                 {"key": "cw_tone_hz", "label": "CW tone", "kind": "number",
                  "default": d.cw_tone_hz, "min": CW_TONE_MIN_HZ, "max": CW_TONE_MAX_HZ,
                  "step": 10.0, "unit": "Hz", "bookmark": true,
@@ -210,14 +276,50 @@ impl VfoType for VoiceType {
         offset_hz: f64,
     ) -> Box<dyn VfoProcessor> {
         let v = VoiceSettings::from_settings(settings);
-        Box::new(VfoChain::new_with_tone(
+        let mut chain = VfoChain::new_with_tone(
             source_rate_hz,
             offset_hz,
             v.mode,
             v.bandwidth_hz,
             v.am_agc,
             v.cw_tone_hz,
-        ))
+        );
+        chain.set_notches(&Notches::from_settings(settings).active());
+        Box::new(VoiceProcessor { chain, settings: v })
+    }
+}
+
+/// The Voice processor: the chain and the settings it was built for (a
+/// change of only the notches is taken live).
+struct VoiceProcessor {
+    chain: VfoChain,
+    settings: VoiceSettings,
+}
+
+impl VfoProcessor for VoiceProcessor {
+    fn process(&mut self, wideband: &[Complex32]) -> Vec<f32> {
+        self.chain.process(wideband)
+    }
+
+    fn channel_iq(&self) -> (&[Complex32], f64) {
+        (self.chain.last_channel(), self.chain.if_rate())
+    }
+
+    fn channel_center_offset(&self) -> f64 {
+        self.chain.channel_center_offset()
+    }
+
+    fn meters(&self) -> ProcessorMeters {
+        VfoProcessor::meters(&self.chain)
+    }
+
+    fn update_settings(&mut self, settings: &Settings) -> bool {
+        if VoiceSettings::from_settings(settings) != self.settings {
+            return false;
+        }
+        self.chain
+            .set_notches(&Notches::from_settings(settings).active());
+        true
     }
 }
 
@@ -301,7 +403,11 @@ mod tests {
                 .map(|f| f.key.clone())
                 .collect()
         };
-        assert_eq!(keys(Mode::Usb), ["mode", "bandwidth_hz", "snap_hz"]);
+        assert_eq!(
+            keys(Mode::Usb),
+            ["mode", "bandwidth_hz"],
+            "the step is the VFO's Step row"
+        );
         assert!(keys(Mode::Cw).contains(&"cw_tone_hz".to_string()));
         assert!(keys(Mode::Am).contains(&"am_agc".to_string()));
         let s = VoiceSettings::for_mode(Mode::Cw).to_settings();
@@ -370,6 +476,112 @@ mod tests {
             assert!(!a.is_empty(), "{mode:?} produced audio");
             assert_eq!(a, b, "{mode:?} identical");
         }
+    }
+
+    #[test]
+    fn a_notch_takes_a_tone_out_live_and_a_mode_change_rebuilds() {
+        // USB, a carrier 1 kHz above the dial: a 1 kHz tone.
+        let sr = 250_000.0;
+        let v = VoiceSettings::for_mode(Mode::Usb);
+        let mut s = v.to_settings();
+        let mut p = VoiceType.build_processor(&s, sr, 0.0);
+        let mut n = 0usize;
+        let mut level = |p: &mut Box<dyn VfoProcessor>| {
+            let iq: Vec<Complex32> = (n..n + 125_000)
+                .map(|i| {
+                    let ph = std::f64::consts::TAU * 1_000.0 * i as f64 / sr;
+                    Complex32::new(ph.cos() as f32, ph.sin() as f32) * 0.01
+                })
+                .collect();
+            n += 125_000;
+            let a: Vec<f32> = iq.chunks(1250).flat_map(|b| p.process(b)).collect();
+            let tail = &a[a.len() / 2..];
+            (tail.iter().map(|x| x * x).sum::<f32>() / tail.len() as f32).sqrt()
+        };
+        let open = level(&mut p);
+        Notches {
+            on: true,
+            list: vec![Notch {
+                offset_hz: 1_000.0,
+                width_hz: 100.0,
+            }],
+        }
+        .write(&mut s);
+        assert!(p.update_settings(&s), "notches only: taken live");
+        let notched = level(&mut p);
+        assert!(
+            notched < open * 0.05,
+            "the tone is gone: {open} -> {notched}"
+        );
+        s.insert(NOTCH_ON.into(), json!(false));
+        assert!(p.update_settings(&s));
+        let again = level(&mut p);
+        assert!(again > open * 0.5, "switched off: {again}");
+        s.insert("mode".into(), json!("Lsb"));
+        assert!(!p.update_settings(&s), "another mode: rebuilt");
+    }
+
+    #[test]
+    fn a_notch_on_one_side_of_an_am_carrier_removes_the_whistle() {
+        // AM: a carrier on the dial and a second, weaker carrier 1.2 kHz
+        // above it (a 1.2 kHz whistle in the audio). A notch there removes
+        // the whistle; one 1.2 kHz below would not.
+        let sr = 250_000.0;
+        let audio_at = |notch: Option<f64>| {
+            let v = VoiceSettings::for_mode(Mode::Am);
+            let mut s = v.to_settings();
+            if let Some(off) = notch {
+                Notches {
+                    on: true,
+                    list: vec![Notch {
+                        offset_hz: off,
+                        width_hz: 100.0,
+                    }],
+                }
+                .write(&mut s);
+            }
+            let mut p = VoiceType.build_processor(&s, sr, 20_000.0);
+            let iq: Vec<Complex32> = (0..250_000)
+                .map(|i| {
+                    let t = i as f64 / sr;
+                    let c =
+                        Complex32::from_polar(0.1, (std::f64::consts::TAU * 20_000.0 * t) as f32);
+                    let w =
+                        Complex32::from_polar(0.02, (std::f64::consts::TAU * 21_200.0 * t) as f32);
+                    c + w
+                })
+                .collect();
+            let a: Vec<f32> = iq.chunks(1250).flat_map(|b| p.process(b)).collect();
+            let tail = &a[a.len() / 2..];
+            let m = tail.iter().sum::<f32>() / tail.len() as f32;
+            (tail.iter().map(|x| (x - m).powi(2)).sum::<f32>() / tail.len() as f32).sqrt()
+        };
+        let open = audio_at(None);
+        let above = audio_at(Some(1_200.0));
+        let below = audio_at(Some(-1_200.0));
+        assert!(above < open * 0.05, "whistle gone: {open} -> {above}");
+        assert!(below > open * 0.5, "the other side: {open} -> {below}");
+    }
+
+    #[test]
+    fn notch_settings_round_trip_and_are_cleaned() {
+        let mut s = Settings::new();
+        assert_eq!(Notches::from_settings(&s), Notches::default());
+        s.insert(
+            NOTCHES.into(),
+            json!([{"offset_hz": 2000.0, "width_hz": 5.0}, {"offset_hz": -500.0, "width_hz": 9000.0}]),
+        );
+        s.insert(NOTCH_ON.into(), json!(true));
+        let n = Notches::from_settings(&s);
+        assert!(n.on);
+        assert_eq!(n.list[0].offset_hz, -500.0, "sorted");
+        assert_eq!(n.list[0].width_hz, NOTCH_MAX_WIDTH_HZ);
+        assert_eq!(n.list[1].width_hz, NOTCH_MIN_WIDTH_HZ);
+        let mut back = Settings::new();
+        n.write(&mut back);
+        assert_eq!(Notches::from_settings(&back), n);
+        Notches::default().write(&mut back);
+        assert!(back.is_empty(), "nothing left behind");
     }
 
     #[test]

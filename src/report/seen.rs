@@ -1,6 +1,6 @@
 //! Distinct things heard (spec 27): HFDL planes seen and ground stations
-//! received. A count of distinct things is not a sum, so they are kept
-//! apart from the counters: one file per month,
+//! received, NAVTEX stations received (spec 34.7). A count of distinct
+//! things is not a sum, so they are kept apart from the counters: one file per month,
 //! `<profile>_seen_YYYY-MM.json`, each thing with a mask of the days of the
 //! month it was heard on (bit 0 = the 1st). A day's count is the things
 //! with its bit, a month's the things in its file, the lifetime's the
@@ -20,6 +20,12 @@ pub enum SeenKind {
     Aircraft,
     /// HFDL ground stations heard (their ID).
     Station,
+    /// NAVTEX / SITOR-B stations heard (their name, 0.4.13).
+    Navtex,
+}
+
+impl SeenKind {
+    pub const ALL: [SeenKind; 3] = [SeenKind::Aircraft, SeenKind::Station, SeenKind::Navtex];
 }
 
 /// One month's file.
@@ -28,6 +34,7 @@ pub enum SeenKind {
 pub struct SeenMonth {
     pub aircraft: BTreeMap<String, u32>,
     pub stations: BTreeMap<String, u32>,
+    pub navtex: BTreeMap<String, u32>,
 }
 
 impl SeenMonth {
@@ -35,6 +42,7 @@ impl SeenMonth {
         match kind {
             SeenKind::Aircraft => &self.aircraft,
             SeenKind::Station => &self.stations,
+            SeenKind::Navtex => &self.navtex,
         }
     }
 
@@ -42,12 +50,13 @@ impl SeenMonth {
         match kind {
             SeenKind::Aircraft => &mut self.aircraft,
             SeenKind::Station => &mut self.stations,
+            SeenKind::Navtex => &mut self.navtex,
         }
     }
 
     /// Add `other`'s days to this month's.
     fn absorb(&mut self, other: &SeenMonth) {
-        for kind in [SeenKind::Aircraft, SeenKind::Station] {
+        for kind in SeenKind::ALL {
             let m = self.map_mut(kind);
             for (id, days) in other.map(kind) {
                 *m.entry(id.clone()).or_default() |= days;
@@ -68,13 +77,14 @@ pub struct Seen {
     month: String,
     cur: SeenMonth,
     dirty: bool,
-    lifetime: [HashSet<String>; 2],
+    lifetime: [HashSet<String>; 3],
 }
 
 fn slot(kind: SeenKind) -> usize {
     match kind {
         SeenKind::Aircraft => 0,
         SeenKind::Station => 1,
+        SeenKind::Navtex => 2,
     }
 }
 
@@ -95,7 +105,7 @@ impl Seen {
     }
 
     fn learn(&mut self, f: &SeenMonth) {
-        for kind in [SeenKind::Aircraft, SeenKind::Station] {
+        for kind in SeenKind::ALL {
             self.lifetime[slot(kind)].extend(f.map(kind).keys().cloned());
         }
     }

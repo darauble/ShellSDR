@@ -80,6 +80,15 @@ pub enum HitTarget {
     HfdlList,
     HfdlRow(usize),
     HfdlDetail,
+    NavtexView,
+    NavtexBanner,
+    NavtexMenuTitle(usize),
+    NavtexMenuItem(usize, usize),
+    NavtexMenuFrame,
+    NavtexFKey(u8),
+    NavtexList,
+    NavtexRow(usize),
+    NavtexDetail,
     /// The FAX view (spec 15.6): anywhere in it, a menu title, an item of
     /// the open menu, the open menu's frame, a function key.
     FaxView,
@@ -97,6 +106,17 @@ pub enum HitTarget {
     DigitalMenuFrame,
     DigitalFKey(u8),
     DigitalWaterfall(u16, u16),
+    /// The RTTY view (0.4.29): anywhere in it, a menu title, an item of
+    /// the open menu, the open menu's frame, a function key.
+    RttyView,
+    RttyMenuTitle(usize),
+    RttyMenuItem(usize, usize),
+    RttyMenuFrame,
+    RttyFKey(u8),
+    /// A service button of the DRM view (0.4.10): decode that service.
+    DrmService(u8),
+    /// The Voice view's `[Notch:ON/OFF]` switch (0.4.14).
+    NotchSwitch,
     /// One segment of the volume bar (0-based).
     VolumeSegment(u8),
     /// An arrow of the `Panel:` width stepper (true = `▸`, wider).
@@ -105,8 +125,37 @@ pub enum HitTarget {
     ModuleHeader(Focus),
     /// The `[+]`/`[-]` collapse glyph in a module header.
     ModuleCollapse(Focus),
+    /// ▲ (true) or ▼ on a module's title while arranging (spec 55).
+    ArrangeMove(Focus, bool),
     /// Any other cell inside a left-panel module.
     ModuleBody(Focus),
+    /// VFO `i`'s block (1.0.0): a click makes it active and focuses it;
+    /// its `[+]`/`[-]` glyph; its `[x]` enable checkbox in the title.
+    VfoBlock(u8),
+    VfoCollapse(u8),
+    VfoEnable(u8),
+    /// The `[x]` in the Bookmarks module's title: bookmarks on or off
+    /// (0.4.46).
+    BookmarksEnable,
+    /// The Stations module (spec 54.3): the `[x]` in its title, a button,
+    /// a field, a list row (its position in the list).
+    StationsEnable,
+    StationsButton(crate::eibi::module::StationsButton),
+    StationsField(crate::eibi::module::StationsField),
+    StationsRow(usize),
+    /// The Stations page (spec 54.4): a button, a table row (position in
+    /// the table), the Find field.
+    StationsPageButton(u8),
+    /// A filter field of the page.
+    StationsPageFind(crate::eibi::module::PageFind),
+    StationsPageRow(usize),
+    /// A button of the active VFO's `Manage` row (0 `[x] On`, 1
+    /// `[Rename]`, 2 `[Remove]`).
+    VfoManage(u8),
+    /// The `◂` (false) / `▸` (true) of the active VFO's Volume stepper.
+    VfoVolumeStep(bool),
+    /// The `◂` (false) / `▸` (true) of the active VFO's Step stepper.
+    VfoTuneStep(bool),
     /// A Source module field row.
     Source(SourceField),
     /// A File source transport/skip button.
@@ -140,6 +189,10 @@ pub enum HitTarget {
     PageFKey(u8),
     /// `[Report]` in the Report module.
     ReportButton,
+    /// A Bandplan module field (0.4.9).
+    Bandplan(crate::bandplan::BandplanField),
+    /// The waterfall colors chooser in the Waterfall title (0.4.9).
+    WaterfallColors,
     /// A tab of the Report page; its period arrows (-1 older, +1 newer).
     ReportTab(crate::report_app::ReportTab),
     ReportStep(i32),
@@ -149,10 +202,15 @@ pub enum HitTarget {
     BmRow(usize),
     /// A label on the bookmark strip: (list, bookmark index).
     StripLabel(usize, usize),
+    /// The strip's rows stepper in its top border: -1 `◂`, +1 `▸`, 0 the
+    /// number (the wheel steps it).
+    StripRows(i32),
     /// The text prompt's input field / buttons / other cells.
     PromptField,
     PromptOk,
     PromptCancel,
+    /// A folder prompt's `[Browse…]` (0.4.42).
+    PromptBrowse,
     PromptFrame,
     /// A bookmark editor field row.
     EditorField(EditorField),
@@ -181,6 +239,8 @@ pub enum HitTarget {
     SchedEdDay(usize),
     /// A schedule editor button.
     SchedEdButton(EditorButton),
+    /// `[Fit]` / `[Bookmark]` beside the schedule editor's center.
+    SchedEdCenter(crate::schedule::editor::CenterTool),
     /// Any other cell inside the schedule editor.
     SchedEdFrame,
     /// Any cell inside the help popup.
@@ -274,6 +334,8 @@ pub struct MouseInput {
     pub kind: MouseKind,
     pub col: u16,
     pub row: u16,
+    /// Ctrl was held (Ctrl+wheel zooms the spectrum).
+    pub ctrl: bool,
 }
 
 impl MouseInput {
@@ -291,6 +353,9 @@ impl MouseInput {
             kind,
             col: m.column,
             row: m.row,
+            ctrl: m
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL),
         })
     }
 }
@@ -303,6 +368,8 @@ pub fn apply_mouse(state: &mut AppState, hits: &HitMap, input: MouseInput) {
         MouseKind::WheelUp => wheel(state, hits, input, target, 1),
         MouseKind::WheelDown => wheel(state, hits, input, target, -1),
     }
+    // A digit stepped or a click away from an edit tunes at once.
+    state.apply_pending_freqs();
 }
 
 /// Left click on `target` at screen column `col`.
@@ -311,6 +378,20 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
     if state.help.is_some() {
         if target != Some(HitTarget::HelpFrame) {
             state.help = None;
+        }
+        return;
+    }
+    // Arranging the modules (spec 55): a title picks, ▲ ▼ move,
+    // `[Done]` keeps; nothing else.
+    if state.arrange.is_some() && !state.popup_open() {
+        match target {
+            Some(HitTarget::ArrangeMove(f, up)) => {
+                state.nav.focus = f;
+                state.move_panel_module(f, if up { -1 } else { 1 });
+            }
+            Some(HitTarget::ModuleHeader(f) | HitTarget::ModuleBody(f)) => state.nav.focus = f,
+            Some(HitTarget::Global(GlobalField::Arrange)) => state.arrange_keep(),
+            _ => {}
         }
         return;
     }
@@ -337,6 +418,7 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
         match target {
             Some(HitTarget::PromptOk) => state.prompt_confirm(),
             Some(HitTarget::PromptCancel) => state.prompt_cancel(),
+            Some(HitTarget::PromptBrowse) => state.prompt_browse(),
             Some(HitTarget::PromptField | HitTarget::PromptFrame) => {}
             _ => state.prompt_cancel(),
         }
@@ -371,6 +453,19 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
 
     // The views' open menus: an item runs, a title switches menus, a click
     // elsewhere closes it.
+    if state.rtty_ui.menu.is_some() {
+        match target {
+            Some(HitTarget::RttyMenuItem(top, i)) => {
+                if let Some(it) = crate::rtty_app::MENUS.get(top).and_then(|m| m.1.get(i)) {
+                    state.rtty_command(it.cmd);
+                }
+            }
+            Some(HitTarget::RttyMenuTitle(i)) => state.rtty_ui.menu = Some((i, 0)),
+            Some(HitTarget::RttyMenuFrame) => {}
+            _ => state.rtty_ui.menu = None,
+        }
+        return;
+    }
     if state.digital_ui.menu.is_some() {
         match target {
             Some(HitTarget::DigitalMenuItem(top, i)) => {
@@ -410,6 +505,19 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
         }
         return;
     }
+    if state.navtex_ui.menu.is_some() {
+        match target {
+            Some(HitTarget::NavtexMenuItem(top, i)) => {
+                if let Some(it) = crate::navtex_app::MENUS.get(top).and_then(|m| m.1.get(i)) {
+                    state.navtex_command(it.cmd);
+                }
+            }
+            Some(HitTarget::NavtexMenuTitle(i)) => state.navtex_ui.menu = Some((i, 0)),
+            Some(HitTarget::NavtexMenuFrame) => {}
+            _ => state.navtex_ui.menu = None,
+        }
+        return;
+    }
     if state.dsc_ui.menu.is_some() {
         match target {
             Some(HitTarget::DscMenuItem(top, i)) => {
@@ -429,27 +537,31 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
         return;
     }
 
-    // Click-to-tune: read the frequency off the frame the user saw, before a
-    // focus-out commit can move the center.
+    // The channel view does not tune (only the main spectrum and waterfall
+    // do): in the Voice view a click places or selects a notch there
+    // (0.4.14), read off the frame the user saw.
     if let Some(HitTarget::ZoomPlot { x, cols }) = target {
-        let off = crate::ui::spectrum::col_to_offset(
-            usize::from(col.saturating_sub(x)),
-            state.zoom_span_hz,
-            usize::from(cols),
-        );
-        let center = state.radio.active().frequency_hz as f64
-            + state.view.as_ref().map_or(0.0, |v| v.center_offset);
         blur_edits(state, target);
-        state.zoom_tune(center + off);
+        if state.radio.active().is_voice() {
+            let span = state.zoom_span_hz;
+            let off = crate::ui::spectrum::col_to_offset(
+                usize::from(col.saturating_sub(x)),
+                span,
+                usize::from(cols),
+            ) + state.view.as_ref().map_or(0.0, |v| v.center_offset);
+            state.nav.focus = Focus::WorkArea;
+            state.notch_click(off, span / f64::from(cols.max(1)) / 2.0);
+        }
         return;
     }
     if let Some(HitTarget::Plot { x, cols }) = target {
+        let win = state.main_window();
         let off = crate::ui::spectrum::col_to_offset(
             usize::from(col.saturating_sub(x)),
-            state.display_span_hz(),
+            win.span_hz,
             usize::from(cols),
         );
-        let hz = state.center_hz() as f64 + off;
+        let hz = win.center_hz + off;
         blur_edits(state, target);
         state.click_tune(hz);
         return;
@@ -481,14 +593,18 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
         }
         HitTarget::WorkTab(tab) => state.select_work_tab(tab),
         HitTarget::ModuleHeader(f) | HitTarget::ModuleBody(f) => state.nav.focus = f,
+        // only drawn while arranging (handled above)
+        HitTarget::ArrangeMove(..) => {}
         HitTarget::ModuleCollapse(f) => {
             state.nav.focus = f;
             let collapsed = match f {
                 Focus::Source => state.nav.collapsed.source,
-                Focus::Radio => state.nav.collapsed.radio,
+                Focus::Radio => state.radio.active().collapsed,
                 Focus::Bookmarks => state.nav.collapsed.bookmarks,
                 Focus::Schedule => state.nav.collapsed.schedule,
                 Focus::Report => state.nav.collapsed.report,
+                Focus::Bandplan => state.nav.collapsed.bandplan,
+                Focus::Stations => state.nav.collapsed.stations,
                 Focus::Global | Focus::WorkArea => return,
             };
             state.on_nav(if collapsed {
@@ -542,6 +658,75 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
                 _ => state.radio.begin_edit(),
             }
         }
+        HitTarget::VfoBlock(i) => state.focus_vfo(i as usize),
+        HitTarget::VfoCollapse(i) => {
+            let i = i as usize;
+            if let Some(v) = state.radio.vfos().get(i) {
+                let fold = !v.collapsed;
+                state.radio.set_collapsed(i, fold);
+                state.focus_vfo(i);
+            }
+        }
+        HitTarget::VfoEnable(i) => state.toggle_vfo_enabled(i as usize),
+        HitTarget::BookmarksEnable => {
+            state.bookmarks.enabled = !state.bookmarks.enabled;
+        }
+        HitTarget::StationsEnable => state.toggle_stations(),
+        HitTarget::StationsButton(b) => {
+            state.nav.focus = Focus::Stations;
+            let req = state.stations.press(b, crate::stations_app::today());
+            state.stations_request(req);
+        }
+        HitTarget::StationsField(f) => {
+            state.nav.focus = Focus::Stations;
+            state.stations.select_field(f);
+            if f == crate::eibi::module::StationsField::Find {
+                state.stations.begin_find();
+            }
+        }
+        HitTarget::StationsRow(pos) => {
+            // as a bookmark row: a click selects, a click on the selected
+            // row tunes
+            let again = state.nav.focus == Focus::Stations
+                && state.stations.field() == crate::eibi::module::StationsField::Items
+                && state.stations.cursor() == pos;
+            state.nav.focus = Focus::Stations;
+            if again {
+                let req = state.stations.tune_request();
+                state.stations_request(req);
+            } else {
+                state.stations.click_row(pos);
+            }
+        }
+        HitTarget::StationsPageFind(f) => state.stations.page.begin(f),
+        HitTarget::StationsPageButton(b) => {
+            state.nav.focus = Focus::WorkArea;
+            state.stations_page_button(b);
+        }
+        HitTarget::StationsPageRow(pos) => {
+            let again = state.nav.focus == Focus::WorkArea && state.stations.page.cursor == pos;
+            state.nav.focus = Focus::WorkArea;
+            state.stations.page.cursor = pos;
+            if again {
+                state.stations_page_fkey(6);
+            }
+        }
+        HitTarget::VfoManage(b) => {
+            state.nav.focus = Focus::Radio;
+            state.radio.select_field(RadioField::Manage);
+            state.radio.set_manage_button(b as usize);
+            state.press_vfo_manage();
+        }
+        HitTarget::VfoVolumeStep(up) => {
+            state.nav.focus = Focus::Radio;
+            state.radio.select_field(RadioField::Volume);
+            state.radio.step_volume(if up { 1 } else { -1 });
+        }
+        HitTarget::VfoTuneStep(up) => {
+            state.nav.focus = Focus::Radio;
+            state.radio.select_field(RadioField::Step);
+            state.radio.step_step(if up { 1 } else { -1 });
+        }
         HitTarget::VfoDigit(pos) => {
             state.nav.focus = Focus::Radio;
             state.radio.select_field(RadioField::Frequency);
@@ -576,6 +761,7 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
             state.bookmarks.select_page_field(f);
             match f {
                 PageField::Sort => state.bookmarks.toggle_sort(),
+                PageField::Colors => state.bookmarks.list_colors = !state.bookmarks.list_colors,
                 PageField::Find => state.bookmarks.begin_find(),
                 // A stepper: the wheel (or Left/Right) changes it once
                 // selected; a click on the selected one steps it like ENTER.
@@ -606,6 +792,12 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
             state.nav.focus = Focus::Report;
             state.open_page(crate::ui::page::WorkOwner::Report);
         }
+        HitTarget::Bandplan(f) => {
+            state.nav.focus = Focus::Bandplan;
+            state.bandplan.field = f;
+            state.bandplan_adjust(1);
+        }
+        HitTarget::WaterfallColors => state.step_waterfall_colors(1),
         HitTarget::ReportTab(t) => {
             state.nav.focus = Focus::WorkArea;
             state.report_select_tab(t);
@@ -642,7 +834,9 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
             }
         }
         // A strip label tunes at once and selects it in the module (SDR++).
+        HitTarget::StripLabel(crate::stations_app::STRIP_LIST, i) => state.tune_station(i),
         HitTarget::StripLabel(l, i) => state.tune_bookmark(l, i),
+        HitTarget::StripRows(dir) => state.bookmarks.adjust_rows(dir),
         HitTarget::SchedField(f) => {
             state.nav.focus = Focus::Schedule;
             state.schedule.select_field(f);
@@ -699,6 +893,7 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
         | HitTarget::PromptField
         | HitTarget::PromptOk
         | HitTarget::PromptCancel
+        | HitTarget::PromptBrowse
         | HitTarget::PromptFrame
         | HitTarget::EditorField(_)
         | HitTarget::EditorDigit(_)
@@ -708,6 +903,7 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
         | HitTarget::SchedEdField(_)
         | HitTarget::SchedEdDay(_)
         | HitTarget::SchedEdButton(_)
+        | HitTarget::SchedEdCenter(_)
         | HitTarget::SchedEdFrame
         | HitTarget::HelpFrame => {}
         // Handled before the focus-out above.
@@ -732,6 +928,15 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
         | HitTarget::HfdlList
         | HitTarget::HfdlRow(_)
         | HitTarget::HfdlDetail
+        | HitTarget::NavtexView
+        | HitTarget::NavtexBanner
+        | HitTarget::NavtexMenuTitle(_)
+        | HitTarget::NavtexMenuItem(..)
+        | HitTarget::NavtexMenuFrame
+        | HitTarget::NavtexFKey(_)
+        | HitTarget::NavtexList
+        | HitTarget::NavtexRow(_)
+        | HitTarget::NavtexDetail
         | HitTarget::FaxView
         | HitTarget::FaxMenuTitle(_)
         | HitTarget::FaxMenuItem(..)
@@ -742,7 +947,14 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
         | HitTarget::DigitalMenuItem(..)
         | HitTarget::DigitalMenuFrame
         | HitTarget::DigitalFKey(_)
-        | HitTarget::DigitalWaterfall(..) => {}
+        | HitTarget::DigitalWaterfall(..)
+        | HitTarget::RttyView
+        | HitTarget::RttyMenuTitle(_)
+        | HitTarget::RttyMenuItem(..)
+        | HitTarget::RttyMenuFrame
+        | HitTarget::RttyFKey(_)
+        | HitTarget::DrmService(_)
+        | HitTarget::NotchSwitch => {}
     }
 }
 
@@ -771,6 +983,7 @@ fn click_sched_editor(state: &mut AppState, target: Option<HitTarget>) {
             SchedEditorOutcome::Open
         }
         Some(HitTarget::SchedEdButton(b)) => ed.press(b),
+        Some(HitTarget::SchedEdCenter(t)) => ed.press_center(t),
         _ => SchedEditorOutcome::Open,
     };
     state.sched_editor_outcome(outcome);
@@ -830,6 +1043,21 @@ fn blur_edits(state: &mut AppState, target: Option<HitTarget>) {
         && target != Some(HitTarget::BmField(BookmarkField::Find))
     {
         state.bookmarks.end_find(true);
+    }
+    if state.stations.is_filter_editing()
+        && !matches!(
+            target,
+            Some(HitTarget::StationsField(
+                crate::eibi::module::StationsField::Find
+            ))
+        )
+    {
+        state.stations.end_find(true);
+    }
+    if state.stations.page.editing.is_some()
+        && !matches!(target, Some(HitTarget::StationsPageFind(_)))
+    {
+        state.stations.page.end(true);
     }
     if state.global_editing && !keeps_center {
         // global_enter on the editing Frequency field commits and exits.
@@ -898,13 +1126,38 @@ fn click_dsc(state: &mut AppState, t: HitTarget, col: u16) -> bool {
             state.hfdl_ui.part = crate::hfdl_app::HfdlPart::List;
         }
         HitTarget::HfdlMenuItem(..) | HitTarget::HfdlMenuFrame => {}
+        HitTarget::NavtexFKey(k) => state.navtex_fkey(k),
+        HitTarget::NavtexMenuTitle(i) => state.navtex_ui.menu = Some((i, 0)),
+        HitTarget::NavtexRow(r) => state.navtex_click_row(r),
+        HitTarget::NavtexBanner => {
+            if let Some(s) = state.navtex.as_mut() {
+                s.acknowledge_alert();
+            }
+        }
+        HitTarget::NavtexDetail => {
+            state.nav.focus = Focus::WorkArea;
+            state.navtex_ui.part = crate::navtex_app::NavtexPart::Detail;
+        }
+        HitTarget::NavtexList | HitTarget::NavtexView => {
+            state.nav.focus = Focus::WorkArea;
+            state.navtex_ui.part = crate::navtex_app::NavtexPart::List;
+        }
+        HitTarget::NavtexMenuItem(..) | HitTarget::NavtexMenuFrame => {}
         HitTarget::FaxFKey(k) => state.fax_fkey(k),
         HitTarget::FaxMenuTitle(i) => state.fax_ui.menu = Some((i, 0)),
         HitTarget::FaxView => state.nav.focus = Focus::WorkArea,
         HitTarget::FaxMenuItem(..) | HitTarget::FaxMenuFrame => {}
         HitTarget::DigitalFKey(k) => state.digital_fkey(k),
+        HitTarget::DrmService(i) => {
+            state.nav.focus = Focus::WorkArea;
+            state.drm_select_service(i);
+        }
         HitTarget::DigitalMenuTitle(i) => state.digital_ui.menu = Some((i, 0)),
         HitTarget::DigitalView => state.nav.focus = Focus::WorkArea,
+        HitTarget::NotchSwitch => {
+            state.nav.focus = Focus::WorkArea;
+            state.notch_toggle();
+        }
         HitTarget::DigitalWaterfall(x0, w) => {
             state.nav.focus = Focus::WorkArea;
             state.digital_click_carrier(crate::ui::digital_view::column_hz(
@@ -913,6 +1166,10 @@ fn click_dsc(state: &mut AppState, t: HitTarget, col: u16) -> bool {
             ));
         }
         HitTarget::DigitalMenuItem(..) | HitTarget::DigitalMenuFrame => {}
+        HitTarget::RttyFKey(k) => state.rtty_fkey(k),
+        HitTarget::RttyMenuTitle(i) => state.rtty_ui.menu = Some((i, 0)),
+        HitTarget::RttyView => state.nav.focus = Focus::WorkArea,
+        HitTarget::RttyMenuItem(..) | HitTarget::RttyMenuFrame => {}
         _ => return false,
     }
     true
@@ -952,6 +1209,12 @@ fn wheel(
     if state.sched_editor.is_some() {
         return;
     }
+    if state.arrange.is_some() {
+        if hits.in_left_panel(input.col, input.row) {
+            state.scroll_left(-dir * WHEEL_ROWS);
+        }
+        return;
+    }
     // The DSC view: the wheel moves through the messages, or scrolls the
     // detail under it.
     match target {
@@ -971,6 +1234,25 @@ fn wheel(
             state.hfdl_key(up);
             return;
         }
+        Some(HitTarget::NavtexList | HitTarget::NavtexRow(_)) => {
+            let up = if dir > 0 {
+                crate::ui::run::Action::Up
+            } else {
+                crate::ui::run::Action::Down
+            };
+            state.navtex_ui.part = crate::navtex_app::NavtexPart::List;
+            state.navtex_key(up);
+            return;
+        }
+        Some(HitTarget::NavtexDetail) => {
+            let d = &mut state.navtex_ui.detail_scroll;
+            *d = if dir > 0 {
+                d.saturating_sub(WHEEL_ROWS as usize)
+            } else {
+                *d + WHEEL_ROWS as usize
+            };
+            return;
+        }
         Some(HitTarget::HfdlDetail) => {
             let d = &mut state.hfdl_ui.detail_scroll;
             *d = if dir > 0 {
@@ -978,6 +1260,22 @@ fn wheel(
             } else {
                 *d + WHEEL_ROWS as usize
             };
+            return;
+        }
+        // The main spectrum and waterfall: the wheel tunes the active VFO
+        // by its step (as SDR++); Ctrl+wheel zooms.
+        Some(HitTarget::Plot { .. }) => {
+            if input.ctrl {
+                state.spectrum_zoom_by(dir);
+            } else {
+                state.wheel_tune(dir);
+            }
+            return;
+        }
+        Some(HitTarget::ZoomPlot { .. })
+            if state.radio.active().is_voice() && state.notch_selected().is_some() =>
+        {
+            state.notch_widen(dir);
             return;
         }
         Some(HitTarget::DscDetail) => {
@@ -1070,8 +1368,14 @@ fn wheel_on_selected_control(state: &mut AppState, target: Option<HitTarget>, di
                 RadioField::Audio => state.radio.cycle_audio(dir),
                 f if crate::vfo::radio::RadioModule::is_rec_check(f) => state.radio.toggle_rec(f),
                 RadioField::Mute => state.radio.toggle_mute(),
+                RadioField::Volume => state.radio.step_volume(dir),
+                RadioField::Step => state.radio.step_step(dir),
                 // Buttons and text fields do not step with the wheel.
-                RadioField::RecName | RadioField::RecDir | RadioField::Record => return false,
+                RadioField::RecName
+                | RadioField::RecDir
+                | RadioField::Record
+                | RadioField::Manage
+                | RadioField::AddVfo => return false,
                 f if state.radio.is_path(f) => return false,
                 _ => {
                     state.radio.begin_edit();
@@ -1102,6 +1406,10 @@ fn wheel_on_selected_control(state: &mut AppState, target: Option<HitTarget>, di
         }
         HitTarget::BmPageRow(_) => {
             state.bookmarks.page_wheel(-dir);
+            true
+        }
+        HitTarget::StripRows(_) => {
+            state.bookmarks.adjust_rows(dir);
             true
         }
         HitTarget::BmPageField(PageField::StripRows)
@@ -1189,7 +1497,7 @@ mod tests {
         let full = Rect::new(0, 0, w, h);
         let regions = crate::ui::layout::compute_layout(
             full,
-            state.bookmarks.strip_rows,
+            state.strip_rows_shown(),
             state.left_panel_width,
         );
         state.reconcile_left_scroll(regions.left_panel.height);
@@ -1228,6 +1536,7 @@ mod tests {
                 kind: MouseKind::LeftDown,
                 col,
                 row,
+                ctrl: false,
             },
         );
     }
@@ -1238,7 +1547,16 @@ mod tests {
         } else {
             MouseKind::WheelDown
         };
-        apply_mouse(state, hits, MouseInput { kind, col, row });
+        apply_mouse(
+            state,
+            hits,
+            MouseInput {
+                kind,
+                col,
+                row,
+                ctrl: false,
+            },
+        );
     }
 
     /// Click `needle` on a freshly drawn frame.
@@ -1254,8 +1572,9 @@ mod tests {
         use crate::bookmarks::model::{Bookmark, BookmarkList, BookmarkStore};
         let mut s = AppState::default();
         s.nav.collapsed.source = true;
-        s.nav.collapsed.radio = true;
+        s.radio.set_collapsed(0, true);
         s.nav.collapsed.bookmarks = true;
+        s.nav.collapsed.stations = true;
         let mut l = BookmarkList::new("Ships");
         l.bookmarks.push(Bookmark {
             name: "NAVTEX".into(),
@@ -1299,13 +1618,36 @@ mod tests {
     }
 
     #[test]
+    fn bandplan_controls_and_the_waterfall_colors_click() {
+        let mut s = AppState::default();
+        s.nav.collapsed.source = true;
+        s.radio.set_collapsed(0, true);
+        s.nav.collapsed.bookmarks = true;
+        s.nav.collapsed.stations = true;
+        s.nav.collapsed.schedule = true;
+        s.nav.collapsed.report = true;
+        let (rows, _) = draw_std(&mut s);
+        find(&rows, "Show:   [On]");
+        find(&rows, "Colors: [System]");
+        click_text(&mut s, "Show:   [On]");
+        assert!(!s.bandplan.on, "a click switches it off");
+        assert_eq!(s.nav.focus, Focus::Bandplan);
+        click_text(&mut s, "Colors: [System]");
+        assert_eq!(s.themes.bandplan_label(), s.themes.bandplan_names()[0]);
+        click_text(&mut s, "Colors:[System]");
+        assert_eq!(s.themes.waterfall_label(), s.themes.waterfall_names()[0]);
+        let (rows, _) = draw_std(&mut s);
+        find(&rows, "Show:   [Off]");
+    }
+
+    #[test]
     fn add_pick_apply_by_mouse_creates_a_job_row() {
         let mut s = schedule_state();
         click_text(&mut s, "[Manager]");
         click_text(&mut s, "2Add");
         assert!(s.sched_editor.is_some(), "editor open");
         assert!(s.popup.is_some(), "bookmark picker offered at once");
-        click_text(&mut s, "Ships: NAVTEX (518 kHz)");
+        click_text(&mut s, "NAVTEX (518 kHz)");
         assert!(s.popup.is_none());
         let (rows, _) = draw_std(&mut s);
         find(&rows, "NAVTEX (Ships) [..]");
@@ -1319,11 +1661,68 @@ mod tests {
     }
 
     #[test]
+    fn with_two_vfos_the_page_shows_lanes_columns_and_the_vfo_rows() {
+        let mut s = schedule_state();
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Ship", c, r).unwrap();
+        s.radio.focus_vfo(0);
+        s.sync_slots();
+        click_text(&mut s, "[Manager]");
+        click_text(&mut s, "2Add");
+        click_text(&mut s, "NAVTEX (518 kHz)");
+        let (rows, _) = draw(&mut s, 160, 50);
+        find(&rows, "◂ 1 Master ▸");
+        find(&rows, "[x] set when it starts");
+        find(&rows, "the bookmark (518 000 Hz)");
+        find(&rows, "[Fit] [Bookmark]");
+        find(&rows, "no other VFO records then");
+        // run it on Ship, keeping the center
+        click_text(&mut s, "◂ 1 Master ▸");
+        click_text(&mut s, "2 Ship (Voice)");
+        click_text(&mut s, "[x] set when it starts");
+        let (rows, _) = draw(&mut s, 160, 50);
+        find(&rows, "[ ] keep (moves only if it does not fit)");
+        click_text(&mut s, "[Apply]");
+        let (rows, _) = draw(&mut s, 160, 50);
+        find(&rows, "Do      Bookmark");
+        find(&rows, "N       2 NAVTEX");
+        let (rows, _) = draw(&mut s, 200, 50);
+        find(&rows, "VFO        Bookmark");
+        find(&rows, "2 Ship     NAVTEX");
+        find(&rows, "Center    State");
+        find(&rows, "VFO: 2 Ship   Center: kept");
+        // the timeline: a lane for Ship only (Master has no jobs)
+        find(&rows, " 2 Ship      ");
+        // the panel row carries the VFO's number
+        find(&rows, "0600-0630 N    2 NAVTEX");
+    }
+
+    #[test]
+    fn a_turn_vfo_off_job_is_made_with_clicks() {
+        let mut s = schedule_state();
+        click_text(&mut s, "[Manager]");
+        click_text(&mut s, "2Add");
+        click_text(&mut s, "NAVTEX (518 kHz)");
+        click_text(&mut s, "( ) Turn VFO off");
+        let (rows, _) = draw_std(&mut s);
+        find(&rows, "(•) Turn VFO off");
+        assert!(
+            !rows.iter().any(|r| r.contains("518 kHz USB")),
+            "no channel"
+        );
+        find(&rows, "none: turns its VFO off");
+        find(&rows, "none: turns off at Start");
+        click_text(&mut s, "[Apply]");
+        let (rows, _) = draw_std(&mut s);
+        find(&rows, "x 0600      O    Turn off");
+    }
+
+    #[test]
     fn editor_action_and_mute_click_through_and_show_in_the_job_row() {
         let mut s = schedule_state();
         click_text(&mut s, "[Manager]");
         click_text(&mut s, "2Add");
-        click_text(&mut s, "Ships: NAVTEX (518 kHz)");
+        click_text(&mut s, "NAVTEX (518 kHz)");
         click_text(&mut s, "[ ] while it runs");
         let (rows, _) = draw_std(&mut s);
         find(&rows, "[x] while it runs");
@@ -1332,7 +1731,7 @@ mod tests {
         find(&rows, "[x] Baseband");
         click_text(&mut s, "[Apply]");
         let (rows, _) = draw_std(&mut s);
-        find(&rows, "x 0600-0630 NBm NAVTEX");
+        find(&rows, "x 0600-0630 NBm  NAVTEX");
         // "Tune only": End, the outputs and Mute are disabled.
         click_text(&mut s, "3Edit");
         click_text(&mut s, "( ) Tune only");
@@ -1347,7 +1746,7 @@ mod tests {
         );
         click_text(&mut s, "[Apply]");
         let (rows, _) = draw_std(&mut s);
-        find(&rows, "x 0600      T   NAVTEX");
+        find(&rows, "x 0600      T    NAVTEX");
     }
 
     #[test]
@@ -1436,6 +1835,29 @@ mod tests {
     }
 
     #[test]
+    fn the_bookmarks_checkbox_hides_the_strip_and_brings_it_back() {
+        let mut s = bm_state();
+        s.bookmarks.strip_rows = 2;
+        let (rows, hits) = draw_std(&mut s);
+        assert!(rows.iter().any(|r| r.contains("Bangkok")));
+        let (col, row) = find(&rows, "Bookmarks [x]");
+        click_at(&mut s, &hits, (col + 10, row));
+        assert!(!s.bookmarks.enabled);
+        assert!(s.strip_items().is_empty(), "no lines on the spectrum");
+        let (rows, hits) = draw_std(&mut s);
+        let (col, row) = find(&rows, "Bookmarks [ ]");
+        // the list is still in the module, the strip is gone
+        let strip_rows = rows.iter().filter(|r| r.contains("Bangkok")).count();
+        assert_eq!(strip_rows, 1, "only the module's row:\n{}", rows.join("\n"));
+        assert!(!rows.iter().any(|r| r.contains("Rows:")));
+        // the module's `[ ] On` button turns them on again
+        let (bc, br) = find(&rows, "[ ] On");
+        click_at(&mut s, &hits, (bc, br));
+        assert!(s.bookmarks.enabled);
+        let _ = (col, row);
+    }
+
+    #[test]
     fn clicking_add_opens_the_editor_and_apply_saves() {
         let mut s = bm_state();
         click_text(&mut s, "[Manager]");
@@ -1474,7 +1896,7 @@ mod tests {
         click_text(&mut s, "Find(/):");
         assert!(s.bookmarks.is_filter_editing());
         s.bookmarks.find_char('r');
-        click_text(&mut s, "Snap:");
+        click_text(&mut s, "Step:");
         assert!(!s.bookmarks.is_filter_editing());
         assert_eq!(s.bookmarks.filter.text(), "r");
     }
@@ -1515,7 +1937,8 @@ mod tests {
             Some(MouseInput {
                 kind: MouseKind::LeftDown,
                 col: 3,
-                row: 4
+                row: 4,
+                ctrl: false,
             })
         );
         assert!(MouseInput::from_crossterm(ev(MouseEventKind::ScrollUp)).is_some());
@@ -1586,7 +2009,7 @@ mod tests {
     }
 
     #[test]
-    fn wheel_changes_the_clicked_digit_and_focus_out_commits() {
+    fn wheel_on_the_clicked_digit_tunes_at_once() {
         let mut s = AppState::with_mock_source();
         let f0 = s.radio.active().frequency_hz;
         let (rows, hits) = draw_std(&mut s);
@@ -1595,17 +2018,97 @@ mod tests {
         let (_, hits) = draw_std(&mut s);
         wheel_at(&mut s, &hits, cell, true);
         wheel_at(&mut s, &hits, cell, true);
+        assert_eq!(s.radio.freq().display_hz(), f0 + 2_000_000);
         assert_eq!(
-            s.radio.freq().display_hz(),
+            s.radio.active().frequency_hz,
             f0 + 2_000_000,
-            "+2 MHz pending"
+            "tuned without ENTER (as SDR++)"
         );
-        assert_eq!(s.radio.active().frequency_hz, f0, "pending until commit");
+        assert_eq!(s.radio.freq().cursor(), 6, "the digit stays selected");
+        assert_eq!(s.center_hz(), f0 + 2_000_000, "Center mode recenters");
 
-        // Clicking another field is a focus-out: the edit is committed.
-        click_text(&mut s, "Snap:");
+        click_text(&mut s, "Step:");
         assert_eq!(s.radio.active().frequency_hz, f0 + 2_000_000);
-        assert_eq!(s.radio.field(), RadioField::SNAP);
+        assert_eq!(s.radio.field(), RadioField::Step);
+    }
+
+    #[test]
+    fn ctrl_wheel_zooms_the_spectrum_and_a_click_tunes_in_the_zoomed_view() {
+        let mut s = AppState::with_mock_source();
+        s.tune_mode = crate::app::TuneMode::Free;
+        s.spectrum = vec![-90.0; 1024];
+        let (rows, hits) = draw_std(&mut s);
+        assert!(rows.iter().any(|r| r.contains("dB auto]  Zoom: 100%")));
+        let plot = (40, (rows.len() / 2) as u16);
+        let f0 = s.radio.active().frequency_hz;
+        for _ in 0..10 {
+            apply_mouse(
+                &mut s,
+                &hits,
+                MouseInput {
+                    kind: MouseKind::WheelUp,
+                    col: plot.0,
+                    row: plot.1,
+                    ctrl: true,
+                },
+            );
+        }
+        assert_eq!(
+            s.radio.active().frequency_hz,
+            f0,
+            "Ctrl+wheel does not tune"
+        );
+        assert_eq!(s.spectrum_zoom_label(), "259%");
+        let (rows, hits) = draw_std(&mut s);
+        assert!(rows.iter().any(|r| r.contains("Zoom: 259%")));
+        // A click a column right of the plot's middle: a zoomed column is
+        // a 259th of the span's columns.
+        let Some(HitTarget::Plot { x, cols }) = hits.hit(plot.0, plot.1) else {
+            panic!("the plot")
+        };
+        let win = s.main_window();
+        let col = x + cols / 2 + 10;
+        let hz = win.center_hz
+            + crate::ui::spectrum::col_to_offset(
+                usize::from(cols / 2 + 10),
+                win.span_hz,
+                usize::from(cols),
+            );
+        click_at(&mut s, &hits, (col, plot.1));
+        let snap = s.radio.active().snap() as f64;
+        assert!(
+            (s.radio.active().frequency_hz as f64 - hz).abs() <= snap,
+            "{} vs {hz}",
+            s.radio.active().frequency_hz
+        );
+    }
+
+    #[test]
+    fn the_wheel_over_the_spectrum_tunes_by_the_step() {
+        let mut s = AppState::with_mock_source();
+        s.tune_mode = crate::app::TuneMode::Free;
+        s.radio.set_mode(Mode::Am);
+        s.radio.active_mut_freq(100_000_300);
+        let c0 = s.center_hz();
+        let (rows, hits) = draw_std(&mut s);
+        let plot = (40, (rows.len() / 2) as u16);
+        assert!(matches!(
+            hits.hit(plot.0, plot.1),
+            Some(HitTarget::Plot { .. })
+        ));
+        wheel_at(&mut s, &hits, plot, true);
+        assert_eq!(
+            s.radio.active().frequency_hz,
+            100_001_000,
+            "AM: 1 kHz, on the grid"
+        );
+        wheel_at(&mut s, &hits, plot, false);
+        wheel_at(&mut s, &hits, plot, false);
+        assert_eq!(s.radio.active().frequency_hz, 99_999_000);
+        assert_eq!(s.center_hz(), c0, "Free mode: the source stays");
+        s.radio.set_mode(Mode::Usb);
+        wheel_at(&mut s, &hits, plot, true);
+        assert_eq!(s.radio.active().frequency_hz, 99_999_100, "USB: 100 Hz");
     }
 
     #[test]
@@ -1632,14 +2135,14 @@ mod tests {
         let (_, hits) = draw_std(&mut s);
         wheel_at(&mut s, &hits, cell, false);
         assert_eq!(s.center_freq.display_hz(), c0 - 1_000);
+        assert_eq!(s.center_hz(), c0 - 1_000, "applied at once (as SDR++)");
         assert_eq!(
-            s.center_hz(),
-            c0,
-            "center applies on commit only (spec 6.3)"
+            s.radio.active().frequency_hz,
+            c0 - 1_000,
+            "Center mode: the active VFO follows the center"
         );
 
-        // Focus-out (click on a VFO field) commits the center edit.
-        click_text(&mut s, "Snap:");
+        click_text(&mut s, "Step:");
         assert!(!s.global_editing);
         assert_eq!(s.center_hz(), c0 - 1_000);
     }
@@ -1770,6 +2273,42 @@ mod tests {
         assert!(s.muted, "the closing click does not reach the bar");
     }
 
+    #[test]
+    fn arranging_with_the_mouse() {
+        let mut s = AppState::with_mock_source();
+        click_text(&mut s, "[Arrange]");
+        assert!(s.arrange.is_some());
+        let (rows, hits) = draw_std(&mut s);
+        find(&rows, "Arranging modules");
+        find(&rows, "[Done]");
+        // ▲ on Bandplan's title line moves it up
+        let (_, y) = find(&rows, "[+] Bandplan");
+        let x = rows[y as usize][..rows[y as usize].find('▲').unwrap()]
+            .chars()
+            .count() as u16;
+        click_at(&mut s, &hits, (x, y));
+        assert_eq!(s.nav.order[5], Focus::Bandplan);
+        assert_eq!(s.nav.focus, Focus::Bandplan);
+        // a title picks its module
+        let (rows, hits) = draw_std(&mut s);
+        click_at(&mut s, &hits, find(&rows, "[+] Source"));
+        assert_eq!(s.nav.focus, Focus::Source);
+        click_text(&mut s, "[Done]");
+        assert!(s.arrange.is_none());
+        for f in [
+            Focus::Source,
+            Focus::Bookmarks,
+            Focus::Stations,
+            Focus::Schedule,
+        ] {
+            s.nav.focus = f;
+            s.on_nav(crate::ui::nav::NavKey::Collapse);
+        }
+        let (rows, _) = draw_std(&mut s);
+        let at = |t: &str| find(&rows, t).1;
+        assert!(at("] Bandplan") < at("] Report"), "drawn in the new order");
+    }
+
     /// The click-to-tune plot regions of a frame: (rect, first column, columns).
     fn plots(hits: &HitMap) -> Vec<(Rect, u16, u16)> {
         hits.regions()
@@ -1836,6 +2375,27 @@ mod tests {
         click_at(&mut s, &hits, (x + cols - 1, rect.y));
         assert!(s.center_hz() > 100_000_000);
         assert_eq!(s.center_hz(), s.radio.active().frequency_hz);
+    }
+
+    #[test]
+    fn the_strip_title_steps_its_rows() {
+        let mut s = AppState::with_mock_source();
+        s.bookmarks.strip_rows = 3;
+        let (rows, hits) = draw_std(&mut s);
+        let (x, y) = find(&rows, "Rows:[◂ 3 ▸]");
+        let title = find(&rows, "Bookmarks  UTC");
+        assert_eq!(y, title.1, "in the strip's top border");
+        assert!(x > title.0, "after the time");
+        click_at(&mut s, &hits, (x + 10, y));
+        assert_eq!(s.bookmarks.strip_rows, 4, "▸");
+        let (rows, hits) = draw_std(&mut s);
+        let (x, y) = find(&rows, "Rows:[◂ 4 ▸]");
+        click_at(&mut s, &hits, (x + 6, y));
+        assert_eq!(s.bookmarks.strip_rows, 3, "◂");
+        let (rows, hits) = draw_std(&mut s);
+        let (x, y) = find(&rows, "Rows:[◂ 3 ▸]");
+        wheel_at(&mut s, &hits, (x + 8, y), false);
+        assert_eq!(s.bookmarks.strip_rows, 2, "the wheel down");
     }
 
     #[test]
@@ -1923,7 +2483,7 @@ mod tests {
     }
 
     #[test]
-    fn the_voice_view_draws_its_parts_and_a_zoom_click_fine_tunes() {
+    fn the_voice_view_draws_its_parts_and_a_zoom_click_places_a_notch() {
         let mut s = AppState::with_mock_source();
         s.radio.set_mode(Mode::Usb);
         s.radio.active_mut_freq(7_074_000);
@@ -1952,9 +2512,11 @@ mod tests {
         find(&rows, "Channel 8.4 kHz");
         find(&rows, "Level -50 dBFS");
         find(&rows, "AGC +30 dB");
-        // Click the zoom plot's left edge: about 4.2 kHz below the channel
-        // center (dial + 1.4 kHz), snapped to 10 Hz; the source stays.
+        // Click the zoom plot's left edge: it does not tune (0.4.14), it
+        // places a notch about 4.2 kHz below the channel center (dial +
+        // 1.4 kHz).
         let center = s.center_hz();
+        let vfo = s.radio.active().frequency_hz;
         let (x, y) = hits
             .regions()
             .iter()
@@ -1964,10 +2526,29 @@ mod tests {
             })
             .expect("zoom plot is clickable");
         click_at(&mut s, &hits, (x, y));
-        let f = s.radio.active().frequency_hz;
-        assert!((7_071_000..=7_071_400).contains(&f), "{f}");
-        assert_eq!(f % 10, 0);
+        assert_eq!(s.radio.active().frequency_hz, vfo, "no tuning");
         assert_eq!(s.center_hz(), center);
+        let n = s.notches();
+        assert!(n.on);
+        assert_eq!(n.list.len(), 1);
+        assert!(
+            (-2_900.0..=-2_700.0).contains(&n.list[0].offset_hz),
+            "{:?}",
+            n.list
+        );
+        assert_eq!(s.nav.focus, Focus::WorkArea);
+        // the wheel there widens it
+        apply_mouse(
+            &mut s,
+            &hits,
+            MouseInput {
+                kind: MouseKind::WheelUp,
+                col: x,
+                row: y,
+                ctrl: false,
+            },
+        );
+        assert_eq!(s.notches().list[0].width_hz, 110.0);
     }
 
     #[test]

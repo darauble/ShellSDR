@@ -1,0 +1,15 @@
+{
+  "name": "Night",
+  "text": "#E04030",
+  "background": "#000000",
+  "opacity": 90,
+  "other": "#601008",
+  "types": {
+    "amateur": "#FF2010",
+    "aviation": "#A01808",
+    "broadcast": "#E03818",
+    "marine": "#802010",
+    "military": "#C02818",
+    "satellite": "#FF5040"
+  }
+}

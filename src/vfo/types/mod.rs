@@ -8,10 +8,13 @@
 //! loaded is listed but unavailable.
 
 pub mod digital;
+pub mod drm;
 pub mod dsc;
 pub mod fax;
 pub mod hfdl;
 pub mod libs;
+pub mod navtex;
+pub mod rtty;
 pub mod schema;
 pub mod voice;
 
@@ -29,6 +32,12 @@ pub const FAX: &str = "FAX";
 pub const DIGITAL: &str = "Digital";
 /// The id of the HFDL-ACARS decoder type (0.4.5).
 pub const HFDL: &str = "HFDL";
+/// The id of the Digital Radio Mondiale type (0.4.10).
+pub const DRM: &str = "DRM";
+/// The id of the NAVTEX / SITOR-B type (0.4.13).
+pub const NAVTEX: &str = "NAVTEX";
+/// The id of the RTTY type (0.4.29).
+pub const RTTY: &str = "RTTY";
 
 /// What a type's native recording is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +101,26 @@ pub enum DataItem {
     HfdlStatus {
         channels: Vec<crate::hfdl::rx::ChannelStatus>,
     },
+    /// The DRM receiver's status (0.4.10), about twice a second.
+    DrmStatus(Box<crate::drm::DrmInfo>),
+    /// NAVTEX / SITOR-B text (0.4.13): the characters decoded since the
+    /// last item (maybe none: one goes out about twice a second), how long
+    /// ago, the AFC offset and whether a character phase is held.
+    NavtexText {
+        text: String,
+        age_s: f64,
+        afc_hz: f32,
+        sync: bool,
+    },
+    /// RTTY text (0.4.29): the characters decoded since the last item
+    /// (maybe none: one goes out about twice a second), the AFC offset, the
+    /// S/N estimate and whether characters are being framed.
+    RttyText {
+        text: String,
+        afc_hz: f32,
+        snr_db: f32,
+        sync: bool,
+    },
 }
 
 /// A VFO type's DSP: consumes the wideband IQ (at the effective rate) and
@@ -126,6 +155,13 @@ pub trait VfoProcessor: Send {
     /// End of input (the processor is about to be dropped): emit what is
     /// still held back, e.g. a call waiting for a possible expansion.
     fn finish(&mut self) {}
+
+    /// Take changed settings of the same type without being rebuilt (DRM: a
+    /// service change, which must not restart the receiver). False: the
+    /// engine rebuilds the processor.
+    fn update_settings(&mut self, _settings: &Settings) -> bool {
+        false
+    }
 }
 
 /// A VFO type: its settings and how it processes a channel.
@@ -208,6 +244,9 @@ static DSC_TYPE: dsc::DscType = dsc::DscType;
 static FAX_TYPE: fax::FaxType = fax::FaxType;
 static DIGITAL_TYPE: digital::DigitalType = digital::DigitalType;
 static HFDL_TYPE: hfdl::HfdlType = hfdl::HfdlType;
+static DRM_TYPE: drm::DrmType = drm::DrmType;
+static NAVTEX_TYPE: navtex::NavtexType = navtex::NavtexType;
+static RTTY_TYPE: rtty::RttyType = rtty::RttyType;
 #[cfg(test)]
 static TEST_TYPE: test_type::TestType = test_type::TestType;
 
@@ -222,11 +261,23 @@ pub fn registry() -> Vec<&'static dyn VfoType> {
             &FAX_TYPE,
             &DIGITAL_TYPE,
             &HFDL_TYPE,
+            &DRM_TYPE,
+            &NAVTEX_TYPE,
+            &RTTY_TYPE,
         ]
     }
     #[cfg(not(test))]
     {
-        vec![&VOICE_TYPE, &DSC_TYPE, &FAX_TYPE, &DIGITAL_TYPE, &HFDL_TYPE]
+        vec![
+            &VOICE_TYPE,
+            &DSC_TYPE,
+            &FAX_TYPE,
+            &DIGITAL_TYPE,
+            &HFDL_TYPE,
+            &DRM_TYPE,
+            &NAVTEX_TYPE,
+            &RTTY_TYPE,
+        ]
     }
 }
 
@@ -341,7 +392,9 @@ mod tests {
         assert!(lookup(FAX).is_some());
         assert!(lookup(DIGITAL).is_some());
         assert!(lookup(HFDL).is_some());
-        assert!(lookup("NAVTEX").is_none(), "not compiled into this build");
+        assert!(lookup(NAVTEX).is_some());
+        assert!(lookup(RTTY).is_some());
+        assert!(lookup("ALE").is_none(), "not compiled into this build");
         assert!(selectable_ids().contains(&VOICE));
     }
 
@@ -362,6 +415,6 @@ mod tests {
         assert_eq!(s["mode"], "Nfm");
         let mut raw = Settings::new();
         raw.insert("channel".into(), 70.into());
-        assert_eq!(normalized("NAVTEX", &raw), raw);
+        assert_eq!(normalized("ALE", &raw), raw);
     }
 }

@@ -530,18 +530,36 @@ fn render_tabs(frame: &mut Frame, r: Rect, svc: &HfdlService, theme: &Theme, hit
 }
 
 /// Column widths of the message list for `w` columns: time, S, freq, dir,
-/// aircraft, flight, type, subject.
-fn columns(w: usize) -> [usize; 8] {
-    let mut c = [8, 1, 5, 1, 9, 8, 13, 0];
-    let used = |c: &[usize; 8]| c.iter().filter(|x| **x > 0).map(|x| x + 1).sum::<usize>();
+/// aircraft, flight, type, km, subject.
+fn columns(w: usize) -> [usize; 9] {
+    let mut c = [8, 1, 5, 1, 9, 8, 13, 5, 0];
+    let used = |c: &[usize; 9]| c.iter().filter(|x| **x > 0).map(|x| x + 1).sum::<usize>();
     if used(&c) + 8 > w {
         c[5] = 0;
     }
+    if used(&c) + 8 > w {
+        c[7] = 0;
+    }
     let rest = w.saturating_sub(used(&c) + 1);
     if rest >= 6 {
-        c[7] = rest;
+        c[8] = rest;
     }
     c
+}
+
+/// The column of `columns` that is right-aligned (km).
+const KM_COL: usize = 7;
+
+/// The distance from the receiver to the position `m` reports, whole km;
+/// empty without a position or a location. The location at reception wins,
+/// as in the message details.
+fn message_km(m: &crate::hfdl::msg::Msg, location: Option<(f64, f64)>) -> String {
+    let Some((la, lo)) = m.rx.or(location) else {
+        return String::new();
+    };
+    crate::hfdl::msg::position(&m.tree).map_or(String::new(), |p| {
+        format!("{:.0}", crate::dsc::geo::distance_km(la, lo, p.lat, p.lon))
+    })
 }
 
 fn list_block<'a>(title: String, focused: bool, theme: &Theme) -> Block<'a> {
@@ -585,17 +603,18 @@ fn render_messages(
     hits.push(inner, HitTarget::HfdlList);
     let w = inner.width as usize;
     let c = columns(w);
-    let join = |cells: [String; 8]| {
+    let join = |cells: [String; 9]| {
         cells
             .iter()
             .zip(c)
-            .filter(|(_, w)| *w > 0)
-            .map(|(s, w)| cell(s, w))
+            .enumerate()
+            .filter(|(_, (_, w))| *w > 0)
+            .map(|(i, (s, w))| if i == KM_COL { rcell(s, w) } else { cell(s, w) })
             .collect::<Vec<_>>()
             .join(" ")
     };
     let heads = [
-        "TIME", "S", "FREQ", "", "AIRCRAFT", "FLIGHT", "TYPE", "SUBJECT",
+        "TIME", "S", "FREQ", "", "AIRCRAFT", "FLIGHT", "TYPE", "KM", "SUBJECT",
     ];
     let mut lines = vec![Line::from(Span::styled(
         cell(&join(heads.map(String::from)), w),
@@ -624,6 +643,7 @@ fn render_messages(
                 aircraft_label(m),
                 crate::hfdl::msg::flight(&m.tree).unwrap_or_default(),
                 type_label(m),
+                message_km(m, state.location),
                 e.subject.clone(),
             ]),
             w,
@@ -1066,7 +1086,9 @@ mod tests {
 
     #[test]
     fn columns_keep_the_subject() {
-        assert!(columns(100)[7] >= 30);
+        assert!(columns(100)[8] >= 30);
+        assert!(columns(100)[KM_COL] > 0, "km column when wide");
         assert_eq!(columns(50)[5], 0, "no flight column when narrow");
+        assert_eq!(columns(50)[KM_COL], 0, "no km column when narrow");
     }
 }

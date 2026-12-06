@@ -187,6 +187,9 @@ pub struct Vfo {
     /// The VFO's audio output is muted; recording is not affected (it taps
     /// the audio before the volume).
     pub muted: bool,
+    /// The VFO's own volume, 0.0..=1.0 (1.0.0, spec 37.3); the global volume
+    /// is applied on top.
+    pub volume: f32,
     /// The active VFO type (spec 13.2). For `Voice` the typed fields above
     /// (mode, bandwidth, snap, CW tone, AM AGC) are its settings.
     pub vfo_type: String,
@@ -195,6 +198,9 @@ pub struct Vfo {
     /// `rec_native` / `rec_baseband` / `rec_minimize` hold that type's
     /// recording choices.
     pub stash: std::collections::BTreeMap<String, crate::vfo::types::Settings>,
+    /// The job this VFO was made for (`VFO: (own)`, spec 37.7): runtime
+    /// only, never saved; it goes when the job's occurrence ends.
+    pub job: Option<u64>,
 }
 
 impl Vfo {
@@ -215,8 +221,10 @@ impl Vfo {
             rec_template: DEFAULT_TEMPLATE.to_string(),
             recording: false,
             muted: false,
+            volume: 1.0,
             vfo_type: crate::vfo::types::VOICE.to_string(),
             stash: Default::default(),
+            job: None,
         }
     }
 
@@ -257,7 +265,7 @@ impl Vfo {
             // Keys a newer build added to Voice are kept in the stash entry.
             if let Some(extra) = self.stash.get(&self.vfo_type) {
                 for (k, v) in extra {
-                    if !s.contains_key(k) && !REC_KEYS.contains(&k.as_str()) {
+                    if !s.contains_key(k) && !is_kept_key(k) {
                         s.insert(k.clone(), v.clone());
                     }
                 }
@@ -265,7 +273,7 @@ impl Vfo {
             s
         } else {
             let mut s = self.stash.get(&self.vfo_type).cloned().unwrap_or_default();
-            s.retain(|k, _| !REC_KEYS.contains(&k.as_str()));
+            s.retain(|k, _| !is_kept_key(k));
             s
         }
     }
@@ -280,14 +288,14 @@ impl Vfo {
                 .filter(|(k, _)| !VOICE_KEYS.contains(&k.as_str()))
                 .collect();
             let entry = self.stash.entry(self.vfo_type.clone()).or_default();
-            entry.retain(|k, _| REC_KEYS.contains(&k.as_str()));
+            entry.retain(|k, _| is_kept_key(k));
             entry.extend(extra);
             if entry.is_empty() {
                 self.stash.remove(&self.vfo_type);
             }
         } else {
             let entry = self.stash.entry(self.vfo_type.clone()).or_default();
-            entry.retain(|k, _| REC_KEYS.contains(&k.as_str()));
+            entry.retain(|k, _| is_kept_key(k));
             entry.extend(s);
         }
     }
@@ -300,12 +308,107 @@ impl Vfo {
         }
     }
 
-    /// The tuning snap of the active type (Hz).
+    /// The channel's extent around the dial (Hz, low and high offsets): USB
+    /// sits above the dial, LSB below, everything else is centered on it
+    /// (spec 37.1).
+    pub fn channel_extent(&self) -> (f64, f64) {
+        let bw = self.bandwidth();
+        if self.is_voice() {
+            match self.mode {
+                Mode::Usb => return (0.0, bw),
+                Mode::Lsb => return (-bw, 0.0),
+                _ => {}
+            }
+        }
+        (-bw / 2.0, bw / 2.0)
+    }
+
+    /// Whether the channel fits the span of a source at `center_hz` with
+    /// the effective rate `rate_hz`: within `center +/- 0.45 x rate` (spec
+    /// 37.1). Outside it, the VFO is out of span and runs nothing.
+    pub fn in_span(&self, center_hz: u64, rate_hz: f64) -> bool {
+        fits_span(self.frequency_hz, self.channel_extent(), center_hz, rate_hz)
+    }
+
+    /// Whether the dial is inside the received band (`center +/- rate / 2`):
+    /// the engine can play the VFO, as it plays the active one wherever it
+    /// is tuned in the band. Used for the mix and the `◂`/`▸` flag; the
+    /// stricter `in_span` (the whole channel within 0.45 x rate) is for
+    /// placing VFOs.
+    pub fn audible_in(&self, center_hz: u64, rate_hz: f64) -> bool {
+        (self.frequency_hz as f64 - center_hz as f64).abs() < rate_hz / 2.0
+    }
+
+    /// The tuning snap of the active type (Hz): Voice snaps to its step
+    /// (SDR++'s snap interval), the decoders to their own channel grid.
     pub fn snap(&self) -> u64 {
         match self.type_def() {
             Some(t) if !self.is_voice() => t.snap_hz(&self.type_settings()),
-            _ => self.snap_hz,
+            _ => self.step_hz(),
         }
+    }
+
+    /// The stash key holding the step of the active type: Voice keeps one
+    /// per mode (`step_hz.Am`), the other types one each (`step_hz`).
+    fn step_key(&self) -> String {
+        if self.is_voice() {
+            format!("{STEP_KEY}.{:?}", self.mode)
+        } else {
+            STEP_KEY.to_string()
+        }
+    }
+
+    /// The tuning step (Hz): the wheel over the spectrum moves the VFO by
+    /// it. Voice: per mode, by default SDR++'s (AM 1 kHz, USB 100 Hz);
+    /// the other types: 100 Hz.
+    pub fn step_hz(&self) -> u64 {
+        let saved = self
+            .stash
+            .get(&self.vfo_type)
+            .and_then(|s| s.get(&self.step_key()))
+            .and_then(serde_json::Value::as_u64)
+            .filter(|s| *s > 0);
+        saved.unwrap_or(if self.is_voice() {
+            self.mode.default_snap_hz()
+        } else {
+            DEFAULT_STEP_HZ
+        })
+    }
+
+    /// Set the tuning step of the active type (its mode, for Voice).
+    pub fn set_step_hz(&mut self, hz: u64) {
+        let key = self.step_key();
+        self.stash
+            .entry(self.vfo_type.clone())
+            .or_default()
+            .insert(key, serde_json::Value::from(hz.max(1)));
+    }
+
+    /// The next (`dir` > 0) or previous step of [`STEPS_HZ`].
+    pub fn step_step(&mut self, dir: i32) {
+        let cur = self.step_hz();
+        let next = if dir > 0 {
+            STEPS_HZ.iter().copied().find(|s| *s > cur)
+        } else {
+            STEPS_HZ.iter().rev().copied().find(|s| *s < cur)
+        };
+        if let Some(s) = next {
+            self.set_step_hz(s);
+        }
+    }
+
+    /// The stash entries of `ty` that are not type settings: the recording
+    /// choices and the steps.
+    fn kept_of(&self, ty: &str) -> crate::vfo::types::Settings {
+        self.stash
+            .get(ty)
+            .map(|s| {
+                s.iter()
+                    .filter(|(k, _)| is_kept_key(k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Short mode label of the active type (`USB`; the type id when the
@@ -326,6 +429,7 @@ impl Vfo {
         }
         // Park the current type's settings (recording choices included).
         let mut parked = self.type_settings();
+        parked.extend(self.kept_of(&self.vfo_type));
         parked.extend(self.rec.to_keys());
         self.stash.insert(self.vfo_type.clone(), parked);
         self.vfo_type = id.to_string();
@@ -361,6 +465,7 @@ impl Vfo {
     pub fn to_entry(&self) -> crate::config::VfoEntry {
         let mut types = self.stash.clone();
         let mut active = self.type_settings();
+        active.extend(self.kept_of(&self.vfo_type));
         active.extend(self.rec.to_keys());
         types.insert(self.vfo_type.clone(), active);
         crate::config::VfoEntry {
@@ -370,6 +475,8 @@ impl Vfo {
             collapsed: self.collapsed,
             audio_device: self.audio_device.clone(),
             muted: self.muted,
+            volume: self.volume,
+            order: 0,
             rec_template: self.rec_template.clone(),
             types,
         }
@@ -382,6 +489,11 @@ impl Vfo {
         v.collapsed = e.collapsed;
         v.audio_device = e.audio_device.clone();
         v.muted = e.muted;
+        v.volume = if e.volume.is_finite() {
+            e.volume.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         if !e.rec_template.trim().is_empty() {
             v.rec_template = e.rec_template.clone();
         }
@@ -443,14 +555,31 @@ impl Vfo {
             },
             recording: false,
             muted: c.muted,
+            volume: 1.0,
             vfo_type: crate::vfo::types::VOICE.to_string(),
             stash: Default::default(),
+            job: None,
         }
     }
 }
 
 /// Keys of a type's recording choices inside its stash entry.
 pub const REC_KEYS: [&str; 3] = ["rec_native", "rec_baseband", "rec_minimize"];
+/// The stash key of a type's tuning step (Voice: `step_hz.<Mode>`).
+pub const STEP_KEY: &str = "step_hz";
+/// The step of a type other than Voice until one is chosen (Hz).
+pub const DEFAULT_STEP_HZ: u64 = 100;
+/// The steps offered (Hz).
+pub const STEPS_HZ: [u64; 20] = [
+    1, 5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 6_250, 8_330, 9_000, 10_000, 12_500,
+    25_000, 50_000, 100_000, 200_000,
+];
+
+/// Whether a stash key is kept beside the type settings (recording
+/// choices, steps) rather than being one of them.
+fn is_kept_key(k: &str) -> bool {
+    REC_KEYS.contains(&k) || k == STEP_KEY || k.starts_with("step_hz.")
+}
 /// Keys the typed Voice fields hold.
 const VOICE_KEYS: [&str; 5] = ["mode", "bandwidth_hz", "snap_hz", "cw_tone_hz", "am_agc"];
 
@@ -462,6 +591,18 @@ pub fn snap(freq_hz: u64, snap_hz: u64) -> u64 {
     }
     let half = snap_hz / 2;
     ((freq_hz + half) / snap_hz) * snap_hz
+}
+
+/// The share of the effective rate a channel may use, each side of the
+/// center (spec 37.1): the decimators' edges are left out.
+pub const SPAN_USE: f64 = 0.45;
+
+/// Whether a channel `extent` (offsets from the dial at `hz`) lies within
+/// `center +/- SPAN_USE x rate`.
+pub fn fits_span(hz: u64, extent: (f64, f64), center_hz: u64, rate_hz: f64) -> bool {
+    let off = hz as f64 - center_hz as f64;
+    let half = SPAN_USE * rate_hz;
+    off + extent.0 >= -half && off + extent.1 <= half
 }
 
 /// Whether `vfo_freq` is inside the source passband `[center - sr/2, center +
@@ -680,5 +821,20 @@ mod tests {
         assert_eq!(v.type_settings()["future"], 1);
         assert_eq!(v.stash["Voice"]["rec_baseband"], true);
         assert!(!v.type_settings().contains_key("rec_baseband"));
+    }
+
+    #[test]
+    fn a_vfo_tuned_inside_the_band_is_audible_though_its_channel_reaches_the_edge() {
+        // 2026-11-29: a 31.25 kHz file, AM 10 kHz wide 10 kHz off the
+        // center: past 0.45 x rate, still played (as when it is active).
+        let mut v = Vfo::new("VFO 2", 7_300_000, Mode::Am);
+        v.bandwidth_hz = 10_000.0;
+        let (c, rate) = (7_290_000, 31_250.0);
+        assert!(!v.in_span(c, rate), "the placing rule says no");
+        assert!(v.audible_in(c, rate));
+        v.frequency_hz = 7_290_000 + 15_625;
+        assert!(!v.audible_in(c, rate), "on the band edge");
+        v.frequency_hz = 7_290_000 - 15_000;
+        assert!(v.audible_in(c, rate));
     }
 }

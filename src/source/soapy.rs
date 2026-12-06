@@ -10,7 +10,8 @@
 //! module can list real devices.
 
 use num_complex::Complex32;
-use soapysdr::{Device, Direction, RxStream};
+use soapysdr::{Device, Direction};
+pub use soapysdr::{ErrorCode, RxStream};
 
 use super::{Capabilities, DeviceInfo, GainElement, SourceError};
 

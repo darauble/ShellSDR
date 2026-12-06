@@ -122,10 +122,49 @@ pub struct DscUi {
     pub notice: Option<(String, u64)>,
     /// The decoder's state (from the engine while it runs).
     pub meter: Option<DecoderMeter>,
+    /// The other VFOs' decoder states, by name (1.0.0).
+    pub vfo_meters: Vec<(String, DecoderMeter)>,
 }
 
 /// How long a notice stays (s).
 const NOTICE_SECS: u64 = 6;
+
+/// A DSC VFO's row in the status box (1.0.0).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DscChannel {
+    pub name: String,
+    pub hz: u64,
+    pub active: bool,
+    pub meter: Option<DecoderMeter>,
+}
+
+/// Every DSC VFO the service hears (the active one and the enabled ones),
+/// in the panel's order, with its decoder meter.
+pub fn dsc_channels(state: &AppState) -> Vec<DscChannel> {
+    let a = state.radio.active_index();
+    state
+        .radio
+        .vfos()
+        .iter()
+        .enumerate()
+        .filter(|(i, v)| v.vfo_type == DSC && (*i == a || v.enabled))
+        .map(|(i, v)| DscChannel {
+            name: v.name.clone(),
+            hz: v.frequency_hz,
+            active: i == a,
+            meter: if i == a {
+                state.dsc_ui.meter
+            } else {
+                state
+                    .dsc_ui
+                    .vfo_meters
+                    .iter()
+                    .find(|(n, _)| *n == v.name)
+                    .map(|(_, m)| *m)
+            },
+        })
+        .collect()
+}
 
 /// The channel label of a DSC frequency: `8414.5 kHz`.
 pub fn channel_label(hz: u64) -> String {
@@ -150,14 +189,14 @@ impl AppState {
     /// the periodic work (midnight, the day file, lookups).
     pub fn sync_dsc(&mut self, now: i64, tick: bool) {
         self.nav.set_work_area(self.work_area_view_shown());
-        if !self.dsc_active() {
+        // One service for every DSC VFO (1.0.0): it lives while any is.
+        let Some(settings) = self.type_vfo(DSC).map(|v| v.type_settings()) else {
             if self.dsc.is_some() {
                 self.dsc = None;
                 self.dsc_ui.menu = None;
             }
             return;
-        }
-        let settings = self.radio.active().type_settings();
+        };
         let rec = std::path::PathBuf::from(crate::app::expand_home(
             self.rec_dir_of(crate::vfo::types::DSC),
         ));
@@ -649,6 +688,9 @@ mod tests {
         s.radio.set_type("Voice");
         s.sync_dsc(1_792_497_601, true);
         assert!(s.dsc.is_none());
+        assert!(s.nav.work_area, "the Voice view's notches (0.4.14)");
+        s.vfo_view_visible = false;
+        s.sync_dsc(1_792_497_602, true);
         assert!(!s.nav.work_area);
     }
 

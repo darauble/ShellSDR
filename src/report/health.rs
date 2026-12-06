@@ -41,7 +41,13 @@ pub fn throttle_text(bits: u32) -> Option<String> {
 }
 
 /// Free bytes on the file system holding `path` (its nearest existing
-/// ancestor, so a folder not made yet still answers).
+/// ancestor, so a folder not made yet still answers). Linux only.
+#[cfg(not(unix))]
+pub fn disk_free(_path: &Path) -> Option<u64> {
+    None
+}
+
+#[cfg(unix)]
 pub fn disk_free(path: &Path) -> Option<u64> {
     let mut p = path;
     while !p.exists() {
@@ -59,7 +65,13 @@ pub fn disk_free(path: &Path) -> Option<u64> {
 }
 
 /// Whether the kernel's clock is synchronised (NTP or another source):
-/// `adjtimex` answers `TIME_ERROR` while it is not.
+/// `adjtimex` answers `TIME_ERROR` while it is not. Linux only.
+#[cfg(not(target_os = "linux"))]
+pub fn clock_synced() -> Option<bool> {
+    None
+}
+
+#[cfg(target_os = "linux")]
 pub fn clock_synced() -> Option<bool> {
     // SAFETY: modes = 0 only reads the kernel's state into `tx`.
     unsafe {
@@ -72,7 +84,13 @@ pub fn clock_synced() -> Option<bool> {
     }
 }
 
-/// This process's resident memory in kB (`/proc/self/statm`).
+/// This process's resident memory in kB (`/proc/self/statm`). Linux only.
+#[cfg(not(target_os = "linux"))]
+pub fn rss_kb() -> Option<u64> {
+    None
+}
+
+#[cfg(target_os = "linux")]
 pub fn rss_kb() -> Option<u64> {
     let s = std::fs::read_to_string("/proc/self/statm").ok()?;
     let pages: u64 = s.split_whitespace().nth(1)?.parse().ok()?;

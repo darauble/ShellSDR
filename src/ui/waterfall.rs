@@ -94,6 +94,32 @@ pub struct Waterfall<'a> {
     pub history: &'a WaterfallHistory,
     pub range: &'a DbRange,
     pub theme: &'a Theme,
+    /// Stretch each row over the whole width (the audio waterfall); else
+    /// whole bins per column from the left, aligned with the spectrum.
+    pub fit: bool,
+    /// Show only this share of each row (from, to; 0..1): the zoomed main
+    /// waterfall.
+    pub crop: Option<(f64, f64)>,
+}
+
+/// `frame` over `cols` columns, each column the peak of its share of the
+/// bins (a bin repeated when there are fewer bins than columns).
+pub fn fit_decimate(frame: &[f32], cols: usize) -> Vec<(f64, f64)> {
+    let n = frame.len();
+    if cols == 0 || n == 0 {
+        return Vec::new();
+    }
+    (0..cols)
+        .map(|c| {
+            let lo = (c * n / cols).min(n - 1);
+            let hi = ((c + 1) * n / cols).clamp(lo + 1, n);
+            let peak = frame[lo..hi]
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max);
+            (c as f64, f64::from(peak))
+        })
+        .collect()
 }
 
 impl Widget for Waterfall<'_> {
@@ -109,7 +135,22 @@ impl Widget for Waterfall<'_> {
             .history
             .iter()
             .take(needed)
-            .map(|f| peak_decimate(f, width))
+            .map(|f| {
+                let f: &[f32] = match self.crop {
+                    Some((lo, hi)) => {
+                        let n = f.len();
+                        let a = ((lo * n as f64).round() as usize).min(n);
+                        let b = ((hi * n as f64).round() as usize).clamp(a, n);
+                        &f[a..b]
+                    }
+                    None => f,
+                };
+                if self.fit {
+                    fit_decimate(f, width)
+                } else {
+                    peak_decimate(f, width)
+                }
+            })
             .collect();
 
         let bg = Color::Black;
@@ -216,6 +257,8 @@ mod tests {
                 history: &h,
                 range: &range,
                 theme: &theme,
+                fit: false,
+                crop: None,
             };
             f.render_widget(w, f.area());
         })
@@ -228,5 +271,17 @@ mod tests {
             Some(Color::Rgb(0xFF, 0xFF, 0x00)),
             "newest frame on top"
         );
+    }
+
+    #[test]
+    fn fit_spreads_few_bins_and_peaks_many_over_the_width() {
+        let few = fit_decimate(&[1.0, 2.0], 4);
+        assert_eq!(
+            few.iter().map(|p| p.1).collect::<Vec<_>>(),
+            [1.0, 1.0, 2.0, 2.0]
+        );
+        let many: Vec<f32> = (0..10).map(|i| i as f32).collect();
+        let d = fit_decimate(&many, 3);
+        assert_eq!(d.iter().map(|p| p.1).collect::<Vec<_>>(), [2.0, 5.0, 9.0]);
     }
 }

@@ -13,13 +13,90 @@ use crate::vfo::types::Settings;
 /// interrupt a call being read), and never the tuning snap, which only
 /// affects the UI.
 pub fn vfo_type_settings(s: &AppState) -> (String, Settings) {
-    let v = s.radio.active();
+    dsp_type_settings(s.radio.active())
+}
+
+/// A VFO's type and the settings its processor depends on.
+fn dsp_type_settings(v: &crate::vfo::model::Vfo) -> (String, Settings) {
     let mut settings = match v.type_def() {
         Some(t) => t.dsp_settings(&v.type_settings()),
         None => v.type_settings(),
     };
     settings.remove("snap_hz");
     (v.vfo_type.clone(), settings)
+}
+
+/// The gain of a VFO in the mix: its volume, 0 when muted or disabled.
+fn vfo_gain(v: &crate::vfo::model::Vfo) -> f32 {
+    if v.muted || !v.enabled {
+        0.0
+    } else {
+        v.volume.clamp(0.0, 1.0)
+    }
+}
+
+/// The mix (1.0.0, spec 37.5) when there are several VFOs: the active VFO's
+/// name, gain and output, and every other VFO that is enabled, tuned inside
+/// the received band (`Vfo::audible_in`) and of a type in this build. A
+/// muted VFO runs too (its decoder and recording go on, its gain is 0).
+pub fn vfo_mix(s: &AppState) -> Mix {
+    let a = s.radio.active();
+    let mut mix = Mix {
+        active_name: a.name.clone(),
+        active_gain: 1.0,
+        active_audio: a.audio_device.clone(),
+        others: Vec::new(),
+    };
+    if s.radio.vfos().len() == 1 {
+        // One VFO: its gain is in the global volume (`effective_volume`),
+        // its output the engine's own (a change restarts the engine).
+        return mix;
+    }
+    mix.active_gain = vfo_gain(a);
+    let active = s.radio.active_index();
+    let center = s.center_hz();
+    let rate = s.display_span_hz();
+    mix.others = s
+        .radio
+        .vfos()
+        .iter()
+        .enumerate()
+        .filter(|(i, v)| {
+            *i != active && v.enabled && v.audible_in(center, rate) && v.type_def().is_some()
+        })
+        .map(|(_, v)| {
+            let (vfo_type, settings) = dsp_type_settings(v);
+            crate::engine::MixVfo {
+                name: v.name.clone(),
+                hz: v.frequency_hz as f64,
+                vfo_type,
+                settings,
+                gain: vfo_gain(v),
+                audio: v.audio_device.clone(),
+            }
+        })
+        .collect();
+    mix
+}
+
+/// What an engine just started has: the active VFO alone, at full gain.
+fn vfo_mix_of_one(s: &AppState) -> Mix {
+    let a = s.radio.active();
+    Mix {
+        active_name: a.name.clone(),
+        active_gain: 1.0,
+        active_audio: a.audio_device.clone(),
+        others: Vec::new(),
+    }
+}
+
+/// The mix: the active VFO's name, gain and output, the other VFOs run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mix {
+    pub active_name: String,
+    pub active_gain: f32,
+    pub active_audio: Option<String>,
+    pub others: Vec<crate::engine::MixVfo>,
 }
 
 /// Where the engine's IQ comes from for the current source (None: nothing
@@ -53,6 +130,7 @@ pub fn engine_config(s: &AppState) -> Option<EngineConfig> {
         decimation: s.source.decimation(),
         center_hz: s.center_hz() as f64,
         vfo_hz: s.radio.active().frequency_hz as f64,
+        vfo_name: s.radio.active().name.clone(),
         vfo_type: s.radio.active().vfo_type.clone(),
         settings: s.radio.active().type_settings(),
         audio_target: crate::engine::audio_target::AudioTarget::from_stored(
@@ -108,6 +186,8 @@ pub struct EnginePush {
     view: bool,
     file_fast: bool,
     file_hold: bool,
+    /// The active VFO's gain and output, the other VFOs played (1.0.0).
+    mix: Mix,
 }
 
 impl EnginePush {
@@ -129,6 +209,7 @@ impl EnginePush {
             view: false,
             file_fast: false,
             file_hold: false,
+            mix: vfo_mix_of_one(s),
         }
     }
 
@@ -136,6 +217,18 @@ impl EnginePush {
     /// a decoder downstream is behind (file playback at Max waits).
     pub fn commands(&mut self, s: &AppState, file_hold: bool) -> Vec<Command> {
         let mut out = Vec::new();
+        // The mix first: a new active VFO's name goes with the flush of the
+        // old chain, before the chain is rebuilt for it.
+        let mix = vfo_mix(s);
+        if mix != self.mix {
+            out.push(Command::SetMix {
+                active_name: mix.active_name.clone(),
+                active_gain: mix.active_gain,
+                active_audio: mix.active_audio.clone(),
+                others: mix.others.clone(),
+            });
+            self.mix = mix;
+        }
         let c = s.center_hz();
         if c != self.center {
             out.push(Command::SetCenter(c as f64));
@@ -227,6 +320,82 @@ impl EnginePush {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_vfos_send_a_mix_of_the_audible_ones_in_span() {
+        let mut s = AppState::default();
+        let mut p = EnginePush::started(&s);
+        let one = p.commands(&s, false);
+        assert!(
+            !one.iter().any(|c| matches!(c, Command::SetMix { .. })),
+            "one VFO: as a 0.4.x engine expects"
+        );
+        let rate = s.display_span_hz();
+        let center = s.center_hz();
+        s.radio.add_vfo("B", center, rate).unwrap();
+        s.radio.add_vfo("C", center, rate).unwrap();
+        s.radio.set_volume(1, 0.5);
+        s.radio.set_enabled(2, false);
+        s.radio.focus_vfo(0);
+        let cmds = p.commands(&s, false);
+        let Some(Command::SetMix {
+            active_gain,
+            others,
+            ..
+        }) = cmds.iter().find(|c| matches!(c, Command::SetMix { .. }))
+        else {
+            panic!("{cmds:?}");
+        };
+        assert_eq!(*active_gain, 1.0);
+        assert_eq!(others.len(), 1, "a disabled VFO is not played");
+        assert_eq!((others[0].name.as_str(), others[0].gain), ("B", 0.5));
+        assert_eq!(others[0].hz, s.radio.vfos()[1].frequency_hz as f64);
+        assert!(p.commands(&s, false).is_empty(), "sent once");
+        // Another output for B: the mix names it (the engine opens it live).
+        s.radio.focus_vfo(1);
+        s.radio.set_active_audio(Some("pw:VirtualSink".into()));
+        s.radio.focus_vfo(0);
+        let cmds = p.commands(&s, false);
+        assert!(
+            matches!(
+                cmds.as_slice(),
+                [Command::SetMix { active_audio: None, others, .. }]
+                    if others[0].audio.as_deref() == Some("pw:VirtualSink")
+            ),
+            "{cmds:?}"
+        );
+        // Muting the active VFO is its gain in the mix.
+        s.radio.toggle_mute();
+        let cmds = p.commands(&s, false);
+        assert!(matches!(
+            cmds.as_slice(),
+            [Command::SetMix { active_gain, .. }] if *active_gain == 0.0
+        ));
+    }
+
+    #[test]
+    fn every_vfo_runs_in_the_mix_a_decoder_and_a_muted_one_too() {
+        let mut s = AppState::default();
+        let (center, rate) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("B", center, rate).unwrap();
+        s.radio.set_type(crate::vfo::types::DSC);
+        s.radio.toggle_mute();
+        s.radio.focus_vfo(0);
+        let mix = vfo_mix(&s);
+        assert_eq!(mix.active_name, "Master");
+        assert_eq!(mix.others.len(), 1, "a DSC VFO decodes while not active");
+        assert_eq!(mix.others[0].vfo_type, crate::vfo::types::DSC);
+        assert_eq!(mix.others[0].gain, 0.0, "muted: decoded, not heard");
+        // switching the active VFO names it first, before the rebuild
+        let mut p = EnginePush::started(&s);
+        let _ = p.commands(&s, false);
+        s.radio.focus_vfo(1);
+        let cmds = p.commands(&s, false);
+        assert!(
+            matches!(&cmds[0], Command::SetMix { active_name, .. } if active_name == "B"),
+            "{cmds:?}"
+        );
+    }
 
     #[test]
     fn a_started_engine_gets_only_what_differs_from_its_defaults() {

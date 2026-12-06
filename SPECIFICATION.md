@@ -4,7 +4,7 @@ A terminal (TUI) SDR receiver and recorder for Linux, optimized for Raspberry Pi
 
 Status: decisions locked from the first review round. Remaining defaults are marked DEFAULT and can be revisited; they are not blockers.
 
-Progress (2026-10): Steps 0a-5 are done and user-confirmed on hardware (RSPduo): crate skeleton, SoapySDR spike, TUI layout/nav, Source module, Master VFO with the full SDR++ DSP chain + real source + cpal audio, themes (external JSON) + persistence, scrollable panel, editable center frequency, the Step 3.7 usability batch (reusable selection popup, Source device dropdown with re-probe, VFO mode dropdown, per-VFO audio output incl. PipeWire-sink routing), persistence (center/VFOs/theme/toggles/volume/selected device + per-device source settings), the Power Spectrum (Step 4), and the Waterfall (Step 5). 291 unit tests, clippy clean. Next: Step 6 (secondary VFOs). See HANDOVER.md for the full orientation and the exact resume point.
+Progress (2026-10): Steps 0a-5 are done and user-confirmed on hardware (RSPduo): crate skeleton, SoapySDR spike, TUI layout/nav, Source module, Master VFO with the full SDR++ DSP chain + real source + cpal audio, themes (external JSON) + persistence, scrollable panel, editable center frequency, the Step 3.7 usability batch (reusable selection popup, Source device dropdown with re-probe, VFO mode dropdown, per-VFO audio output incl. PipeWire-sink routing), persistence (center/VFOs/theme/toggles/volume/selected device + per-device source settings), the Power Spectrum (Step 4), and the Waterfall (Step 5). 291 unit tests, clippy clean. Next: Step 6 (secondary VFOs; planned as version 1.0.0, section 37). See HANDOVER.md for the full orientation and the exact resume point.
 
 Version 0.2.0 (2026-11-21, DONE, AWAITING REVIEW): VFO types, the Work Area, native/baseband recording with minimizing, schema-driven bookmarks v2, the scheduler's Tune only / Record, versioned files with migration from 0.1.x, `lib/shellsdr` in the packages. See section 13 (as built). 658 tests, clippy clean.
 
@@ -30,7 +30,7 @@ Version 0.2.0 (2026-11-21, DONE, AWAITING REVIEW): VFO types, the Work Area, nat
 
 - OS: Linux (Raspberry Pi OS and desktop Linux).
 - Hardware floor: Raspberry Pi 3, 1 GB RAM, quad Cortex-A53.
-- Delivered builds (`tools/dev build release <arch>`, `docker/Dockerfile.build`, output `dist/shellsdr-<version>-<arch>.tar.gz`):
+- Delivered builds (`tools/dev build release <arch>`, `docker/Dockerfile.base` shared with DSQrust + `docker/Dockerfile.build`, output `dist/shellsdr-<version>-<arch>.tar.gz`):
   - `x64` (x86_64): oldest supported system Ubuntu 24.04 (also runs on Debian 13+); built natively on `ubuntu:24.04`.
   - `arm64` (aarch64): oldest supported system Debian 13 Trixie / Raspberry Pi OS 13 64-bit; cross-built on `debian:trixie`.
   - 0.2.0: the tarball also carries `lib/shellsdr/` for VFO-type libraries (13.10).
@@ -112,9 +112,9 @@ Every action has a visible, focusable, and mouse-clickable control. Keyboard sho
 - `TAB` / `Shift+TAB`: cycle focus across focusable regions: Global Controls bar, then left-panel modules (Source, Radio, Bookmarks, Schedule; a folded module's title shows a summary in brackets: source kind, active VFO, selected bookmark list, scheduler On/Off). Global Controls is a TAB stop so it is operable without a mouse.
 - Arrows: move within the focused region/module. Within Global Controls, arrows move between buttons; `ENTER` activates the focused button.
 - `ENTER` + arrows: list-selection mode inside a module (devices, VFOs, bookmarks). Arrows move selection, `ENTER` commits, `Esc` cancels.
-- Mouse: every actionable element is clickable; spectrum is click-to-tune; scroll wheel adjusts the highlighted frequency digit and steppers. Rules (Step 3.13): left press acts (not release); a click focuses the region, selects the field and activates it like `ENTER` (toggles flip, list fields open their popup, editable fields enter edit mode); a click on a frequency digit edits that digit; popup items apply on click, a click outside a popup dismisses it, the wheel moves its highlight; clicking elsewhere is a focus-out that commits an in-progress edit; the wheel changes a value only on the already-selected control (no scroll hijacking), otherwise it scrolls the left panel; wheel on a frequency digit acts like Up/Down (pending until `ENTER`/focus-out). Only click/wheel/drag reporting is requested from the terminal (no any-motion tracking). Hold `Shift` while dragging to use the terminal's own text selection.
-- Click-to-tune (Step 3.16): a left click anywhere in the spectrum plot (trace area and its frequency ruler) or the waterfall tunes the active VFO to the frequency under the clicked column, per the Center/Free mode (6.3). The clicked frequency is snapped to the active VFO's `Snap` interval (SDR++ snaps the same way). The dB label gutter left of the plot is not a target, and a display that is OFF is not clickable. The spectrum, the waterfall and the bookmark strip share one plot geometry: the same `PLOT_LEFT_COLS` gutter (fixed-width dB labels) and the same column-to-frequency mapping (`spectrum::freq_to_col` / `col_to_offset`), so a signal, its trace, the VFO marker and its bookmark label are in the same column. A pending center or VFO frequency edit is committed first (focus-out), but the frequency is read from the frame the user clicked on. One terminal column is `span / plot columns` wide (about 25 kHz for 2 MHz on 80 columns): use the frequency digits or the wheel for finer steps. Not yet: dragging the VFO, the wheel over the plot.
-- Collapse: the focused module responds to `+`/`-` and a clickable `[+]`/`[-]` glyph in its header, collapsing to header-only or expanding. Applies to Source, each VFO, Bookmarks. Collapsed state persists.
+- Mouse: every actionable element is clickable; spectrum is click-to-tune; scroll wheel adjusts the highlighted frequency digit and steppers. Rules (Step 3.13): left press acts (not release); a click focuses the region, selects the field and activates it like `ENTER` (toggles flip, list fields open their popup, editable fields enter edit mode); a click on a frequency digit edits that digit; popup items apply on click, a click outside a popup dismisses it, the wheel moves its highlight; clicking elsewhere is a focus-out that commits an in-progress edit; the wheel changes a value only on the already-selected control (no scroll hijacking), otherwise it scrolls the left panel; wheel on a frequency digit acts like Up/Down (tunes at once since 0.4.34-b, section 40). Only click/wheel/drag reporting is requested from the terminal (no any-motion tracking). Hold `Shift` while dragging to use the terminal's own text selection.
+- Click-to-tune (Step 3.16): a left click anywhere in the spectrum plot (trace area and its frequency ruler) or the waterfall tunes the active VFO to the frequency under the clicked column, per the Center/Free mode (6.3). The clicked frequency is snapped to the active VFO's `Snap` interval (SDR++ snaps the same way). The dB label gutter left of the plot is not a target, and a display that is OFF is not clickable. The spectrum, the waterfall and the bookmark strip share one plot geometry: the same `PLOT_LEFT_COLS` gutter (fixed-width dB labels) and the same column-to-frequency mapping (`spectrum::freq_to_col` / `col_to_offset`), so a signal, its trace, the VFO marker and its bookmark label are in the same column. A pending center or VFO frequency edit is committed first (focus-out), but the frequency is read from the frame the user clicked on. One terminal column is `span / plot columns` wide (about 25 kHz for 2 MHz on 80 columns): use the frequency digits or the wheel for finer steps. Since 0.4.34-b the wheel over the plot tunes by the VFO's Step, Ctrl+wheel zooms, and a zoomed plot maps its columns to the zoomed window (section 40). Not yet: dragging the VFO.
+- Collapse: the focused module responds to `+`/`-` and a clickable `[+]`/`[-]` glyph in its header, collapsing to header-only or expanding. Applies to Source, each VFO, Bookmarks. Collapsed state persists. Since 0.4.16 a folded module is one line, its title on a rule with no frame below: `─[+] Bookmarks [General]────` (37.3, 38).
 
 ### 6.3 Global controls
 - Start/Stop: start/stop the source stream and all DSP. (`Space` accelerator.)
@@ -126,8 +126,8 @@ Every action has a visible, focusable, and mouse-clickable control. Keyboard sho
 - Center frequency entry (top panel): sets the SOURCE CENTER frequency (where the SDR is tuned). The VFO's own frequency is edited in the Radio module (section 8).
   - Type digits directly, or select a digit and increment/decrement with Up/Down or scroll wheel.
   - Selected digit highlighted; Left/Right move the selected digit; `z` zeros digits to the right of the cursor.
-  - Editing does NOT retune live: while digits are being modified the field shows the editing state. The new center is applied only on `ENTER` (or focus-out); `Esc` cancels.
-  - Changing the center frequency preserves every VFO's OFFSET from center (the channels move with the window). A VFO already at offset 0 stays centered.
+  - Editing retunes live (0.4.34-b, as SDR++): each digit typed or stepped applies at once; `ENTER` and `Esc` only end the edit. (Before 0.4.34-b the center applied on `ENTER` and `Esc` cancelled.)
+  - Changing the center frequency keeps every VFO's frequency (spec 37.2); in Center mode the active VFO follows to the new center (0.4.34-b).
 - Center/Free toggle (`c` accelerator), affects spectrum clicks:
   - Center: clicking in the spectrum re-centers the source on the clicked frequency AND moves the active VFO there; all VFO relative offsets are preserved (see 8.3). Secondary VFOs that would fall outside the new span are pulled back into the visible span.
   - Free: clicking in the spectrum moves only the active VFO's offset; source center unchanged. If the VFO's channel (frequency ± bandwidth/2) would not fit inside the span, the source retunes per SDR++ `tuner::normalTuning` (the same rule as tuning a bookmark, section 9): the VFO lands `span/2 - bw/2 - span/10` from the center, on the side it came from.
@@ -166,6 +166,8 @@ Two source types, selectable; the module's UI changes to match. Default: SoapySD
 
 0.2.0: each VFO gets a `Type:` (only `Voice` at first), settings become per VFO per type, and recording becomes Native / Baseband / both with optional minimizing (13.2 to 13.6).
 
+1.0.0 (planned): several VFOs running at once (at most 4), each its own block in the left panel, per-VFO volume, VFOs keeping their frequencies when the center changes, jobs on any VFO; section 37 replaces this section's notes on secondary VFOs.
+
 - At least one VFO always exists: "Master" (fixed name, cannot be removed).
 - Additional VFOs can be added/removed, each with a user-given name.
 - Every VFO (including Master) has:
@@ -174,7 +176,7 @@ Two source types, selectable; the module's UI changes to match. Default: SoapySD
 - Per-VFO settings:
   - Processor / mode: audio demod NFM, WFM, AM, DSB, USB, LSB, CW (SDR++ set minus RAW). The mode list is the extension seam for future decoders (DSC/Navtex/WeFax) as additional processor types; a decoder VFO emits text/data to a panel and binds no sound device.
   - Bandwidth: edited in per-mode steps down to a per-mode minimum (`Mode::bandwidth_step` / `Mode::min_bandwidth`). CW: 100 Hz steps, minimum 100 Hz (default 200 Hz; SDR++ `cw.h` allows 50..500 Hz). All other modes: 500 Hz steps, minimum 500 Hz.
-  - Snap interval.
+  - Step (0.4.34-b, section 40): the wheel's tuning step over the spectrum; Voice also snaps clicks to it. It replaced Voice's Snap row.
   - CW tone (CW only): 250..3000 Hz in 10 Hz steps (SDR++ allows 250..1250). Up to 1250 Hz the CW chain is exactly SDR++'s (3 kHz IF); above it the IF rate is raised to `2.2 * (tone + bw/2)` (`dsp::chain::cw_if_rate`) so the pitch stays below Nyquist. CPU note: a 3000 Hz pitch from 2 MHz costs about 4x the default narrow CW channel filter.
   - Audio output device + audio sample rate (per VFO, via cpal). (Not shown for decoder processors.)
   - Per-VFO volume / mute (global volume is applied on top). Mute is done (Step 8c): a `[ ] Mute VFO` row right after `Audio:` (ENTER, Left/Right, wheel or a click toggles it), persisted as `muted` in the VFO's TOML entry. It silences only the VFO's audio output: recording taps the audio before the volume, so a muted VFO still records. With one audio chain (until Step 6) the active VFO's mute zeroes the engine gain (`AppState::effective_volume`); per-VFO chains will carry their own gain. Per-VFO volume is still to do.
@@ -185,6 +187,7 @@ Two source types, selectable; the module's UI changes to match. Default: SoapySD
 - Visible controls: a `[+ Add VFO]` action at the bottom of the VFO list; each VFO header shows `[+/-]` collapse, an enable checkbox, and (secondary only) a `[Remove]` action. All focusable and clickable; accelerators provided.
 
 ### 8.1 Active VFO
+1.0.0: how the active VFO is chosen and tuned is in 37.2.
 - Exactly one VFO is active, shown with a highlighted frame in the list and marked in the spectrum overlay. The active VFO is the one whose frame is focused in the Radio module.
 - Click-to-tune in the spectrum affects the active VFO (Free) or re-centers the source (Center).
 
@@ -193,6 +196,7 @@ Superseded by the `VfoType` seam of 0.2.0 (13.2); the text below is the original
 The `VfoProcessor` trait is the plugin seam: it consumes a VFO's channelized IQ and produces either audio (demodulators) or decoded output (decoders). Picking the processor type is part of the VFO "mode" selection. Master can be disabled so it does not demodulate when only a decoder VFO (or baseband recording) is wanted.
 
 ### 8.3 Keep current distance between VFOs
+1.0.0 (proposed, 37.2 and 37.14 Q1): replaced by absolute frequencies; VFOs the center leaves go out of span.
 When a Center-mode click (or an out-of-bounds Free entry) changes the source center, the inter-VFO offsets captured at the moment of the click are preserved; all VFOs shift together with the new center.
 
 ### 8.4 WAV metadata (RIFF ICMT, key=value)
@@ -206,7 +210,7 @@ Every recorded WAV embeds a `LIST`/`INFO` `ICMT` comment with at least: `center_
 - Bookmarks live in named lists. Each list can be shown on or hidden from the strip. A fresh store starts with one empty "General" list (SDR++ default).
 - A bookmark stores: name (unique within its list), frequency, mode, bandwidth, CW tone, AM AGC (every per-mode setting needed to reproduce the tuning), UTC start/end time (HHMM; 0000/0000 = all day; a window may wrap past midnight), the weekdays it airs (Su..Sa), geo info and notes.
 - On air (SDR++ `bookmarkOnline`): off on an unchecked weekday; all day when start = end = 0000; otherwise inside `[start, end)`, wrapping when start > end; never when start = end != 0000. The end minute is exclusive in both cases (SDR++ makes it inclusive in the wrapping case only).
-- Strip (above the spectrum, text only, no fill, not inside the spectrum graph): labels centered over their frequency column using the spectrum's plot geometry, so a label sits exactly over its trace column and the VFO marker. Labels are packed into the user-selected 1..10 rows with SDR++'s greedy rule (by frequency, first row without overlap, one blank column between labels); labels that fit nowhere are skipped. The selected bookmark is placed first. Every bookmark in view gets a `┬` tick on the strip's bottom border. Names longer than 20 characters are cut with `…`. Title shows the UTC clock. Theme roles: on air `text`, off air `dim`, the selected bookmark reversed + bold in its on/off-air color. Clicking a label tunes it at once and selects it in the module.
+- Strip (above the spectrum, text only, no fill, not inside the spectrum graph): labels centered over their frequency column using the spectrum's plot geometry, so a label sits exactly over its trace column and the VFO marker. Labels are packed into the user-selected 1..10 rows with SDR++'s greedy rule (by frequency, first row without overlap, one blank column between labels); labels that fit nowhere are skipped. The selected bookmark is placed first. Every bookmark in view gets a `┬` tick on the strip's bottom border. Names longer than 64 characters (or the plot width) are cut with `…`. Title shows the UTC clock. Theme roles: on air `text`, off air `dim`, the selected bookmark reversed + bold in its on/off-air color. Clicking a label tunes it at once and selects it in the module.
 - Left-panel Bookmarks module, one row per control: `List:` (Left/Right cycle, ENTER picker), list buttons `[New] [Rename] [Del] [Hide]/[Show]`, bookmark buttons `[Add] [Edit] [Remove] [Tune]`, `Strip rows:` (Left/Right or wheel 1..10, ENTER steps and wraps), `Sort:` (Frequency/Name), `Find(/):` (case-insensitive filter over name, notes and geo info), a 10-row scrolling bookmark window (kHz frequency + name, on/off-air colors), and a details line for the selected bookmark (mode, bandwidth, schedule).
 - Keyboard on the bookmark rows: Up/Down move (Up from the first row leaves to Find; Down past the last wraps to List), Left/Right switch to the previous/next list, Home/End first/last, PgUp/PgDown page, ENTER tunes, Delete removes (with confirmation). `/` anywhere focuses the module and types into Find (ENTER keeps the filter and returns to the rows, Esc clears it).
 - Mouse on the bookmark rows: the first click selects, a click on the already-selected row tunes (SDR++'s double-click without a timing window); the wheel scrolls the window without moving the selection.
@@ -221,7 +225,7 @@ Every recorded WAV embeds a `LIST`/`INFO` `ICMT` comment with at least: `center_
 Decided in Step 8b after a three-viewpoint design review (operator UX, architecture/cost, ops/minimalism). A global list of bookmark-driven jobs; the scheduler can start and stop the source to save power on the Pi.
 
 - Left-panel module after Bookmarks, one row per control: a summary line (`REC <job>`, or `Next <day> <time> <job>`, or `Scheduler is off` / `Clock not set: waiting`), `Scheduler: [On]/[Off]` (master switch; Off is drawn in `accent`), `Auto start/stop: [x]`, `Local time: [ ]`, buttons `[Add] [Edit] [Remove] [Off]/[On]` (the last switches the selected job), a 6-row scrolling job window, and two details lines for the selected job (window, days, mode, kHz; then its state: `REC until ...`, `Next ...`, `Waits: manual recording / source stopped / another job`, `Skipped to ...`, `Source failed: retry Ns`, `Off`).
-- Job row: `›x 0600-0630 Am! NAVTEX`: selection marker, state (`●` running in `accent`, `x` on, `-` off in `dim`), the window, the action `A`/`B`/`T` (record Audio / record Baseband / Tune only), `m` when the job mutes the VFO, `!` when it overlaps another enabled Record job, and the name. A Tune only job shows only its start: `›x 0600      T  DSC`.
+- Job row: `›x 0600-0630 Am!▲NAVTEX`: selection marker, state (`●` running in `accent`, `●` in `text` for the tuning in effect (0.4.11, 31), `x` on, `-` off in `dim`), the window, the action `A`/`B`/`T` (record Audio / record Baseband / Tune only), `m` when the job mutes the VFO, `!` when it overlaps another enabled Record job, the "Then" mark (`▲` / `↴`, 0.4.11), and the name. A Tune only job shows only its start: `›x 0600      T   DSC`; a Turn VFO off job (0.4.38, section 43) `›x 0800      O   Turn off`.
 - Job order: always sorted by start time as shown (local time when `Local time` is on), then end time, then the order the jobs were added. Adding or editing a job, switching `Local time` and a change of the UTC offset (DST) re-sort the list; the selection stays on its job.
 - Every job is bookmark-driven (user decision; no frequency-only jobs). [Add] opens the editor and at once a picker of all bookmarks (`List: Name (kHz)`, the Bookmarks module's selection highlighted). In a new job, choosing a bookmark fills Start, End and Days from the bookmark's broadcast schedule; the user may override them. Choosing another bookmark while editing a job changes only the bookmark (name and tuning): the job keeps its Start, End and Days. The job's name is the bookmark's name. The job stores the bookmark's list + name and a snapshot of its tuning: the live bookmark's tuning is used when it still exists, the snapshot otherwise (`(bookmark gone)` in the details).
 - Editor form (modal): Bookmark `[..]` (ENTER/click opens the picker) with its tuning shown below it, Start and End (HHMM; `0000-0000` = all day; start = end otherwise is rejected), Days (seven toggles, at least one), Repeat (Weekly/Once: a Once job switches itself off after its occurrence), Action (`Record audio` / `Record baseband` / `Tune only`; Baseband only on Master), Mute (`[x] while it runs`), [Apply] [Cancel]. With `Tune only`, End and Mute are disabled (dim, skipped by navigation, clicks ignored; End reads `none: tunes at Start only`) and End is not validated; the previous End comes back when switching to a Record action. A Tune only job is stored with its start minute as window (`0600-0601`). Old schedule files without `action`/`mute` load as Record, unmuted. Same key model as the bookmark editor; every key is text while it is open.
@@ -239,7 +243,7 @@ Decided in Step 8b after a three-viewpoint design review (operator UX, architect
   - Tune only jobs have no end (user decision): a Tune job fires once, in its start minute, then holds nothing (no slot, no overlap flag, no source ownership), so a Record job may start in the same minute (it starts after the tune). With Auto start/stop it starts a stopped source and leaves it running for the user; without, it only tunes. It never retunes a running recording (a job's or the user's): then that occurrence is missed, as is one whose minute passed without a tick. Several Tune jobs in one minute: the last in list order tunes. A Once Tune job switches itself off after firing. Its status is always `Next ...`. (Changed after review: Tune jobs used to hold their window like Record jobs.)
 - Persistence: per instance (two RSPduo instances must not both record a job), `<config stem>.schedule.v3.json` (0.3.0, with lists: 19.8; `.v2.json` in 0.2.x, 13.9) next to the instance TOML, saved atomically at every change (master switch, Auto, Local time, jobs, a Once job switching off). Skipped occurrences are not persisted.
 - The status bar marks a scheduled recording `SCHED REC <file>`.
-- Deferred: `--headless` (run the schedule without a TUI, for systemd on a Pi), jobs on secondary VFOs and several simultaneous jobs (Step 6), a `[Schedule]` button in the bookmark editor, a free-disk-space check before a job starts, power measurements (Step 10).
+- Deferred: `--headless` (run the schedule without a TUI, for systemd on a Pi), jobs on secondary VFOs and several simultaneous jobs (Step 6; planned in 1.0.0, 37.7), a `[Schedule]` button in the bookmark editor, a free-disk-space check before a job starts, power measurements (Step 10).
 
 ## 10. Configuration and persistence
 
@@ -309,7 +313,7 @@ Legend: [ ] not started, [~] in progress, [x] done + user-confirmed.
 - [~] Step 3.15: Global Mute + Help popup. DONE, AWAITING REVIEW. `GlobalField::Mute` (after Volume) and `GlobalField::Help` (after Theme); `AppState::muted` + `effective_volume()` (what the engine gets), persisted as `muted`; `m` accelerator (the earlier spec's `d` was never implemented). `ui::help` (sections table, `HelpView` scroll model reconciled with the screen size each frame, centered renderer) per 6.4; `?` accelerator, modal keyboard + mouse handling. 504 tests, clippy clean.
 - [~] Step 3.16: Click-to-tune in the spectrum and waterfall (6.2, 6.3). DONE, AWAITING REVIEW. `HitTarget::Plot { x, cols }` recorded over the spectrum plot (incl. its ruler) and the waterfall whenever the display is ON; `spectrum::col_to_offset` is the exact inverse of `freq_to_col` (middle column = DC). `AppState::click_tune(hz)` snaps to the active VFO's snap interval and reuses `tune_active_to` (Center: re-center the source, other VFOs keep their offsets; Free: move the VFO, SDR++ normal tuning when its channel leaves the span). Alignment fixes found on the way: the waterfall now draws in the spectrum's plot columns (it used the full width, so it was stretched against the trace and the bookmark strip), and the spectrum's dB labels are fixed-width so ratatui's Chart always keeps the `PLOT_LEFT_COLS` gutter (3-character labels like `-70` had shifted the trace one column left of the markers). Verified live in tmux with SGR mouse clicks. 514 tests, clippy clean.
 - [~] Step 3.17: Resizable left panel (5, 6.3). DONE, AWAITING REVIEW. `GlobalField::Panel` stepper `Panel:[◂ N ▸]` between Theme and Help (`HitTarget::PanelStep` for the arrows); `Ctrl+Shift+Left/Right` accelerators (`Action::PanelNarrower/PanelWider`). `ui::layout::left_panel_width` clamps the requested width to 32..96 and to the screen (right side keeps 40 columns); `compute_layout` takes the requested width. `AppState::resize_left_panel` steps from the width actually shown (`screen_width` recorded each frame), so a narrow screen never needs dead key presses. Persisted as `left_panel_width` (clamped on load; old configs get 32). Verified live in tmux (Ctrl+Shift+Right x5 -> 42, saved and restored). Note: the Global bar's second line is now 80 columns with borders under the Default theme (exactly fits an 80-column terminal); a longer theme name such as `Retro terminal` pushes `[?] Help` off the edge there (its `?` accelerator still works). 520 tests, clippy clean.
-- [ ] Step 6: Secondary VFOs. Add/remove via visible `[+ Add VFO]`/`[Remove]`, naming, active-VFO frame, keep-distance retune (center/free), per-VFO enable/collapse. Review: VFO collection ops, offset preservation.
+- [ ] Step 6: Secondary VFOs. Add/remove via visible `[+ Add VFO]`/`[Remove]`, naming, active-VFO frame, keep-distance retune (center/free), per-VFO enable/collapse. Review: VFO collection ops, offset preservation. Superseded by version 1.0.0 (section 37, steps 37.13).
 - [~] Step 7: Bookmarks (done before Step 6 at the user's request). DONE, AWAITING REVIEW. Implemented per section 9. `bookmarks::model` (Bookmark/BookmarkList/BookmarkStore, UTC on-air logic ported from SDR++ `bookmarkOnline`, `UtcNow` from the system clock without a date crate, JSON store with atomic save, `StoreFile` mtime tracking for multi-instance reload); `bookmarks::manager` (lists, field/button cursors, sort, find filter, selection, scroll window, view settings; dialogs and tuning returned as `Request`s); `bookmarks::editor` (the modal form); `ui::text_input` (shared single-line input: char cursor, digits-only/limit, select-all-on-focus); `ui::prompt` (name prompt); `ui::bookmark_strip` (SDR++ row packing + render, ticks, hits); `ui::bookmark_view` (module body + editor render); `vfo::model::normal_tuning_center` (SDR++ normalTuning) and `RadioModule::apply_settings`. Keyboard: a text-capture mode (`AppState::text_capture`, `run::translate_text_key`) so letters typed into names/filters are text, not accelerators. Mouse: rows, buttons, strip labels, prompt and every editor field/digit/weekday/button are click targets. 391 tests, clippy clean.
 - [~] Step 7.5: Source decimation (requested before recording, to save baseband bandwidth). DONE, AWAITING HARDWARE REVIEW. `dsp::power_decimator` ports SDR++'s `PowerDecimator`/`DecimatingFIR` with its 2x..64x plans and the verbatim taps (`dsp::decim_taps`, generated from `decim/taps/*.h`); block-boundary invariant, exact `len/ratio` output count, >60 dB alias rejection. Source module `Decimation:` field (popup, Left/Right, wheel, click) shows the effective rate. Engine decimates right after the stream read and feeds the FFT and the VFO chain at the effective rate; `Command::SetDecimation` rebuilds decimator, analyzer and chain live. 401 tests, clippy clean.
 - [~] Step 8a: Per-VFO recording (Audio, Master Baseband). DONE, AWAITING HARDWARE REVIEW. `record::wav` (16-bit PCM writer, SDR++ Int16 scaling with saturation; ICMT written at close, after `data`, so `end_time` is real; reader for playback/tests), `record::naming` (SDR++ template tokens + `$n`, UTC clock, unique names, part names), `record::recorder` (writer thread fed by a bounded channel, never blocks the DSP thread, counts drops; splits at the 4 GiB RIFF limit and on a sample-rate change into `_partN.wav`). Taps as in SDR++: Baseband = the decimated IQ, Audio = the VFO's audio before the volume. Radio module rows `Rec:` (Audio/Baseband, Baseband only on Master, locked while recording), `Name:` (template prompt), `Dir:` (folder prompt, default `~/ShellSDR/recordings`), `[Record]`/`[Stop]` with elapsed time, size, drop warning or error. Recording runs while the source runs; Stop ends it; an engine restart continues in a new file; the switch is never persisted. ICMT key list frozen in `src/record/mod.rs`. 427 tests, clippy clean. Remaining in Step 8: scheduler, baseband file source.
@@ -399,7 +403,7 @@ Decided in the 0.2.0 design Q&A (2026-11-21) and implemented the same day (steps
 - Baseband: the IQ after the Source decimation (as today; no longer Master-only, though Master is the only VFO in 0.2.0).
 - Minimize baseband: done after the Source decimation and independent of it: NCO shift to the VFO frequency, then the existing power-of-two channelizer to `effective_rate / 2^k`, the smallest that is at least `min_baseband_rate`. As built, Voice's minimum depends on the mode, because SSB sits beside the dial and CW is shifted up by its pitch: AM/NFM/WFM 1.25 x bandwidth, DSB/USB/LSB 2.2 x bandwidth, CW 2.2 x (pitch + bandwidth/2). Examples at 2 MHz: AM 10 kHz -> 15.625 kHz; USB 2.8 kHz -> 7.8125 kHz; CW 200 Hz at 800 Hz -> 3.906 kHz. The rate is fixed when the recording starts; the minimizer stays on its frequency when the source retunes. ICMT `center_freq` is then the VFO frequency, so the file plays back with the VFO at offset 0.
 - Playback: a minimized file plays and demodulates in the same mode (the chain runs at the file's rate when it is below the mode's IF rate; tests for USB, AM and CW check the recovered tone). Opening a minimized file also puts the VFO back on the recorded frequency, type and settings (ICMT `vfo_freq`, `vfo_type`, `vfo_settings`), since the file is only the VFO's channel.
-- File names: same template. `$t` expands to the native token (`audio`) or `baseband`. When the template has no `$t`, `_n` (native) or `_b` (baseband) is added before `.wav` (and before `_partN`). Both outputs of one recording share the same timestamp.
+- File names: same template. `$t` expands to the native token (`audio`) or `baseband`. When the template has no `$t`, `_n` (native) or `_b` (baseband) is added before `.wav` (and before `_partN`). Both outputs of one recording share the same timestamp. The time tokens are UTC; a template can say so with a literal `Z` after the seconds (`$y$M$d-$h$m$sZ`), and a name read back (`dsc::time::base_time_from_name`) is UTC when a `Z` follows its seconds, local time otherwise (0.4.32).
 - ICMT `format_version` 2: adds `vfo_type`, `vfo_settings` (the type settings as compact JSON), `minimized` (0/1); `rec_type` becomes the native token or `baseband`; `center_freq` is the IQ's center for a baseband (the source center, or the VFO for a minimized one) and the source center for a native file, as before. Playback keeps reading version 1 files. The session's finished recordings are listed in the Voice view.
 
 ### 13.7 Bookmarks v2
@@ -432,7 +436,7 @@ Decided in the 0.2.0 design Q&A (2026-11-21) and implemented the same day (steps
 ### 13.11 Roadmap after 0.2.0
 - 0.2.1: `DSC` VFO type (section 14). As decided in 14.1, its core is compiled in (ported from DSQrust), not an external `.so`.
 - 0.3.0: Work Area pages, simpler side modules and the Report module (sections 19, 20); later the network remote and a graphical window (21).
-- Later: audio notches for Voice (user-placed notch filters on the demodulated audio, as in SDRuno / SDRconnect, editable from the audio waterfall); secondary VFOs (Step 6); `--headless`.
+- Later: notches for Voice (user-placed notch filters, as in SDRuno / SDRconnect; done in 0.4.14, section 35, on the channel before the demodulator); secondary VFOs (Step 6; planned as 1.0.0, section 37); `--headless`.
 
 ### 13.12 Steps (strict TDD, each reviewed before the next)
 - [~] 0.2-1: Versioning + migration framework (`version.rs`): `min_version` in the TOML and both JSON files, `<file>.0.1.0.bak` for a legacy profile, read-only newer files (status bar `READ-ONLY: ...`), `bookmarks.v2.json` / `<profile>.schedule.v2.json` migrated once from the 0.1.x files, which are never written again. DONE, AWAITING REVIEW.
@@ -440,7 +444,7 @@ Decided in the 0.2.0 design Q&A (2026-11-21) and implemented the same day (steps
 - [~] 0.2-3: Schema (`vfo::types::schema`) + `ui::schema_form`; hierarchical config (13.4, migration from `[[vfos]]`); `Type:` row (picker, Left/Right); the Voice rows are `RadioField::Setting(i)` from the schema. DONE, AWAITING REVIEW.
 - [~] 0.2-4: `RecChoice` per type, `RecKind`, `recording_plans` (one writer per output), the engine's `RecTaps` + `Minimizer`, `_n`/`_b` suffixes, ICMT v2, minimized-file playback and VFO restore. DONE, AWAITING REVIEW.
 - [~] 0.2-5: Work Area frame: `compute_layout_with`, tab row, Split, `[Tabs]`/`[Split]`, `w`/`l`, persistence, FFT off while the spectrum tab is hidden. DONE, AWAITING REVIEW.
-- [~] 0.2-6: Voice view (`ui::vfo_view`): zoomed channel (fine click-to-tune), audio waterfall, meters, recordings list; engine `VfoViewFrame` (512-point FFTs at 10 fps, only while the view is on screen). DONE, AWAITING REVIEW.
+- [~] 0.2-6: Voice view (`ui::vfo_view`): zoomed channel (fine click-to-tune until 0.4.14, where a click places a notch instead), audio waterfall, meters, recordings list; engine `VfoViewFrame` (512-point FFTs at 10 fps, only while the view is on screen). DONE, AWAITING REVIEW.
 - [~] 0.2-7: Bookmarks v2: `vfo_type` + `settings`, 0.1.x fields migrated on load, schema-driven editor with `Type:`, unknown types inert (`?Name` dim on the strip, `?DSC` details, Tune refused with a notice, settings kept). DONE, AWAITING REVIEW.
 - [~] 0.2-8: Scheduler: Tune only / Record + Native/Baseband, typed tuning snapshot, type switch + restore, jobs of an unknown type never fire (`Never: DSC not in this build`), migrated jobs. DONE, AWAITING REVIEW.
 - [~] 0.2-9: Library loader (`vfo::types::libs`, search order 13.10), `lib/shellsdr` in packages and CI, version `0.2.0`, README / HANDOVER. DONE, AWAITING REVIEW.
@@ -693,8 +697,8 @@ Split layout, Schedule page open: the page takes the VFO view's half, the spectr
 ### 19.4 Bookmarks: panel and Manager page
 Panel (32 columns): choosing a list, finding, tuning, and `[Quick Add]` (decided): the active VFO into the list shown, named "New Bookmark" (as 9) without opening the editor. Gone from the panel: `[New] [Rename] [Del] [Hide]`, `[Add] [Edit] [Remove] [Tune]`, `Strip rows:`, `Sort:`.
 ```
-┌[-] Bookmarks─────────────────┐
-│[Manager] [Quick Add]         │
+┌[-] Bookmarks [x]─────────────┐
+│[x] On [Manager] [Quick Add]  │
 │List: Laivyba                 │
 │Find(/):                      │
 │› 2187.5 DSC 1                │
@@ -707,6 +711,7 @@ Panel (32 columns): choosing a list, finding, tuning, and `[Quick Add]` (decided
 └──────────────────────────────┘
 ```
 - Keys stay as in section 9: Left/Right switch the list, Up/Down move, ENTER tunes, `/` finds. `Delete` moves to the page.
+- Bookmarks on and off (0.4.46, section 53): the `[x]` in the frame's title (a click) and `[x] On` on the first row (ENTER or a click).
 
 Page (Tabs, full width):
 ```
@@ -876,7 +881,7 @@ Log:
 - Health samples once a minute: DSP load, drops/overflows, CPU temperature and the Pi's throttling flags (`/sys/class/thermal`, `get_throttled` when present), memory, free disk.
 
 ### 20.4 Event log
-- One line per event: time (UTC or local, 20.5), level (info, `!` warning, `!!` error), category (`APP`, `SOURCE`, `USER`, `SCHED`, `REC`, `DSC`, `FAX`, `DIGITAL`, `HEALTH`), text.
+- One line per event: time (UTC or local, 20.5), level (info, `!` warning, `!!` error), category (`APP`, `SOURCE`, `USER`, `SCHED`, `REC`, `DSC`, `HFDL`, `NAVTEX`, `FAX`, `DIGITAL`, `HEALTH`), text.
 - Events:
   - APP: started (version, profile), quit, unclean exit found at start, config or bookmarks read-only.
   - SOURCE: start, stop, failure, retry, back; file played (name, speed reached at [Max]).
@@ -1126,3 +1131,1016 @@ Section 22 promised the window (`--gui`) would paint pictures at pixel resolutio
 - Only to a graphical viewer of 0.4.8 or newer (its `Hello` version): an older one would close the connection on the new frame and refuse an overlay list holding the new kind, so it gets neither and keeps the half blocks. A 0.4.8 window into an older ShellSDR shows half blocks too: both ends need 0.4.8.
 - Hidden, as the other overlays, while a dialog or a view's menu is open over them.
 
+
+## 29. Version 0.4.9: bandplans and split themes (DONE, AWAITING REVIEW)
+Bandplans as in SDR++: the bands of a plan drawn at the bottom of the spectrum, colored by type. And the theme split in three parts chosen independently: the UI theme, the waterfall colors and the bandplan colors.
+
+### 29.1 Bandplans
+- A plan is SDR++'s bandplan JSON (`name`, `country_name`, `country_code`, `author_name`, `author_url`, `bands`: `name`, `type`, `start`, `end` in Hz), read unchanged: SDR++'s plans can be dropped in.
+- Shipped: `assets/bandplans/mixed.json`, SDR++'s `viskas.json` with the name Mixed (92 bands, worldwide). It is also built into the program.
+- Search path as for the themes, first of a name wins: `$SHELLSDR_RESOURCE_DIR/bandplans`, `~/.config/ShellSDR/bandplans`, `assets/bandplans`, `/usr/local/share/shellsdr/bandplans`, `/usr/share/shellsdr/bandplans`, then the built-in Mixed. A file that does not parse is reported at start and skipped.
+
+### 29.2 The row on the spectrum
+- One text row, just above the frequency ruler, over the plot columns; the trace keeps the rows above it. Not drawn while the spectrum is shorter than 6 rows. The window's (`--gui`) spectrum overlay ends above it.
+- A band is a fill of its type's color; its visible edges are marked `▏` and `▕` in the full color (SDR++ draws edge lines); a band running off the screen has no mark there. A narrower band is drawn over a wider one.
+- Names in the text color, centered on the band, cut with `…` when longer than the band, left out when the band has less than two columns.
+- Overlapping bands (their frequencies overlap, touching is not overlapping) do not write over each other as in SDR++: their names are listed in a row in order of start, separated by `│`, centered on the group, each on its own band's fill.
+- The terminal has no transparency: the fill is the type's color laid over the bandplan colors' `background` at their `opacity` (SDR++ draws it at alpha 100 over the spectrum).
+
+### 29.3 The Bandplan module
+- A sixth left-panel module, after Report, in the TAB order: `Show:[On]`, `Plan:[Mixed]`, `Colors:[System]` and a line with the plan's band count and country. Folded: `Bandplan [Mixed]` or `Bandplan [Off]`.
+- Up/Down select; Left/Right, Enter or a click change: Show on/off, Plan the next/previous plan, Colors the bandplan colors (System, then each by name).
+- Saved in the config: `[bandplan] on, plan, colors` (`colors` absent is System).
+
+### 29.4 Split themes
+- Three kinds of file in the theme directories, by their name: `*.waterfall.json` waterfall colors (`name`, `waterfall` stops), `*.bandplan.json` bandplan colors (`name`, `text`, `background`, `opacity` 0..255 default 100, `other`, `types` by band type), any other `*.json` a UI theme (the roles as before, no waterfall).
+- Shipped and built in: UI Default, Retro terminal, Candy; waterfall Default, Retro terminal, Candy, Iron; bandplan Default, Retro terminal, Candy. Candy's bandplan colors are SDR++'s defaults (amateur red, aviation green, broadcast blue, marine cyan, military yellow, other white, opacity 100); Default's are softer, with satellite magenta; Retro's are greens, yellow and amber.
+- The waterfall and the bandplan colors are each "System" or a name. System takes the part named as the UI theme; without one, the waterfall of an old theme file, else the first waterfall, and the bandplan colors Default.
+- The UI theme stays `Theme:[...]` in the Global bar and `t`. The waterfall colors are chosen in the Waterfall frame's title, `Colors:[System]`: a click or `T` steps them. The bandplan colors in the Bandplan module. Saved: `theme`, `waterfall_theme` (absent is System), `[bandplan] colors`.
+- A UI theme file of 0.4.8 or older (with `spectrum` and `waterfall`) still loads: its waterfall is also offered as waterfall colors of its name, and System uses it. `spectrum` was not used (the trace takes the top waterfall stop) and is dropped.
+- The release package installs `share/shellsdr/bandplans/*.json` next to the themes.
+
+## 30. Version 0.4.10: the DRM VFO type (DONE, AWAITING REVIEW)
+Digital Radio Mondiale broadcasts in a VFO, live or from a baseband recording. ShellSDR stays pure Rust: the receiver is a C++ library built from its own project beside ShellSDR (`../DBL-DRM`), loaded at run time like `libfax.so.1` (13.10).
+
+### 30.1 The library: DBL-DRM
+- `libdbldrm.so.1`, C API `include/dbldrm.h`, API version 1. It contains Dream 2.2 with sdroxide's 18 fixes, faad2 2.11.2 (AAC with SBR and PS), a ring-buffer sound layer and an FFTW replacement; it exports only `dbldrm_*` and needs only the C and C++ runtime. xHE-AAC uses the system's `libfdk-aac.so.2` and Opus the system's `libopus` when installed (`dlopen`).
+- One handle is one receiver on its own thread (Dream's state is per thread). `push` takes complex float samples at 24 or 48 kHz and returns the frames dropped; `pull_audio` gives stereo float audio at the asked rate; `get_status` a snapshot (refreshed every 200 ms); `select_service`, `restart`, `constellation`; errors are caught at the API boundary and reported, never thrown.
+- ShellSDR checks the API version and both struct sizes (`dbldrm_config_size` 24, `dbldrm_status_size` 864) when loading; a mismatch is "unavailable", never misread. The Rust mirrors are checked field by field against offsets printed by a C program.
+- Defaults that decode better than stock Dream (measured on KiwiSDR recordings with added noise, see LESSONS): 24 kHz input (same decode, a third less CPU); sticky lock (`acqwith` 50 frames, `acqwithout` 600 symbols, Dream's own were a few: twice the FAC frames on weak signals, none lost on good ones); the input brought to a constant level (RMS 0.05 of full scale) before Dream's 16-bit input; MLC iterations settable (1 to 3, +0.3 dB at 3). Tried without gain: the modified metric, linear channel interpolation, other time sync, the input filter, a narrow acquisition window.
+- Built by `tools/dev libdbldrm [x64|arm64|all]` (CMake in the build image, cross for arm64, stripped) into `assets/lib/<arch>/`; `tools/dev build` builds it before ShellSDR when `$DRM_DIR` (default `../DBL-DRM`) has the source. The package has `lib/shellsdr/libdbldrm.so.1` and `share/doc/shellsdr/libdbldrm-NOTICE`, `GPL-2`, `FDK-AAC-NOTICE`.
+
+### 30.2 The VFO type
+- Id `DRM`, mode label `DRM`, bandwidth 10 kHz (the channel shown), snap 1 kHz, minimum baseband rate 24 kHz, native output Audio (recorded as WAV, token `drm`).
+- Settings: `Service` (1 to 4, kept in bookmarks) and `Passes` (MLC iterations, 1 to 3). A Service change is taken by the running processor (`VfoProcessor::update_settings`, new in 0.4.10: the engine skips the rebuild when the type is unchanged and the processor accepts); a Passes change, a retune or another center rebuilds it (a new receiver, acquiring again in a few seconds).
+- The processor: the channel mixed to DC, decimated by twos, resampled to exactly 24 kHz (I and Q alike), pushed to the receiver. The audio is taken paced to the input (as many samples at 48 kHz as the input lasted), mono (L+R)/2, silence while none is decoded; more than 0.6 s decoded and not yet played is cut to 0.3 s. When the receiver has more than 2 s of input queued (a file played at Max), the DSP thread waits for it, at most 0.5 s per block.
+- Status (`DataItem::DrmStatus`, wire tag 5 with a JSON body so either end may know more fields) every 0.5 s of signal. Without the library the type is unavailable; if the receiver cannot start, one status says why and the audio is silence.
+
+### 30.3 The DRM view
+- The zoomed channel spectrum and waterfall, as the Voice view (`ui::vfo_view::render_channel`, shared; click-to-tune until 0.4.14, since then a click there does nothing in DRM).
+- Lines: the sync lights IO, Time, Frame, FAC, SDC, Audio (`●` ok, `×` CRC error, `◐` data error, `○` none), SNR and MER; mode, bandwidth, interleaving, SDC and MSC QAM, delay and Doppler; the services as buttons `[1 label]` (`(data)` for data services; a click selects it, the chosen one highlighted); the decoded service's label, codec, bit rate, mono/stereo, country/language and the broadcast's clock, with a hint when the codec cannot be decoded (`install libfdk-aac2` for xHE-AAC); the decoded counts (audio, FAC, SDC, with the audio percentage); a stopped decoder's reason.
+- Text messages heard, newest first, with the time (UTC), at most 50; a new frequency starts the list afresh. Then this session's recordings.
+- Not done: data services (Journaline, slideshow) are listed but not shown; the constellation is in the API but not drawn.
+
+## 31. Version 0.4.11: the scheduler's "Then" and the tuning in effect (DONE, AWAITING REVIEW)
+User request (2026-11-28): a scheduler entry may set the next entry: after a recording, go back to the previous Tune only entry or to a chosen one; mark the Tune only entry in effect, and mark what "Then" set.
+
+### 31.1 Then
+- The field's name: the user asked for a better one than "Set after:". Chosen: `Then` (it reads as "Then: Previous Tune", "Then: 1400 DSC 4"); alternatives were "Afterwards", "After end", "Return to".
+- A Record job's setting `after` (`schedule::job::After`): `None` (default; older files lack it), `PrevTune` or `Job(id)`. A Tune only job has no end, so no Then (disabled in the editor, `tune only: it stays tuned`; saved as None).
+- Editor: a `Then` row after `Mute`: `◂ None: stay ▸`, `◂ ▲ Previous Tune ▸`, `◂ ↴ 1400 DSC 4 ▸` (the list's other jobs, time in the module's clock). Left/Right cycle, ENTER or a click opens a picker (`Then, when it ends`). A target deleted or moved to another list (it gets a new id) reads `↴ (job gone)` and does nothing.
+- When the job's window ends (not when the user stopped it, the scheduler was switched off or its list deactivated), the planner emits `Effect::Then(target, name)`: the target's bookmark is tuned as a Tune only job tunes (type, settings, frequency; its action and mute are not used, nothing is recorded), the VFO's mute and recorder choice come back, and the source keeps running and becomes the user's. Not when another job starts at that tick: a Tune only job of the same minute or a Record job whose window opens wins.
+- `PrevTune`: the enabled Tune only job whose last start at or before the ending occurrence's start is latest (within a week, any weekday). `Job(id)`: that job of the active list (not itself; its type in this build), whether it is switched on or not.
+- Resume (switching on, activating a list, 9b): the latest of the last Tune only fire and the end of a Record job with a Then (its target) is restored; a Tune only job wins a tie. The Report logs `Resumed <job> (after <job>, from <time>)`.
+- Report: `Then <job> (after <job>, <type>)` in the SCHED category.
+
+### 31.2 The tuning in effect
+- The app remembers the job whose tuning the scheduler set last (`AppState::sched_tuned`: a Tune only fire, a Then, a resume) with the VFO's frequency and type then. It is in effect while the scheduler is on, no Record job runs and the VFO is still on that frequency and type; a retune, another type or a recording job ends it.
+- Panel and page: that job's `●` in the `text` role (a recording job's `●` stays `accent`); its state reads `Tuned since <time>`, with ` (after <job>)` when a Then set it.
+- The page details show the Then: `Then: ▲ Previous Tune (now DSC 1)` (the target its next or open occurrence would go to), `Then: ↴ DSC 4`.
+
+## 32. Roadmap: more small packet services (PLANNED)
+User request (2026-11-28): the short, structured, machine-made messages that, like DSC and HFDL, come out as one log line each. Priority: NAVTEX first, in the same spirit as DSC and HFDL and with the distance from the transmitting station; then 2G ALE and HF Selcall. VHF and up is out of scope for now. The same list is in DSQrust's `PLAN.md` (section 8); each service is built once and shared, as HFDL was (built here in 0.4.5, moved to DSQrust 0.2.0). Facts below are from memory and are checked against the standards when a service is started.
+
+### 32.1 The candidates (HF and MF)
+| Service | What it is | Signal | Fit |
+|---|---|---|---|
+| NAVTEX | Maritime safety broadcasts: navigational warnings, weather, SAR | SITOR-B: 100 Bd FSK, 170 Hz shift, CCIR 476 7-bit code with time-diversity FEC. 518 kHz international, 490 kHz national, 4209.5 kHz HF | Very close: GMDSS like DSC, a structured header (station letter, subject, number), busy in Europe |
+| HF NBDP / SITOR-B MSI | The same SITOR-B on the HF maritime safety channels | 4210, 6314, 8416.5, 12579, 16806.5, 19680.5, 22376, 26100.5 kHz | The NAVTEX decoder on more channels |
+| HF Selcall (CCIR 493-4) | Selective calling of Codan, Barrett and similar HF transceivers (NGOs, aid and outback networks) | 100 Bd FSK, 170 Hz shift, the format family of HF DSC (ITU-R M.493) | Reuses most of the DSC demodulator and framing |
+| 2G ALE (MIL-STD-188-141) | Automatic Link Establishment of military, government and aid networks | 8-FSK, 125 Bd, tones 750 to 2500 Hz, 24-bit words with Golay and triple redundancy; TO / TIS / TWAS with station addresses | Many sounding stations, clear structure, multi-channel like HFDL |
+| FT8 / WSPR / JS8 (amateur) | Weak-signal beacons and QSO messages in 15 s or 2 min slots | 8-FSK or 4-FSK with LDPC or convolutional coding | Similar in structure; WSJT-X already covers it, so not planned |
+| HF APRS | Position and status packets | 300 Bd AFSK AX.25, around 10.1476 MHz | Sparse traffic; not planned |
+
+Out of scope (VHF and up), kept for reference: AIS (161.975 / 162.025 MHz, GMSK 9600 Bd; the MMSIs link to the DSC log), VHF DSC (channel 70, 156.525 MHz, 1200 Bd FSK on FM), VHF ACARS (2400 bps MSK on AM, 131.525 / 131.725 MHz in Europe), VDL Mode 2 (D8PSK 31.5 kbps, 136.975 MHz and others), APRS (144.800 MHz in Europe), POCSAG / FLEX paging, and the L-band satellite links (Inmarsat-C EGC SafetyNET, Inmarsat Aero ACARS, Iridium ACARS).
+
+### 32.2 What "in the spirit of DSC and HFDL" means for each
+- A VFO type with its processor (NCO, channelizer, AGC, decoder), a decoder meter and calls out through `take_data`.
+- NDJSON day files in the message folder, one record per message, today's view following the file, midnight, other days.
+- A Work Area view: the list with severity as letter and colour, a detail box, search and filters, the F9 menu; alerts and desktop notifications where the service has distress or safety traffic.
+- Enrichment from built-in station tables plus the user's CSVs in `<message_dir>/stations/`, and the distance from the user's location (the program setting since 0.4.5) wherever a position is known.
+- The Report: counters, a log category, "nothing decoded" warnings and a hook switch, as for DSC and HFDL (section 27); the scheduler tunes it like any type.
+- A conformance set of hand-checked vectors and real recordings first, as the DSC and HFDL seeds had, so the decoder is built test-first.
+
+### 32.3 NAVTEX (priority 1)
+- Decoder: SITOR-B (CCIR 476 / ITU-R M.625 mode B): 100 Bd FSK at 170 Hz shift, the 7-bit code with four marks and three spaces, every character sent twice (DX and RX, the repeat 280 ms later); a character takes whichever copy is valid, an unresolved one is shown as `*` and counted. Phasing, then `ZCZC B1B2B3B4`, the text, `NNNN`.
+- Header: B1 the transmitter letter (A to X), B2 the subject (A navigational warnings, B meteorological warnings, C ice, D search and rescue and piracy, E weather forecasts, L more navigational warnings, and the others of the NAVTEX Manual), B3B4 the serial number (00 means always print). A, B, D and L cannot be refused on a ship's receiver; here D raises an alert as DSC distress does, and A, B, L count as safety.
+- Record: time of `ZCZC`, frequency, B1 to B4, the text, the count of unresolved characters (the error rate), the station resolved from the letter.
+- Repeats: each message is broadcast again in later slots; a repeat with the same B1B2B3B4 is kept once, with "received N times" and the best copy (fewest unresolved characters) shown.
+- The station and the distance: the letter alone is not unique (it is reused in every NAVAREA, and 490 and 518 kHz have their own letters). A built-in table of NAVTEX stations (NAVAREA, frequency, letter, name, country, latitude and longitude, its 10-minute slots every 4 hours) from the public IMO / ITU lists resolves a received letter to the station nearest the user that has that letter on that frequency, checked against the slot it was heard in. The detail and the list show the station's name and the distance from the user's location; an unresolved letter shows the letter only. A user CSV can add or override stations.
+- View: like DSC's, with a subject filter (D only, safety only, weather) and the message text in the detail box.
+- Report: messages by subject, stations heard with their distance, characters unresolved, the `NAVTEX` log category, `on NAVTEX D` in the hook switches.
+- Channels: 518, 490 and 4209.5 kHz, and the HF MSI channels of 32.1 with the same decoder. Several in one VFO when the source's span covers them (the HFDL way), otherwise one VFO each.
+
+### 32.4 2G ALE (priority 2)
+- Decoder: 8-FSK, 125 Bd (375 bit/s), tones 750 to 2500 Hz in 250 Hz steps; 24-bit words (3-bit preamble, three 7-bit characters from the 64-character set), each half Golay (24,12) coded, interleaved and sent three times (majority vote). Words: TO, TIS, TWAS, THRU, FROM, CMD, DATA, REP; a call or a sounding is a sequence of them.
+- Record: time, frequency, the call type (individual, net, sounding, AMD text, LQA), the addresses (to, from), AMD text, the link quality reported, the error count.
+- Channels: ALE networks scan a set of channels; the user lists channel sets (a name and frequencies), several decoded at once within the span.
+- Stations and distance: addresses have no position in the signal; a user CSV (address, name, network, latitude, longitude) gives the name and the distance; stations heard often are listed by address and sounding rate.
+- Report: calls and soundings per network and per channel (a propagation picture by frequency and hour).
+
+### 32.5 HF Selcall (priority 3)
+- Decoder: the HF DSC demodulator (100 Bd, 170 Hz shift) and the CCIR 493-4 framing with the selcall formats: 4 and 6 digit addresses, selective call, beacon and revertive, telcall, emergency, status, the short text message and the GPS position call and request of Codan and Barrett radios (their extensions are checked against recordings).
+- Record: time, frequency, call type, from and to addresses, text or position, errors.
+- Stations and distance: the position from a GPS call when one is received (kept per address, as DSC keeps positions), otherwise from a user CSV; the distance from the user's location.
+- Emergency calls raise an alert as DSC distress does.
+- Channels are network specific; the user keeps them as bookmarks. Recordings are needed before work starts, since traffic heard in Europe is sparse.
+
+## 33. Version 0.4.12: the DSC list's KM column (DONE, AWAITING REVIEW)
+User request (2026-11-28, with DSQrust 0.3.1): the calling station's distance ("From at") in the DSC message list, read from the record and not from text.
+- The value is the record's `from_st.km` (written at reception when the station's position was known, schema version 2), via `dsc::presentation::from_km` and `ListRow::km` (whole km). The NDJSON format does not change; a record without it shows nothing.
+- The list (`ui::dsc_view`): a `KM` column after SUBJECT, right-aligned, 5 wide; shown when the view is at least 54 columns wide, so it comes before SRC (65 and up).
+- Not in ShellSDR (DSQrust only): sorting by time or km.
+- Older day files: DSQrust's `tools/add-from-km.py` adds `from_st` positions and distances from what is known now (the station CSVs, the position cache nearest in time, the built-in coast stations); `--missing` lists the callers still without a position as a station CSV to complete.
+- Tested: `dsc::presentation::tests` (a line as the script writes it, and one without), `ui::dsc_view` column widths.
+
+## 34. Version 0.4.13: the NAVTEX / SITOR-B VFO type (AWAITING REVIEW)
+User request (2026-11-28): NAVTEX decoding in the spirit of DSC and HFDL, with the distance from the station, as a pure Rust decoder inside ShellSDR first (DSQrust later). NAVTEX and SITOR-B are the same VFO type: one decoder for the NAVTEX channels and for the other SITOR-B broadcasts. Messages are separated where the transmission frames them (`ZCZC` ... `NNNN`); a station that sends long free text in SITOR-B (Olympia Radio SVO's "NW PRESS" news and "NW WX" weather, read here in 2022 and 2023 on 8424 and 12603.5 kHz) is saved as one long text record. Sources: fldigi 4.1.23 `src/navtex/navtex.cxx` (the demodulator, header rules, subjects, station lookup) and its `data/NAVTEX_Stations.csv` (the station table), fventuri's `navtex` library (fldigi's decoder as a library, and two real recordings at 11025 Hz used as test vectors), sdroxide's `sdroxide-dsp/src/navtex.rs` and `navtex_controller.rs` (GPL-3.0, Rust: the test signal generator, the framing and repeat handling). Section 32.3 is the plan this section builds.
+
+### 34.1 The channels
+Every NAVTEX and SITOR-B maritime safety channel, all in the bookmark list `NAVTEX` (Tools > Add NAVTEX bookmarks; the VFO sits on the assigned frequency, the center between the two tones):
+
+| Frequency | Service | Notes |
+|---|---|---|
+| 518 kHz | International NAVTEX | English; every NAVAREA; the station letter A to X picks a 10 minute slot every 4 hours |
+| 490 kHz | National NAVTEX | National languages; own letters and slots |
+| 424 kHz | National NAVTEX (Japan) | Japanese coast stations |
+| 4209.5 kHz | HF NAVTEX | Mostly tropical areas, where MF covers poorly |
+| 4210 kHz | HF MSI (NBDP) | GMDSS maritime safety information by SITOR-B, ITU RR Appendix 15 |
+| 6314 kHz | HF MSI (NBDP) | |
+| 8416.5 kHz | HF MSI (NBDP) | Heard here: L2C Buenos Aires (2022-12-28) |
+| 12579 kHz | HF MSI (NBDP) | Heard here: UAT Moscow (2022-12-07, 2023-02-10) |
+| 16806.5 kHz | HF MSI (NBDP) | |
+| 19680.5 kHz | HF MSI (NBDP) | |
+| 22376 kHz | HF MSI (NBDP) | |
+| 26100.5 kHz | HF MSI (NBDP) | |
+| 8424 kHz | SITOR-B broadcast | Olympia Radio SVO: NW PRESS (news in Greek, Latin letters), NW WX (METAREA III weather); heard mornings about 06:00 to 07:30 UTC |
+| 12603.5 kHz | SITOR-B broadcast | Olympia Radio SVO (2023-10-06) |
+
+- One channel per VFO (as DSC). Several NAVTEX VFOs run side by side when the source covers them (490 and 518 kHz together need 28 kHz).
+- The tuning snap is 100 Hz. The receiver's tone filters take a signal up to about 40 Hz off the VFO; once in phase, its AFC follows a drift up to 150 Hz (an SDR's frequency error grows with frequency).
+
+### 34.2 The decoder (`navtex::sitor`)
+- Input: the VFO's channel IQ (NCO to DC, `dsp::channelizer` to at least 8 kHz), the two tones at +85 Hz (mark, the B elements) and -85 Hz; `reverse` swaps them for a transmitter keyed the other way.
+- fldigi's NAVTEX demodulator (Rik van Riel, AB1KW), ported from fventuri's C++ `navtex_rx.cpp`: a slow AGC to the 16-bit scale its soft values were tuned at, an anti-alias filter and decimation to about 2 kHz, each tone mixed to DC and low-passed by fldigi's raised-cosine filter (zero from 140 Hz), the W7AY automatic threshold correction against each tone's envelope and the common noise floor, the logarithm of the discriminator as each sample's soft value, the bit clock from early, prompt and late correlators, the character phase from the valid codes and their repeats in the last second (at least 3 repeats, a score over 8), and the soft time diversity: the leading copy, else its repeat, else their sum, else one of them with its least certain bit flipped (fldigi's `flip_smallest_bit` counted the marks from 1 and so never flipped a mark; fixed here). A character still unreadable is shown as `*`; more errors than good characters (net 5) drop the phase.
+- Added here: an AFC that, while in phase, turns a mixer by the phase advance of the winning tone's filtered output (gain 0.02 per bit, limit 150 Hz).
+- Tried first and dropped: sdroxide's `NavtexRx` (moving-average matched filters and per-tone references, Rust). It read the clean example but lost most of the Mondolfo recording, which has steady carriers 15 Hz from each tone; fldigi's reads both (`the_real_example_recordings_decode_their_headers`).
+- Output: text in the CCIR 476 alphabet (letters and figures shift; the idle codes alpha, beta, rep and char 32 print nothing), whether a character phase is held, the AFC offset, the counts (direct, repaired, lost) and the tones' level.
+- The processor (`vfo::types::navtex::NavtexProcessor`) hands the text to the app as `DataItem::NavtexText { text, age_s, afc_hz, sync }` (with new text, and about twice a second without), and the meter as the decoder meter (level, decoding = in phase). The item travels over the network remote (wire tag 6).
+
+### 34.3 Messages and free text (`navtex::frame`)
+- A message starts at `ZCZC` followed by the header B1 B2 B3 B4 (fldigi's rule: `ZCZC`, a space, two letters or digits, two digits, then the end of the line; a header with an unreadable character is still taken when B1 and B2 are letters: `*` stands for the unreadable B3 or B4). It ends at `NNNN` (complete), at the next `ZCZC`, when the signal has been gone 30 s (incomplete), or at 20000 characters.
+- Free text: text while in phase and outside a message. A run of it is one record; it ends at a `ZCZC`, when the signal has been gone 60 s, or at 200000 characters. Fewer than 20 letters or digits (idle and noise fragments) are not kept. Its sender is read from the first `DE <call>` (Olympia's `CQ CQ CQ DE SVO SVO SVO NW PRESS`) and its title from what follows the call (`NW PRESS`).
+- The subject (B2), from the NAVTEX Manual and fldigi: A navigational warnings, B meteorological warnings, C ice reports, D search and rescue information and piracy warnings, E meteorological forecasts, F pilot service, G AIS, H LORAN, I spare, J SATNAV, K other electronic navaids, L navigational warnings (additional to A), T test transmissions (UK), V notices to fishermen (US), W environmental (US), X and Y special services, Z no messages on hand. A, B, D and L cannot be refused by a ship's receiver: here they are "safety", and D raises an alert (banner, bell if on, desktop notification if on) as a DSC distress does.
+- Serial 00 means "always print": such messages are never merged as repeats.
+
+### 34.4 Records and day files (`navtex::record`, `navtex::service`)
+- Day files `YYYY-MM-DD.ndjson` (local date) in the message folder (the VFO's `message_dir`, default the NAVTEX recordings folder), one line per message or free text as received, written by a writer thread; lines written by others are followed live; midnight opens the new day; other days are opened from the view (as HFDL).
+- A record: `v` 1, `utc` (the start, ISO 8601), `end`, `khz` (the VFO frequency), `kind` (`msg` or `text`), `id` (B1 B2 B3 B4 as received), `b1`, `b2`, `nr` (null when unreadable), `complete`, `lost` (characters shown as `*`), `chars`, `text`, `de` and `title` (free text), `st` (the station: `name`, `country`, `call`, `lat`, `lon`, `km`, `how`: `letter`, `slot`, `call`), `rx` (the user's location), `src`, `file` and `time_source` (playback).
+- Repeats: every reception is written; the view shows a message once per `khz` and `id` (not for serial 00), the copy with the fewest unreadable characters (a complete one first), with "received N times" in the detail. A filter shows every copy.
+- Shared with DSQrust 0.3.2 (the same `navtex` module, only the paths of the helpers differ): `accept_frames` takes frames closed by a framer of the caller's, so several sources decode at once each with its own framer; `view_day` opens a day by its date and `day_dates` lists the days with a file (DSQrust's calendar). Opening a day reads its file from the start, so the lines this service wrote are read back with the rest (before, stepping to another day and back left today's own messages out of the list).
+
+### 34.5 Stations and the distance (`navtex::stations`)
+(0.4.44 replaced the table and the choice of a station: section 52. What follows is the first version.)
+- The built-in table (`src/navtex/data/stations.csv`: `khz,letter,call,name,country,navarea,lat,lon,lang`): fldigi's 204 NAVTEX stations on 518, 490 and 4209.5 kHz with their positions, and the SITOR-B senders heard here by call (SVO Olympia Radio, UAT Moscow Radio, L2C Buenos Aires, XSG Shanghai Radio) with an empty letter.
+- The user's `<message_dir>/stations/navtex_stations.csv` (the same columns) adds stations or replaces built-in ones (same `khz`, `letter` and `name`, or same `call` for an empty letter).
+- A message's station: the stations with its letter on its frequency (within 1%, or every HF one above 3 MHz); one candidate is taken; with several, one whose name appears in the text (fldigi's rule: a word of the text within edit distance 1 of the name) is taken, else the one nearest the user's location, else none (the letter only). An unreadable B1 is taken from the slot the `ZCZC` came in (letter = A + minutes since the last 4 hour mark / 10; `how` = `slot`).
+- A free text's station: the call after `DE`, matched against the table's calls.
+- The distance from the user's location (the program setting, as for DSC and HFDL) is computed at reception and stored; the list and the detail show it.
+
+### 34.6 The view (Work Area)
+- `navtex_app` (state, commands, prompts) and `ui::navtex_view`, laid out as the DSC and HFDL views: the status line (phase held or hunting, AFC offset, level, messages of the day, unreadable characters), the list (time, ID, station, km, subject or title, the share of unreadable characters, the first line of the text), the detail with the whole text as sent (monospace, not reflowed) and its header, and the live text (the stream as it arrives, the last 4000 characters, titled with the message being received) above the list, switched with F3 or `v`.
+- Function keys `1Help 2Save 3Live 5Copy 6Detail 7Search 8Follow 9Menu`; the F9 menu: View (Detail, Live text, Follow, Previous day, Next day), Filter (Search, Safety only, Search and rescue only, Hide free text, Every copy, Clear filters), Tools (Set my location, Reverse tones, Add NAVTEX bookmarks, Alert sound, Desktop notifications, Acknowledge alert), Help (Keys, About).
+- Letters (only those ShellSDR leaves free): `f` follow, `v` live text, `p` / `n` previous / next day, `s` safety only, `d` search and rescue only, `x` hide free text, `e` every copy, `r` reverse tones, `b` alert sound, `a` acknowledge; Esc clears the search and the filters.
+- Mouse: rows (a second click opens the message), menus, function keys, the banner (acknowledge), wheel (as HFDL).
+- The status line of the program shows the search and rescue alert wherever the user looks; the bell rings once per new D message (a repeat does not alert again).
+- A ShellSDR older than 0.4.13 shows the `NAVTEX` bookmarks as an unknown type (`?NAVTEX`, kept as they are). A viewer older than 0.4.13 cannot read data item 6 from a sharing 0.4.13 with a NAVTEX VFO (as for DRM's item 5 at 0.4.10).
+
+### 34.7 The Report
+- `NavtexService::take_reported` hands the Report what was accepted since it last asked, whatever day the view shows: new messages (a repeat counts once, serial 00 every time), of them safety (A, B, D, L) and search and rescue (D), free texts, repeats received again, the stations heard (the resolved name, else the `DE` call) and a log line per new D message. A service closed because the VFO left NAVTEX hands over its last output first.
+- Counters `navtex.messages`, `navtex.safety`, `navtex.sar`, `navtex.texts`, `navtex.repeats` (a file playback under `file.`, live also per station); `navtex.messages` is kept by hour. NAVTEX stations heard are counted as distinct things (spec 27, live only) in the month's seen file (`navtex`, read as empty from older files) and shown as `navtex.stations`.
+- Log category `NAVTEX`: each new search and rescue message as a warning (`SEARCH AND RESCUE UD05 Tallinn: PERSON OVERBOARD`). Hook switch `on NAVTEX D` (`hook_navtex`, on by default; an older profile without it gets the default).
+- Shown on the Today and Month pages (a `NAVTEX messages` row with the classes, `NAVTEX stations`, the station output, the hourly row, a `NAVTEX` column in the Month and Lifetime tables), on the panel and in the midnight Markdown report.
+- No silence warning for NAVTEX: a station sends a few minutes every four hours and an HF channel stays quiet for hours, so "nothing decoded in an hour" would be noise.
+- A ShellSDR older than 0.4.13 reading this report file ignores the NAVTEX counters and the seen file's `navtex` map, and drops `NAVTEX` log lines it cannot place (as any unknown category).
+
+### 34.8 Not in this version
+- Several channels in one VFO (the HFDL way).
+- DSQrust's NAVTEX view: done in DSQrust 0.3.2.
+
+### 34.9 Steps (test-first)
+1. [x] `navtex::sitor`: the receiver on synthetic signals (clean, noise, burst repaired from the repeats, figures, reverse, mistuned, a second transmission after a gap) and on the two real recordings of fventuri's `navtex` (their `ZCZC` headers decode).
+2. [x] `navtex::frame`: messages, repeats, broken headers, free text with `DE`, the gaps.
+3. [x] `navtex::stations`: the table, the user CSV, letter, slot and call resolution, the distance.
+4. [x] `navtex::record` and `navtex::service`: the NDJSON line round trip, day files, follow, repeats, filters, alerts.
+5. [x] `vfo::types::navtex`: the type, the processor from wideband IQ, `DataItem::NavtexText` and the wire.
+6. [x] `navtex_app`, `ui::navtex_view`, the key and mouse routing, help; the bookmarks.
+7. [x] Docs, version 0.4.13.
+8. [x] The Report (34.7): the service's counts, the counters, seen stations, the log category, the hook switch, the pages and the Markdown.
+
+## 35. Version 0.4.14: notches for Voice (AWAITING REVIEW)
+User request (2026-11-29): notches in the Voice module, placed anywhere and of variable width, to suppress an unwanted sound or noise there; the effect visible in the Voice view's waterfall; kept across restarts, with an On/Off button for easy toggling; usable from the keyboard alone, with several notches easy to cycle through. Correction the same day: the notches belong on the incoming channel (the upper, channel waterfall), applied before the demodulator as SDRuno and SDRconnect do, not on the demodulated audio: an offending tone may sit on one sideband of an AM signal, and the notch is wanted there. And a click in the Voice view must not tune: only the main spectrum and waterfall tune.
+
+### 35.1 The filter
+- Each notch is a 4th-order Butterworth high-pass (two biquads, cutoff half the notch width) moved to the notch frequency by rotating its coefficients (`z^-1 -> z^-1 e^{jw}`), run on the complex channel IQ in f64 (`dsp::notch`). The width is the -3 dB width; the centre is a null (deeper than 50 dB in practice), the rest of the channel is untouched (under 0.3 dB). Being complex, a notch acts on its own frequency only: the mirror frequency (the other sideband) is not touched.
+- The notches run in `VfoChain` on the channel IQ at the IF rate, right after the channelizer: before the channel filter and the demodulator, so the AGC and the AM carrier AGC never see a removed signal. The zoomed channel view is fed after them, so their effect is seen there. A notch beyond +/-0.45 x the IF rate is left out.
+- A notch is stored as an offset from the dial frequency; the chain places it at `offset - channel centre offset` (USB: the channel is centred bw/2 above the dial).
+- A change of only the notches is taken live (`VfoProcessor::update_settings`): when their number stays the filter state is kept, no click and no rebuild of the chain.
+
+### 35.2 The settings
+- Voice settings keys `notches` (a list of `{"offset_hz", "width_hz"}`) and `notch_on`. They are not schema fields: the Radio module does not list them, bookmarks and scheduled jobs do not carry them (applying a bookmark keeps the VFO's notches), the profile keeps them with the VFO's Voice settings, so they survive a restart and a change of mode or type. As offsets they follow the VFO when it is retuned.
+- At most 8 notches; the offset within the channel view (the channel centre +/-1.5 x the bandwidth) on a 5 Hz grid; the width 20 Hz to 3 kHz, 100 Hz for a new one. Adding a notch switches the notches on.
+
+### 35.3 The view
+- The channel spectrum's title row: `Channel 8.4 kHz [Notch:ON]` (or `[Notch:OFF]`, a click switches), then the selected notch (`2/3 +1250 Hz, 120 Hz wide`), or, when the view has the focus and there is no notch, how to add one.
+- A row of marks between the channel spectrum and the channel waterfall: each notch's width `━` and its centre `▼`, the selected one highlighted while the view has the focus, all dim while switched off.
+- The audio waterfall has no notches (it shows the result).
+- The channel spectrum is a 2048-point FFT (was 512: about 12 Hz bins in an SSB channel), the audio spectrum 4096 points of the 48 kHz audio (11.7 Hz bins). Every spectrum and waterfall gives each column its share of all the bins (`peak_decimate`; whole chunks from the left had left the last bins out, so a plot fell short of its span's upper edge); a waterfall with fewer bins than columns stretches them (`Waterfall::fit`, the channel and audio waterfalls), so the audio waterfall fills the view's width (about 44 columns before).
+
+### 35.4 Keys and mouse
+The Voice view takes part in the Tab cycle (the Work Area stop, as the DSC view). When it has the focus:
+- `n`: a notch on the strongest signal in the passband of the newest channel spectrum, outside the existing notches and, in AM, not within 100 Hz of the carrier (the middle of the passband's upper half before the first spectrum).
+- `Left` / `Right`: select the previous / next notch by frequency (wrapping).
+- `Shift+Left` / `Shift+Right`: move it by 10 Hz; `PgDn` / `PgUp` by 100 Hz. The selection follows a notch moved past another.
+- `Up` / `Down`, also `Alt+Right` / `Alt+Left`: wider / narrower by about 10% (at least 10 Hz). Alt may be taken by the terminal or the desktop, so Up/Down do the same.
+- `Delete` (or `Backspace`): remove it. `Enter`: all notches on / off.
+- Mouse: a click on the channel spectrum, the marks or the channel waterfall selects the notch there, or adds one there; the wheel over them changes the selected notch's width; a click on `[Notch:ON]` switches.
+- A click in the channel view (Voice or DRM) does not tune any more (it fine-tuned the VFO before): only the main spectrum and waterfall tune.
+- Elsewhere `Shift+Left/Right` and `Alt+Left/Right` act as `Left/Right`, as before.
+
+### 35.5 Compatibility
+- A ShellSDR older than 0.4.14 keeps the `notches` and `notch_on` keys in the VFO's Voice settings as unknown keys and does not apply them.
+- A remote viewer older than 0.4.14 draws the channel and audio waterfalls from the finer rows as before.
+
+### 35.6 Steps (test-first)
+1. [x] `dsp::notch`: depth at the centre, -3 dB at the edges, the rest untouched, one side only, the WFM rate, several notches, notches outside the rate.
+2. [x] `VfoChain::set_notches` on the channel IQ, the Voice settings keys, the processor taking them live; a whistle beside an AM carrier removed on its side only.
+3. [x] `voice_app`: add, select, move, widen, remove, switch, click, `n` on the strongest signal (not the AM carrier); limits; the profile and bookmarks.
+4. [x] `ui::vfo_view`: the channel title and switch, the marks, the finer and stretched spectra; the key and mouse routing (no tuning in the channel view), help.
+5. [x] Docs, version 0.4.14.
+
+## 36. Version 0.4.15: the link's speed in the viewer's bar (AWAITING REVIEW)
+User request (2026-11-29): show the actual speed, in kbps or Mbps depending on the stream, in the client's (viewer's) top row.
+
+- The viewer's bar (22.3, 0.4.3; the terminal viewer and the egui window alike) shows `Link <speed>` after the server's host and version: `Link 412 kbps`, `Link 1.24 Mbps` from 1 Mbps up, one decimal below 10 kbps, `Link ...` in the first second.
+- The speed is everything received from the server (cells, overlays, spectrum rows, pictures, audio, control frames, with their frame headers), counted by `remote::viewer::Viewer`'s reader as it reads (`Counted`), over windows of at least 1 s (`LinkMeter`), the last speed kept until the next window closes. What the viewer sends (keys, clicks, resizes) is not counted: it is small.
+- The bar keeps the speed it drew, so a click on the bar is hit-tested against what is on screen.
+- Nothing changes on the wire: an older server works the same.
+
+### 36.1 Steps
+1. [x] `LinkMeter` (whole windows, the last speed kept) and `fmt_bps` (kbps / Mbps).
+2. [x] The count in the viewer's reader and `Link ...` in the bar.
+3. [x] Docs, version 0.4.15.
+
+## 37. Version 1.0.0: multiple VFOs, and the scheduler on them (PLANNED, DECIDED 2026-11-29)
+User request (2026-11-29): multiple VFOs (add, remove, enable and disable, and the like), integrated into the scheduler. Today a job tunes a bookmark onto the one VFO and puts the source center on the bookmark's frequency, so two VFOs that would fit in the span together cannot both be scheduled. A job gets a `Center: [x]` choice that enables a center frequency field, and names the bookmark and the VFO it acts on; jobs at the same time are allowed on different VFOs. Also to settle: how a bookmark is tuned, how the active VFO is chosen, and how its frequency is changed. This is the step to 1.0.0.
+
+This section replaces Step 6 (section 12) and the notes on secondary VFOs in sections 8, 8.1, 8.3, 9b ("Deferred") and 13.1. Where it changes an earlier rule it says so. The user's answers to the questions of the first draft are in 37.14; points still marked DEFAULT are proposals the user may change at review.
+
+### 37.1 What "a VFO" is from 1.0.0
+- A VFO is a receiver inside the source's span: a name, a frequency, a type with its settings (13.2), its own audio output, volume and mute, its own recorder, its own Work Area view. Everything a VFO has today, each VFO has.
+- `Master` always exists, keeps its fixed name and cannot be removed or renamed (8). It may be disabled.
+- At most 4 VFOs, Master and a job's own VFOs (37.7) included (decided: enough).
+- Names: 1 to 16 characters, unique, case-insensitive, not `Master`. A VFO is shown with its number (its position, 1 = Master) and its name: `2 DSC 8M`.
+- All enabled VFOs run at the same time: each has its own chain in the DSP thread, its own decoder, audio and recording. Only the Work Area view (and its view FFTs) follows the active VFO.
+- Enabled / disabled: a disabled VFO has no chain, no decoder, no audio and no CPU cost (8). Disabling a VFO that records stops its recording.
+- In span / out of span: a VFO whose channel does not fit the span runs nothing (no CPU, no audio, its decoder idle) and is marked `◂` (below the span) or `▸` (above). It runs again when the span covers it. Fit rule (shared with the scheduler): the channel's extent (the type's channel around the dial, e.g. USB `f .. f+bw`, AM `f-bw/2 .. f+bw/2`, HFDL its whole span) lies within `center +/- 0.45 x effective rate`.
+- Each VFO is its own block in the left panel with its own `collapsed` flag (8, 37.3).
+
+### 37.2 The active VFO and tuning
+- Exactly one VFO is active (8.1). It is the one click-to-tune, the wheel over the plots, bookmark tuning and the Work Area view act on; each VFO's own block edits that VFO (37.3). It is persisted (`active_vfo` in the profile).
+- Choosing the active VFO: anything done in its block (37.3: a click in it, Enter on its title row, editing one of its fields); a click on its name label on the spectrum (37.4); `v` / `V` from anywhere (next / previous VFO, enabled ones and disabled ones alike, in panel order; new accelerators, both free today). Tab passing over a VFO block only focuses it (DEFAULT: tabbing from Master to Bookmarks must not leave the last VFO active, so a bookmark would tune it). Choosing a disabled VFO as active is allowed (its view says `VFO disabled`).
+- The active VFO's block has the highlighted frame (5, 8.1) and `●` in its title.
+- A click in the spectrum or the waterfall tunes the active VFO, even inside another VFO's passband (decided, 37.14 Q6; SDR++ selects the VFO whose passband was clicked, which would make the passband of a wide HFDL VFO unclickable for tuning).
+- Changing the source center (the Global bar's digits, a Center-mode click, a bookmark in Center mode, Free-mode normal tuning, a job): every VFO other than the one being tuned keeps its absolute frequency; those that leave the span go out of span (37.1) and come back when the span covers them again. This replaces the "keep the distance" rule of 6.3, 8.3 and Step 3.6d (VFOs moved with the center, keeping their offsets), which suits one VFO but would retune every watch channel at a center change (decided, 37.14 Q1).
+- The active VFO always stays in span (as built in 1.0-2): a center change that would leave it out of span (the Global bar's digits, a file's center) moves it with the center, keeping its offset as before 1.0.0; every other tuning of the active VFO puts it in span anyway (Free mode's normal tuning, Center mode, bookmarks, jobs). So the one chain the engine runs until 1.0-4 never demodulates outside the span.
+- Center / Free (6.3) apply to the active VFO as before. Free mode's normal tuning (SDR++ `normalTuning`) moves the center only when the active VFO's channel would leave the span.
+- A notice names the VFOs a center change pushed out of span (`DSC 12M out of span`), once per change.
+- The File source keeps its locked center (7.2): VFOs outside the file's span are simply out of span.
+
+### 37.3 The VFO blocks in the left panel, and one-line folded modules
+Decided (37.14 Q2): each VFO is a module of its own in the left panel, all of them one group from Master to just before Bookmarks. The Radio module as such goes: Master's block takes its place, the other VFOs follow in their order.
+
+```
+┌[-] Source────────────────────┐
+│...                           │
+└──────────────────────────────┘
+┌[-] 1 Master ● [x]────── Voice┐
+│Freq: 14 200 000 Hz           │
+│Type: Voice                   │
+│Mode: USB                     │
+│...  (the type's rows, 13.3)  │
+│Audio: default                │
+│Volume: [◂ 80% ▸]             │
+│[ ] Mute VFO                  │
+│Rec: [x] Native (audio)       │
+│...                           │
+└──────────────────────────────┘
+─[+] 2 DSC 8M [x] 8414.5 DSC───
+─[+] 3 DSC 12M [x] 12577.0 DSC▸─
+┌[-] 4 Fax [ ]─────────── FAX─┐
+│[Rename] [Remove]             │
+│Freq:  7 880 000 Hz           │
+│...                           │
+│[Add VFO]                     │
+└──────────────────────────────┘
+─[+] Bookmarks [General]────────
+─[+] Schedule [On]──────────────
+```
+- Folded modules take one line (user request, for every module: Source, the VFOs, Bookmarks, Schedule, Report, Bandplan): `─[+] Bookmarks [General]────`, no frame below, the summary in brackets as today (6.2). Expanding brings the framed block back. The `[+]` / `[-]` glyph, the title and the summary stay click targets; a folded module still takes the focus (its line is highlighted as the frame is today).
+- A VFO block's title: `[-]` / `[+]`, the number and the name, `●` when it is the active VFO, the enable checkbox `[x]` / `[ ]` (a click or Enter on it toggles; it is always in the title, folded or not, so enabled and disabled VFOs are told apart at a glance: a disabled VFO's title is drawn `dim`), then right-aligned the type (and the kHz when folded), flags `R` recording, `m` muted, `S` a job runs on it, `J` a job's own VFO (37.7), `◂`/`▸` out of span.
+- A secondary VFO's first row: `[Rename] [Remove]` (Master has neither). The last VFO block's last row: `[Add VFO]` (dim at the limit, 4). Every button is a cursor stop and a click target (6.1); Insert in any VFO block adds, Delete on the buttons row removes (asks).
+- The rows below are the VFO's settings exactly as today's Radio rows, plus a new `Volume:` stepper per VFO (8 listed per-VFO volume as still to do; with several VFOs it is needed): 0 to 100 % in 10 % steps, Left/Right, the wheel, a click on `◂`/`▸`. The global volume is applied on top (6.3).
+- Tab and Shift+Tab visit every VFO block in order (Global, Source, the VFOs, Bookmarks, Schedule, Report, Bandplan, the Work Area); `+` / `-` fold the focused one.
+- `[Add VFO]`: a prompt for the name (`VFO 2`, `VFO 3` ... proposed), then a new VFO with the active VFO's type and settings, 1.5 bandwidths above the active VFO (below when that is out of span; the span's center when neither fits), audio on the default output, enabled, expanded, made active, its block focused (DEFAULT). Refused at the limit with a notice.
+- `[Rename]`: a prompt with the name. Renaming updates every scheduled job that names the VFO, in every schedule list of this profile (37.7).
+- `[Remove]`: asks `Remove VFO DSC 8M?`, and names what it ends: `it records`, `3 jobs use it: they will not run until edited`. A removed active VFO hands the active role to Master.
+- Persisted per VFO: `collapsed` (as 8 planned).
+
+### 37.4 The spectrum, the waterfall and the status bar
+- Every enabled VFO's marker is drawn as today's (its passband), the active one in `accent`, the others in `text`, out-of-span ones not at all. Disabled VFOs are not drawn.
+- The VFO names are written at the plot's top at their markers' columns, the active one reversed, packed like the bookmark labels (9: greedy, one blank column between). A name that overlaps one before it goes down to the first row where it fits, in up to four rows (fewer when the plot is low: two rows of trace stay below), so only as many rows are used as the overlaps need (user request 2026-12-04). A name that fits in no row is replaced by the VFO's number, then skipped. A click on a name makes that VFO active.
+- An out-of-span VFO gets a `◂2` / `3▸` mark at the plot's left or right edge in the top row (clickable: makes it active).
+- The graphical window (0.4.1 overlays, 22.4) gets every marker too: `Overlay::Spectrum` gains `vfos: [{hz, lo, hi, active, name}]` (serde default empty, so an older viewer keeps drawing the active marker it is sent today).
+- The Work Area tab reads `[<name>: <type>]` of the active VFO (13.5); the tab row hint gains `v: VFO`.
+- Status bar: the active VFO as today, then ` +3 VFOs` when there are more, and `REC 2` when several record (`SCHED REC <file>` stays for one).
+
+### 37.5 The engine
+- `EngineConfig` carries a list of VFOs instead of one: `vfos: [VfoSpec { name, frequency_hz, vfo_type, settings, audio_target, volume, muted, enabled }]` and `active: name`.
+- Commands name their VFO: `SetVfo(name, hz)`, `SetVfoSettings(name, type, settings)`, `SetVfoVolume(name, f32)`, `AddVfo(VfoSpec)`, `RemoveVfo(name)`, `SetVfoEnabled(name, bool)`, `SetActive(name)` (the VFO view frame follows it). A VFO's change rebuilds only its own chain (11.1); a center change rebuilds or idles the chains whose fit changed.
+- The DSP thread feeds every enabled in-span chain from the same decimated block. No shared pre-decimation in 1.0 (each chain has its own NCO and channelizer as today); measured on the Pi in 1.0-10.
+- Audio: one output per audio target (device or PipeWire sink). The VFOs routed to the same target are mixed: each VFO's audio times its volume (0 when muted), summed, times the global volume, then the full-scale limit (as `engine::audio::output_sample` does today). A target nobody uses is closed. Opening one stream per VFO on the same device would fail on plain ALSA (exclusive hardware), so the mixer is per target (decided, 37.14 Q5).
+- Decoded data and meters name their VFO: `Event::Data { vfo, pos, items }`, `Event::Meter(vfo, ..)`. `Event::View` is the active VFO's.
+- Recording taps per VFO: `RecTaps` keyed by VFO. The native tap is each VFO's output before its volume (as today). A minimized baseband is per VFO (13.6). The whole-span baseband is the same IQ for every VFO, so only one runs at a time: a second request gets `Baseband already recorded by <VFO>` (a job records its native output alone and logs it).
+- The audio tee for a viewer (0.4.1) and the network server (21.2) take the mix of the default target.
+
+### 37.6 Decoders, views and the Report
+- Message services (DSC, HFDL, NAVTEX) stay one per type: they write one day file per type and their records already carry the frequency. A service lives while any enabled VFO of its type exists (today: while the active VFO is of its type) and takes every such VFO's data. Its view shows all of them: the DSC status box gets one row per DSC VFO (as the ncurses decoder's channel rows, 14.6), the HFDL channels box lists the channels of every HFDL VFO, NAVTEX's live text marks the VFO it came from.
+- Stream services (FAX, Digital, DRM, the Voice view's meters and recordings list) become one per VFO, keyed by its name: two FAX VFOs draw two pictures. Their views show the active VFO's.
+- The view state that belongs to a VFO (the Voice view's selected notch, a FAX picture's scroll, a Digital view's position) is kept per VFO, so switching the active VFO and back finds it as it was.
+- Report: the counters stay per type (20.3). Events name the VFO when there is more than one: `DSC 8M: distress from 211...`, `Started DSC 4 on 2 DSC 8M`.
+
+### 37.7 The scheduler
+Rules of 9b, 19.8 and 31 stay unless changed here.
+
+The job gains:
+- `vfo`: the VFO's name, or `(own)` (below; a VFO cannot be named so). Older files lack it: `Master`. Renaming a VFO renames it in the jobs (37.3). A job whose VFO does not exist never fires: `Never: VFO DSC 8M gone` (the job is kept for editing).
+- `center` (bool) and `center_hz` (optional): `Center: [x]` sets the source center when the job starts; `center_hz` empty means the bookmark's own frequency (the rule before 1.0, so older files load as `center: true` without `center_hz` and behave as today); a value is a fixed center. `Center: [ ]` leaves the center alone: the VFO is tuned inside the current span, and the center moves only when the bookmark's channel does not fit (normal tuning, 6.3) and nothing holds the center (below).
+
+A job's own VFO (decided, 37.14 Q4):
+- `VFO: (own)`, for Record jobs only: when the job starts it creates a VFO for its run, named after the bookmark (` (2)` added when the name is taken), with the bookmark's type and settings, enabled, on the default audio output, at the end of the panel, folded, not made active; when the occurrence ends (window over, the user stopped it, the scheduler switched off, the list deactivated) it is removed again. A job never removes a VFO the user made.
+- It counts towards the limit: when 4 VFOs exist, the job waits (`Waits: no free VFO (4 of 4)`) and starts when one is free, if still inside its window.
+- Its block is marked `J` and its title reads `(job)`; it has no `[Rename]` and is not saved in the profile (a restart inside the window makes it again, as the job resumes in a new file, 9b). `[Remove]` asks `This VFO belongs to job 0600 DSC 4: stop the job?` and skips the occurrence (the user wins, 9b).
+- Its type and settings are the bookmark's; no restore is needed, as the VFO goes. Then (31) is not offered (`own VFO: it goes when the job ends`), Mute applies to it.
+- Tune only jobs cannot use it (they have no end).
+
+Running:
+- One Record job per VFO at a time (today: one at all). Jobs on different VFOs run together, at the same times or overlapping (the user's request). On one VFO the overlap rule of 9b holds: the earliest start wins and `!` marks the overlap.
+- A Tune only job tunes its VFO (type, settings, frequency) and sets the center as above; it holds nothing (9b).
+- The center is shared, so it is held: while a Record job runs, its VFO must stay in span. A job that wants another center (its fixed center, its bookmark, or normal tuning for a bookmark out of span) may move the center only when every running Record job's VFO, and every VFO the user records on, stays in span at the new center. Otherwise a Record job waits (`Waits: center held by 0600 Weather on 3 Fax`) and starts when the holder ends, if still inside its window; a Tune only job is missed in that minute (as a Tune job over a running recording today), logged `Missed DSC 4 on 2 DSC 8M: center held by ...`.
+- Tune only watches (a VFO a Tune job set, 31.2) do not hold the center: a later job may push them out of span. They come back by themselves when the center returns (37.2). The editor and the page say so beforehand (`moves 2 DSC 8M out of span`).
+- A job on a disabled VFO enables it for its run and disables it again afterwards (decided, 37.14 Q8); a Tune only job has no end (14.7), so it leaves the VFO enabled.
+- The per-run restore state (type 13.8, mute 9b, recorder choice, `sched_prev_*` in `AppState`) is kept per VFO, so back-to-back jobs restore per VFO.
+- Then (31): `Previous Tune` is the previous Tune only job of the same VFO; a chosen job is tuned on that job's own VFO. Resume (switching the scheduler on, activating a list) restores per VFO: each VFO gets its own last Tune only fire or Then, and every open Record job starts again (when the centers allow; the earliest start first).
+- The tuning in effect (31.2) is kept per VFO.
+- Source ownership (9b): the scheduler stops the source it started once no job on any VFO needs it.
+- A manual recording on a VFO blocks jobs on that VFO only.
+- A user retune of a job's VFO during the job is not undone (9b); a user center change during a job is not undone either, the VFOs it pushes out of span stop producing, and their recordings pause with a notice (`3 Fax out of span: its recording has a gap`).
+
+The editor (the page's form, 19.5):
+```
+Bookmark:  [DSC / DSC 4 (8414.5 kHz)]  DSC
+VFO:       ◂ 2 DSC 8M ▸
+Center:    [x] at 8 650 000 Hz  [Fit] [Bookmark]
+Start: 0600  End: 0630  Days: Su Mo Tu We Th Fr Sa
+Repeat:    Weekly
+( ) Tune only  (•) Record  [x] Native  [ ] Baseband
+Mute:      [ ] while it runs
+Then:      ◂ None: stay ▸
+Span:      1 Master 14200.0 out of span; 3 DSC 12M ok
+           [Apply] [Cancel]
+```
+- `VFO:` after Bookmark: Left/Right cycle the VFOs and `(own)` (Record jobs only), Enter or a click opens a picker (`number name (type)`, then `(own): a VFO of its own for the run`). A new job takes the active VFO (DEFAULT).
+- `Center: [x]` enables `at <frequency>` (the shared digit editor; it reads `at the bookmark (8 414 500 Hz)` until digits are typed), `[Bookmark]` empties it again, `[Fit]` fills it (below). Unchecked, the row reads `Center: [ ] keep (moves only if the channel does not fit)` and the field and buttons are dim and skipped.
+- `[Fit]`: a center that fits this job's channel and the channels of the jobs that overlap it on other VFOs (Record jobs whose windows overlap, and Tune only jobs whose tuning would be in effect then), the midpoint of their extremes, moved off any channel's extent so no VFO sits on the center's DC spike when there is room, rounded to 1 kHz. When they cannot all fit in `0.9 x span`, `[Fit]` fits this job alone and says which jobs are left out.
+- `Span:` (read only): for each other VFO with a job overlapping this one, whether it stays in span at this job's center, at the span the source has now (sample rate and decimation).
+- Apply refuses: no VFO; a fixed center at which the bookmark's own channel does not fit (`DSC 4 does not fit the span at 8 650 000 Hz`); Baseband on a job while another overlapping job on another VFO already records the whole-span baseband (37.5). It warns, without refusing, about overlapping jobs on other VFOs whose channels would not fit (`!`).
+
+The panel and the page (19.5):
+- Panel job row: the VFO's number after the action letters when there is more than one VFO: `›x 0600-0630 NB 2 DSC 4`. `!` marks an overlap on the same VFO or a center conflict.
+- Page table: new columns `VFO` (number and name) and `Center` (`bookmark`, `8650.0`, or empty for keep). The selected job's details add `VFO 2 DSC 8M, center 8 650 000 Hz (Fit)` and the conflicts in words.
+- The day timeline becomes one lane per VFO (Record windows as blocks, Tune jobs as ticks, now as `│`), so jobs at the same time on different VFOs and their gaps are seen at a glance:
+```
+ Today (UTC)  00    02    04    06    08    10    12    14    16    18    20    22    24
+ 1 Master     ······························│·····███·····························
+ 2 DSC 8M     ▏·····················▏·······│··········▏·························
+ 3 DSC 12M    ······▏·······················│·····███···································
+```
+- F4 Copy (19.5) asks for the VFO too, so a job is copied onto another VFO in one step.
+- The Bookmarks page's `Jobs` column (19.4) shows the VFO number with each job time.
+
+### 37.8 Bookmarks
+- Tuning a bookmark (Enter in the panel, a click on its strip label, F6 on the page) applies it to the active VFO, as today (9, 13.7). Other VFOs keep their frequencies (37.2).
+- New on the Bookmarks page menu (F9): `Tune on VFO...` (a picker of the VFOs: the bookmark goes to that VFO without making it active) and `Tune in a new VFO` (a VFO named after the bookmark, or with ` (2)` added, with its type and settings, made active; refused at the limit). Accelerators on the page: `F6` tunes the active VFO as before; `Shift+F6` is `Tune in a new VFO` (DEFAULT: the menu entry is the visible control).
+- `[Quick Add]` and F2 Add capture the active VFO, as today.
+
+### 37.9 Persistence and compatibility
+- Profile TOML: each `[vfo.<name>]` table (13.4) gains `order` (its position) and `volume`; the top level gains `active_vfo`. A profile with only Master keeps `min_version = "0.2.0"` (a 0.4.x build can still use it); one with more VFOs is written with `min_version = "1.0.0"` (as built: `version::MULTI_VFO_MIN_VERSION`, the running build's version until 1.0.0 is released, since a literal 1.0.0 would make a 0.4.x development build open its own profile read-only; step 1.0-11 makes it "1.0.0"), so an older build reads it read-only and never saves it (13.9) instead of silently dropping the other VFOs.
+- Schedule `<profile>.schedule.v3.json`: jobs gain `vfo`, `center` and `center_hz`; a file with any job off Master or with `center` false or a `center_hz` gets `min_version = "1.0.0"` (an older build would otherwise run those jobs on its only VFO and save them without the new fields). Older files load unchanged (37.7).
+- Bookmarks are unchanged (`bookmarks.v2.json`).
+- Network source (21.2): the protocol becomes `PROTO = 2`: `StartReq` gains `vfos` and `active`, the commands of 37.5 and the tagged events travel as they are, the audio is the mix (37.5). A 1.0 client with a 0.4.x server runs the active VFO only and says so in the Network view (`server 0.4.15: one VFO`); a 0.4.x client with a 1.0 server is served one VFO as today.
+- A viewer's window (22) needs nothing new beyond the overlay's `vfos` (37.4).
+
+### 37.10 Performance (Pi 3)
+- Each enabled in-span VFO costs its channelizer at the full effective rate plus its decoder. The DSP load (`EngineStats::load`) is already shown; adding or enabling a VFO while the load is above 80 % gives a notice with the load. Measured in 1.0-10 with the RSPduo at 2 MHz: Voice SSB, DSC, HFDL and FAX VFOs, one to four, with and without the displays.
+- If the measurements need it, a later step may share the first decimation stages between VFOs that are close to each other (not in 1.0).
+
+### 37.11 What stays out of 1.0.0
+- Moving a VFO by dragging its marker; the scrollbar drag (still open from 3.7).
+- Several sources in one instance (two tuners stay two instances, 1).
+- `--headless` (13.11).
+
+### 37.12 Code map (where the work lands)
+- `vfo::radio::RadioModule`: the collection (add, remove, rename, enable, order, active, limits, list cursor and buttons as `RadioField`s), `reproject_to_center` replaced by the absolute rule (37.2), `in_span`.
+- `vfo::model::Vfo`: `volume`, `order`; `config::VfoEntry` (`order`, `volume`), `Config::active_vfo`, `min_version` rule; `AppState::apply_config` / `to_config` (today they read and write only `vfo.Master`, `app.rs` near the `cfg.vfo.get("Master")` line).
+- About 240 call sites use `radio.active()` (54 in `app.rs`, 45 in `schedule/glue.rs`, 29 in `ui/mouse.rs`, 19 in `ui/run.rs`, 16 in `ui/render.rs`, the `*_app.rs` files): each is either about the active VFO (keep) or about "the" VFO (becomes a VFO by name). The service glue (`dsc_app::sync_dsc` and its siblings in `hfdl_app`, `navtex_app`, `fax_app`, `digital_app`, `drm_app`) changes from "the active VFO is of my type" to "these VFOs are of my type".
+- `engine` (`EngineConfig`, `Command`, `Event`, `RecTaps`, `dsp_loop`, `engine::audio` mixer), `engine_app::EnginePush` (commands per VFO), `remote::wire` / `remote::client` / `remote::server` (37.9).
+- `schedule::job` (`vfo`, `center`, `center_hz`), `schedule::planner` (per-VFO slots, the center hold; it stays pure: the glue gives it each job's resolved channel extent and a fit test), `schedule::glue` (per-VFO restore state, `start_job` on a named VFO), `schedule::editor` (rows `Vfo` with `own`, `Center`, `CenterAt`, `Fit`, `CenterBookmark`), `ui::schedule_page` / `ui::schedule_view` (columns, lanes, row number).
+- `ui::nav::Focus` (`Radio` becomes `Vfo(index)`), `ui::nav` collapse flags (per VFO), `ui::panel::module_heights` and `ui::render::render_left_panel` (one-line folded modules, a block per VFO), `ui::render::render_radio_contents` (37.3), `ui::spectrum` / `ui::bookmark_strip` geometry for the name labels, `ui::mouse` (`HitTarget::VfoRow`, `VfoButton`, `VfoLabel`), `ui::run::translate_key` (`v` / `V`), `ui::help`.
+- Tests first everywhere (section 12); every UI step checked for 6.1.
+
+### 37.13 Steps (strict TDD, each reviewed before the next)
+1. [x] 1.0-1 One-line folded modules (37.3), for the modules as they are: `ui::panel` heights, the left panel's render and hit map, focus highlight on a folded line. Independent of the VFOs, so it comes first and can be released alone. Released alone as 0.4.16 (section 38).
+2. [x] 1.0-2 The VFO collection, no engine change yet (the engine still runs the active VFO): `RadioModule` add / remove / rename / enable / order / active / limit 4 / names, the absolute center rule and `in_span`, `volume`, `collapsed` per VFO, the profile (`order`, `volume`, `collapsed`, `active_vfo`, `min_version`), migration tests from a 0.4.15 profile. As built (2026-11-29, not released: no UI yet, so only a hand-edited profile has more than one VFO): `vfo::model::Vfo::{volume, channel_extent, in_span}`, `vfo::model::{SPAN_USE, fits_span}`; `vfo::radio::RadioModule::{center_moved, index_of, can_add, check_name, proposed_name, add_vfo, remove_vfo, rename_vfo, set_enabled, set_volume, set_collapsed, cycle_active, set_vfos}` and `MAX_VFOS`, `MAX_NAME`, `MASTER`; `reproject_to_center` and `set_active_from_entry` are gone; `config::VfoEntry::{volume, order}`, `Config::active_vfo`, `app::vfos_from_config` (Master first, then by order and name, at most 4, an unknown active name falls back to Master); `version::MULTI_VFO_MIN_VERSION`. The visible change for one VFO: editing the center in the Global bar keeps the VFO on its frequency while it stays in span (before, it moved with the center).
+3. [x] 1.0-3 The VFO blocks in the left panel (37.3): titles with `●`, `[x]` and flags, `[Rename] [Remove]`, `[Add VFO]`, prompts and confirmations, the focus cycle (`Focus::Vfo`), what makes a VFO active, `v` / `V`, help; the spectrum's markers, name labels and edge marks (37.4), the status bar, the tab; mouse targets. As built (2026-11-29, with the first part of 1.0-4, not released): the focused VFO block is the active VFO, so `Focus::Radio` stays one focus and every existing active-VFO path (the rows, the editor, the recorder, the view, a spectrum click) is unchanged. TAB entering the group lands on the active VFO (passing by never changes it); TAB / Shift+TAB inside it go to the next / previous VFO and make it active; `+` / `-` fold the focused block (`Vfo::collapsed`; `nav::Collapsed::radio` is gone); `v` / `V` cycle from anywhere; a click on another VFO's block makes it active. (Until 1.0-6 a recording VFO kept the focus; with recording per VFO the lock is gone, and only renaming a VFO that records is refused, as it would split its files.) The enable checkbox is both in the title (click) and the first button of a `Manage` row shown when there are several VFOs (`[x] On [Rename] [Remove]`, Master `[x] On`; Left / Right move between the buttons, Enter presses, Delete removes, asks). The `VFO: <name>` row is gone (the name is in the title). Rows: `RadioField::{Manage, Volume, AddVfo}`; `RadioModule::{focus_vfo, viewed_as, manage_button(s), step_manage_button, step_volume}`; `AppState::{focus_vfo, cycle_vfo, open_add_vfo, press_vfo_manage, ask_remove_vfo, toggle_vfo_enabled}`, `PromptTarget::{AddVfo, RenameVfo}`, `PopupTarget::ConfirmRemoveVfo`; `ui::panel::vfo_block_heights`, `ui::render::{render_vfo_blocks, vfo_block, manage_line, volume_line}`; `HitTarget::{VfoBlock, VfoCollapse, VfoEnable, VfoManage, VfoVolumeStep}`. Spectrum: `SpectrumView::vfos` (`SpecVfo`), the other enabled VFOs as `┆`, every VFO's name in the top row (the active reversed), drawn only with several VFOs. Status bar: ` on <active>, +N VFOs`. Later (0.4.21-WIP work): `ui::spectrum::vfo_labels` places the top row's labels (names packed, the VFO's number when the name does not fit, `◂2` / `3▸` edge marks for out-of-span VFOs, `SpecVfo::index`), drawn by `render_spectrum` and made clickable by `render_spectrum_region` (`HitTarget::VfoBlock`: the VFO becomes active). Not yet: the `S`/`J` flags (1.0-7), the waterfall and the graphical window's markers, renaming in jobs (1.0-7).
+4. [~] 1.0-4 The engine: one chain per enabled in-span VFO, keyed commands, the audio mixer per target, tagged data and meters, the view of the active VFO, recording taps per VFO, the one whole-span baseband. Tests: two tones in one block come out of two VFOs; a disabled or out-of-span VFO costs nothing; the mix and the volumes; data tagged. First part as built (2026-11-29): the active VFO's chain is as before (its view, data, meters, recording); `Command::SetMix { active_gain, others: [MixVfo { name, hz, vfo_type, settings, gain }] }` adds a chain per other VFO that is enabled, unmuted, tuned inside the received band (`Vfo::audible_in`: the dial within center +/- rate / 2, as the active VFO is played; the stricter 0.45 x rate fit of the whole channel left out an AM VFO 10 kHz off the center of a 31.25 kHz file, found in 0.4.17-WIP, so it stays for placing VFOs only) and of a type that plays audio (`engine_app::vfo_mix`; the title's `◂`/`▸` flag follows the same rule), fed the same decimated block; `engine::mix` adds their audio times their volume into the active VFO's output (per-chain queues absorb a sample more or less per block, at most 0.2 s ahead; a decoder as the active VFO lets the extras set the pace). A chain is kept when only its gain changes and rebuilt on a center or rate change. With one VFO nothing changes on the wire: its mute and volume go into `SetVolume` (`AppState::effective_volume`) and no `SetMix` is sent, so a 0.4.x server still serves it; with several, `SetVolume` is the global volume alone. Test `a_second_vfo_is_heard_mixed_with_the_active_one` plays a file with two carriers through `engine::start`. Outputs per target (0.4.19-WIP work, 2026-11-29): `SetMix` carries `active_audio` and each `MixVfo::audio` (the stored `AudioTarget`); `Engine::open_outputs` (on the UI thread, where cpal streams are opened) opens an output for every target the mix names besides the engine's first one (the active VFO's at start), closes the ones nobody uses, and hands the DSP thread their senders (`Ctl::Outputs`); `engine::mix` returns one buffer per output and each VFO is added into its own (`Outputs::route`; a target that did not open plays on the first output and the Report gets a notice). With several VFOs a VFO's Audio change is applied live; with one VFO it still restarts the engine as before. With an audio tap (a server for the Network source) everything stays one stream, played on the client's output. The viewer's tee hears all outputs summed. Decoders, data and taps per VFO (later 0.4.20-WIP work, 2026-11-29): the mix runs every other VFO that is enabled, inside the received band and of a type in this build, whatever the type; a muted VFO runs at gain 0 (its decoder and recording go on). `SetMix::active_name` (and `EngineConfig::vfo_name`) names the active chain; `Event::Data { pos, vfo, items }` carries the VFO the data came from, `EngineHandle::stop` returns `Vec<DataBatch>` (by VFO), and a chain replaced, dropped or left by the active role is flushed under its own name (a DSC call held back is not lost). `Ctl::Record(name, RecTaps)` / `EngineHandle::record(vfo, taps)` key the taps; each VFO's chain feeds its own native tap, and a minimized baseband has a minimizer per VFO. A server is started without a name: it drops the other VFOs' data (the wire's `Frame::Data` has no VFO yet) and sends the active VFO's, which the client gets as `vfo: None` (the active VFO). The app sends `SetMix` before the tuning commands, so a new active VFO's name goes with the old chain's flush. Meters (0.4.21-WIP work): the other VFOs' decoder meters come as `Event::Meters(Vec<(name, DecoderMeter)>)` on every poll (local engines only; a server keeps sending the active VFO's `Meter`), kept in `DscUi::vfo_meters`.
+5. [~] 1.0-5 Services for every VFO: message services per type over all their VFOs (DSC rows, HFDL channels, NAVTEX marks), stream services per VFO (FAX, Digital, DRM, Voice), per-VFO view state, the Report's VFO names. As built (0.4.20-WIP work, 2026-11-29, `src/vfo_app.rs`): the active VFO's per-VFO state stays in `AppState`'s fields (`fax`, `digital`, `fax_ui`, `digital_ui`, `drm`, `rec_view`, `rec_error`), so the views and keys are unchanged; the other VFOs' are parked by name (`vfo_app::Parked`, `VfoSlots`). `AppState::sync_slots` swaps them when the active VFO changes; `AppState::with_vfo(i, f)` runs `f` as if VFO `i` were active (its slots in place, its index active, the focus restored after). Data goes to its VFO's state (`receive_vfo_data`, `receive_batches`), the stream services of the others are ticked in the background (`sync_background`). DSC, HFDL and NAVTEX stay one service per type, alive while the active VFO or any enabled VFO is of the type (`type_vfo`: settings from the active VFO when it is of the type, else the first enabled one), and every VFO of the type feeds it, as two programs writing the same day files would; each message keeps the frequency of the VFO it came from. Later (0.4.21-WIP work): the DSC status box has a row per DSC VFO (`dsc_app::dsc_channels`, `dsc_view::layout_n`, at most 4), each naming its VFO when there are several; the HFDL channels box already merges every HFDL VFO's channels by frequency, and they are forgotten when any HFDL VFO is retuned (`HfdlUi::vfo_hz` is the list); NAVTEX has a framer per VFO (`NavtexService::receive_from`), so two NAVTEX VFOs never mix characters, and with several the live text marks each run `[<VFO> 518.0] `; the NAVTEX status (in phase, AFC) is the last VFO's. The Report (0.4.22-WIP work): with several VFOs a recording's start and stop, a FAX or Digital picture and a DSC distress or urgency call name their VFO (`<name>: ...`; a DSC call by the DSC VFO tuned to its channel, `dsc_vfo_tag`); recordings are followed by VFO name, so switching the active VFO is neither a start nor a stop (`Seen::recording_vfos`); FAX and Digital are counted per VFO (`report_streams` inside `with_vfo`, their counters parked per VFO); the recording time counts while any VFO records. Not yet: HFDL and NAVTEX alerts naming the VFO (their records carry the frequency).
+6. [~] 1.0-6 Recording per VFO in the UI: each VFO's `[Record]`, the status bar's `REC n`, the recordings list per VFO, the baseband refusal. As built (0.4.20-WIP work, 2026-11-29): `ui::run::reconcile_recording` keeps a session per VFO name (`RecSessions`) and reconciles each VFO inside `with_vfo`; switching the active VFO leaves every recording running, a removed VFO's files are closed. The whole span's baseband is one VFO's at a time (`Baseband already recorded by <name>`; minimized basebands are per VFO). Over the network only the active VFO records. A VFO's block shows its own status (parked `rec_view`); the status bar adds `+N REC` for the others. File names: when another recording VFO would give the same name at the same instant (same template, kind and frequency), the VFO's file-safe name (`vfo_app::file_safe`: letters, digits, `-`, `_`; others `_`) is put in front, `<name>_<file>`, for the WAV outputs, FAX pictures and Digital text; never for Master and never when the template has `$n` (`AppState::rec_clash_prefix`). `unique_path` still guards against an existing file. The Voice view's recordings list is per VFO (`rec_history` is parked with the other slots; a recording finished inside `with_vfo` lands in its VFO's list). Status bar (0.4.22-WIP work): `REC <file>` of the one VFO recording (whichever it is), `REC n` when several do.
+7. [x] 1.0-7 The scheduler's model: `vfo` (with `own`), `center`, `center_hz` (with migration and `min_version`), the planner's per-VFO slots and the center hold, a job's own VFO (made, counted, removed, resumed), enabling a disabled VFO for a run, per-VFO restore, Then and resume per VFO, rename and removal of a VFO.
+   As built, first part (0.4.22-WIP work, 2026-11-29): `Job::{vfo, center, center_hz}` (serde defaults Master, true, None; `Job::needs_multi_vfo` stamps the schedule file `MULTI_VFO_MIN_VERSION`; `Job::wanted_center`); the editor carries them (a new job takes the active VFO; its rows come with 1.0-8). The planner runs a lane per VFO: `Inputs { now, running, recording: [names], vfos: [names] }` (`Inputs::one` for one VFO), `current` one `Running` per VFO (`current_jobs`, `current_on`), `due_on` / `tune_due` per VFO, `Effect::StopJob(action, vfo)`, `JobState::VfoGone` (`Never: VFO <name> gone`), conflicts on the same VFO only, a manual recording blocks its VFO only, `then_target`'s Previous Tune is the same VFO's, `resume` returns one `Resumed` per VFO without an open Record job, `rename_vfo` (also `ScheduleModule::rename_vfo` over every list, called by the panel's rename). The center hold: `Scheduler::tick_with(inputs, held)` asks the app's fit test before a job starts, with the VFOs held (`Held`: the other VFOs' running jobs and the user's recordings); a Record job then waits (`Wait::CenterHeld`, `Waits: center held by job1 on 1 Master`), a Tune job is missed once (`Effect::Missed`, the Report's `Missed <job> on <n> <VFO>: center held by ...`). The glue: `sched_center_for` (the job's fixed center or bookmark frequency with `center` on; off, the bookmark frequency only when outside 0.45 x span; clamped; None when it does not move), the fit test uses `Vfo::in_span`; `start_job` sets the center (`center_moved`, the active VFO's rule) and tunes the job's VFO inside `with_vfo` (`start_job_on_vfo`), so the active VFO stays the user's; `sched_prev_*`, `sched_prev_disabled` and `sched_tuned` are parked per VFO (`VfoSlots`), restored per VFO when no job runs on it; a disabled VFO is enabled for a Record job's run and disabled after it (a Tune job leaves it enabled); `sched_tuned_on(vfo)`; the summary `REC <job> +n`; the Report follows every running job (`Seen::job` a list). Not yet: a job's own VFO (`(own)`), the source ownership across jobs beyond "no job runs", recordings paused by a user center change, `Span:` warnings (1.0-8).
+8. [x] 1.0-8 The scheduler's UI: the editor rows (`VFO` with `(own)`, `Center`, `at`, `[Fit]`, `[Bookmark]`, `Span:`), validation and warnings, the page's columns, lanes and details, the panel's VFO number, F4 Copy with a VFO.
+   As built, first part (0.4.23-WIP work, 2026-11-29): the editor rows `VFO` (`◂ 2 DSC 8M ▸`, Left/Right cycle, Enter or a click a picker `2 DSC 8M (DSC)`; a gone VFO reads `DSC 8M (gone)` and Apply refuses it), `Center` (`[x] set when it starts` / `[ ] keep (moves only if it does not fit)`; the shorter text fits the 60-column form), `at` (a digits field in Hz, empty reads `the bookmark (518 000 Hz)`; not the shared digit editor), `[Fit] [Bookmark]` (dim and skipped when unchecked), and the read-only `Span` line above the buttons (`1 Master 518 out of span; 3 DSC 12M ok`, `this channel out of span`, `no other VFO records then`; `AppState::sched_editor_span`). `[Fit]` (`sched_fit`, `fit_center`): the midpoint of the channels' extremes of this job and the overlapping Record jobs on other VFOs, moved 1 kHz off any channel when there is room, whole kHz; when they cannot all fit in 0.9 x span, this job alone and the form says `Fit this job alone: NAVTEX on 1 Master left out`. Apply (`sched_check`) refuses a fixed center at which the job's channel does not fit and Baseband when an overlapping job on another VFO records it, and saves with a notice `! Saved, but out of span while it runs: ...`. The panel row has the VFO number before the name with several VFOs; `!` (`sched_clash`) also marks a center conflict. The page: with several VFOs (or a job off Master) the table gets `VFO` and `Center` (`bookmark`, kHz, empty for keep) from 130 columns, below that the VFO number goes before the name; the details add `VFO: 2 Ship   Center: ...` and the conflicts in words (`sched_clash_words`); the timeline has a lane per VFO with jobs (gone VFOs as `? name`, at most 5). F4 Copy starts on the VFO row. The Bookmarks page's details list each job with ` on 2`. Not yet: `(own)`, Tune only jobs in `[Fit]` and `Span` (a Tune job's tuning in effect), `moves 2 DSC 8M out of span` for Tune watches.
+   As built, second part of 1.0-7 and 1.0-8 (0.4.24-WIP work, 2026-11-29): a job's own VFO. `Job::vfo` is `(own)` (`job::OWN`; a VFO cannot be named so, `check_name` refuses names starting with it), each such job is a planner lane by itself (`Job::lane`, `(own) <id>`, `job::{own_lane, own_lane_job}`); `Inputs::free` counts the VFOs that may still be made, and a due job without one waits (`Wait::NoFreeVfo`, `Waits: no free VFO (4 of 4)`). The glue makes the VFO when the job starts (`RadioModule::add_job_vfo`: named after the bookmark, ` (2)` when taken, folded, enabled, at the end, not active; `Vfo::job` holds the job id, runtime only), reports it to the planner under its lane (`sched_inputs`, `sched_vfo_index`), keeps no restore state for it, and removes it once its job no longer runs (`sched_drop_own_vfos`: the window ended, the user stopped the recording, the scheduler switched off, the list deactivated). It is not saved in the profile. Its block's title reads `(job)` and carries `J`; a VFO a job runs on carries `S`; its `Manage` row has no `[Rename]` (`RadioModule::manage_kinds`); `[Remove]` asks `This VFO belongs to job 0600 NAVTEX: stop the job?` and skips the occurrence (`Scheduler::stop_job`, `AppState::remove_vfo_now`). The editor offers `(own)` after the VFOs for Record jobs only (`ScheduleEditor::vfo_options`, the picker's `(own): a VFO of its own for the run`), dims Then (`own VFO: it goes when the job ends`) and refuses `(own)` for Tune only. The panel shows `J` for its VFO number until it runs, the page `(own)`, the timeline one `(own)` lane for all such jobs, the Bookmarks page ` on (own)`. Tune only watches (`sched_watches`: per other lane without an overlapping Record job, the Tune only job that fired last before this job's next start, within a week) are taken in by `[Fit]` and named by `Span:` (`moves 1 Master out of span`) and the page's details (`sched_moves_words`); they hold nothing, so they are never a refusal or a `!`. A user center change (the Global bar, a bookmark or a spectrum click; `AppState::user_center_moved`) that takes a recording VFO out of the received band logs and shows `2 Fax out of span: its recording has a gap`; the recording goes on. 1.0-5's remainder: an HFDL or NAVTEX alert in the Report names the VFO of its type nearest to its frequency with several VFOs (`vfo_tag_near`; the services' `Reported::alerts` carry the frequency). Not done: the source ownership rule is still "the scheduler stops the source it started once no job runs" (it already counts every VFO's jobs).
+9. [x] 1.0-9 Bookmarks: `Tune on VFO...`, `Tune in a new VFO`, the `Jobs` column's VFO numbers.
+   As built (0.4.25-WIP work, 2026-11-29): the Bookmarks page has F9 `Menu` (`bookmark_page::FKEYS`), a small menu on the selected bookmark: `Tune` (F6), `Tune on VFO...` (a picker `2 Ship (Voice)`; the bookmark's type, settings and frequency go to that VFO inside `with_vfo`, the center moves as for the active VFO when the channel does not fit, the active VFO and the focus stay; the Report says `Tuned bookmark X (list) on Ship`), `Tune in a new VFO` (Shift+F6: `RadioModule::name_from` names it after the bookmark, ` (2)` when taken; it is added and made active as `[Add VFO]` does, then tuned; at the limit `At most 4 VFOs: remove one first`; a type not in this build is refused). `PopupTarget::{BookmarkMenu, BookmarkOnVfo}`, `AppState::{open_bookmark_menu, tune_bookmark_on_vfo, tune_bookmark_in_new_vfo}`. Shift+F1..F12 arrive as `Action::FKey(13..24)` (xterm's numbering). The `Jobs` column (7 wide) counts the jobs with one VFO and lists their VFO numbers with several (`1,3`, `J` for a job's own VFO, `?` for a gone VFO; `bookmark_page::jobs_cell`); the details already list ` on 2` per job. Help lists F9 and Shift+F6.
+10. [x] 1.0-10 The network remote with several VFOs (`PROTO = 2`, the older-server fallback), the window's overlay markers.
+   As built (0.4.26-WIP work, 2026-11-29): `PROTO` stays 1 and the peers' versions decide, as for the audio change (0.4.3) and the pictures (0.4.8): a hard protocol bump would refuse every older peer, which 37.9 wants served. `wire::multi_vfo(version)` is true from 0.4.26. To such a client the server starts its engine with the active VFO's name (`StartReq::vfo_name`, serde default empty), sends each VFO's data tagged (`Frame::DataVfo`, frame kind 9: the name, then the data as `Frame::Data`) and the other VFOs' decoder meters (`Msg::Meters`, when they change); the client turns them into `Event::Data { vfo: Some(name) }` and `Event::Meters`, so the DSC rows, HFDL channels, NAVTEX marks and the per-VFO FAX and Digital services work over the network as locally. The audio is the mix (one stream). An older client gets untagged data of the active VFO and no `Meters`, as before. With an older server the client drops `Command::SetMix` (the server would not know it), says once `Server 0.4.15: one VFO (the active one)` and the Network view's audio label adds `; server 0.4.15: one VFO`. Recording over the network stays the active VFO's (and its native recording is the audio as received: with other audible VFOs, the mix). The window: `Overlay::Spectrum::vfos` (`OverlayVfo { hz, lo, hi, name, active }`, serde default, not written when empty, so an older viewer sees nothing new) carries every enabled VFO with several; the egui viewer shades each channel, draws the other VFOs' dials thin and their names along the top. Tests: `remote::tests` sends a mix with a DSC VFO over loopback and gets its meters by name; `wire::tests::several_vfos_need_a_peer_that_knows_them`, the `DataVfo` round trip.
+11. [~] 1.0-11 The Pi 3 budget (37.10) with four VFOs; README, HANDOVER, LESSONS; version 1.0.0.
+   As built (0.4.27-b, 2026-11-29): the user asked for a beta under 0.4.x (`0.4.27-b`) for review and testing on real radios, not 1.0.0; so `version::MULTI_VFO_MIN_VERSION` stays `VERSION` (a literal "1.0.0" would make these builds open their own profiles read-only) and becomes "1.0.0" with the release. The load notice: adding or enabling a VFO (`[Add VFO]`, `[x]`, `Tune in a new VFO`) while the source runs and `EngineStats::load` is above 80 % shows `DSP load 85%: one more VFO may not keep up (Report: drops)` (`AppState::vfo_load_notice`, `VFO_LOAD_WARN`); a job's own VFO made at that load logs it instead (nobody may be at the radio). `examples/vfo_load.rs` measures the front end (decimation, FFT) and a processor per VFO on synthetic IQ for every prefix of a type list (default `Voice,DSC,HFDL,FAX`). On the development machine (i7-1165G7, one core, release build), 2 MHz: without decimation 1 VFO 16 %, 2 28 %, 3 38 %, 4 58 % of real time (Voice USB 16 to 21 %, DSC 12 to 16 %, FAX 19 %, HFDL about 1 % as its synthetic channels carry nothing); with decimation 8 (250 kHz) 10 %, 12 %, 12 %, 16 %. Each VFO's channelizer runs at the effective rate, so decimation is what makes four VFOs affordable. Not done here (no Pi and no radio on the development machine): the measurement on the Pi 3 with the RSPduo at 2 MHz, with and without the displays; the user's beta test covers it. README has the beta's section, LESSONS its entry, HANDOVER the resume point.
+
+### 37.14 Decisions (user, 2026-11-29)
+- Q1 Center changes: VFOs keep their absolute frequencies and go out of span when the center leaves them (37.2). Yes.
+- Q2 The VFOs are blocks in the left panel, one group between Master and Bookmarks (37.3), not a list in one Radio module. With it: a folded module takes one line, `─[+] Bookmarks────`, for every module; a folded VFO's title shows whether it is enabled (`[x]` / `[ ]`, dim when disabled).
+- Q3 New jobs start with `Center: [x]` on the bookmark's frequency (today's behavior). Yes.
+- Q4 A job may have its own VFO, made for its run and removed afterwards; a VFO the user made is never removed by a job (37.7). Approved for 1.0.0.
+- Q5 VFOs on the same output are mixed with their volumes (37.5). Yes.
+- Q6 A click inside another VFO's passband tunes the active VFO (37.2). Yes.
+- Q7 At most 4 VFOs (37.1).
+- Q8 A job on a disabled VFO enables it for its run and disables it afterwards (37.7).
+
+## 38. Version 0.4.16: one-line folded modules (DONE, AWAITING REVIEW)
+User request (2026-11-29, decided with 37.14 Q2): a folded module in the left panel took two lines, its title in a frame and the frame's bottom; it now takes one, `─[+] Bookmarks [General]────`. Released ahead of 1.0.0 as step 1.0-1 (37.13).
+
+- Every left-panel module (Source, Radio, Bookmarks, Schedule, Report, Bandplan): folded, it is its title line alone, drawn as a rule in the border style (focused: highlighted as the frame was), the title starting one column in (`─[+] ...`), the summary in brackets as before (6.2). No frame below; the next module starts on the next row.
+- Unchanged: the `[+]` glyph (columns 1 to 3) folds and unfolds on a click, the title row focuses the module, `+` / `-` on the focused module, the persisted flags.
+- As built: `ui::panel::COLLAPSED_HEIGHT` is 1; `ui::render::module_block` draws a folded module with the top border only and the title `─` + `[+] <title>`. Test: `ui::render::tests::a_folded_module_is_one_line`.
+
+## 39. Version 0.4.29-b: the RTTY VFO type (DONE; messages 0.4.31-b, AWAITING REVIEW)
+User request (2026-11-30): an RTTY decoder as another fully integrated VFO type, without external libraries, from fldigi 4.1.23 (`src/cw_rtty/rtty.cxx`) or sdroxide (`sdroxide-dsp/src/rtty.rs`), fldigi preferred. Its own type rather than modes of Digital (decided the same day): RSID covers only amateur RTTY (45.45/170, 50/170, 75/850, the ASCII 110/850 modes) and no commercial or utility station sends it, while a type of its own lets the user keep pairs of their own. Built in: 50/450 (DWD) and 75/850 (the military nets) among the common pairs; the user adds, keeps and removes pairs. Test recording: DWD Hamburg DDH7 on 7646 kHz, 50 Bd 450 Hz, 2026-11-30 09:53 UTC, a minimized baseband at 3906 Hz.
+
+### 39.1 The decoder (`rtty::decoder`)
+- fldigi's receiver, ported to channel IQ with the signal centred on DC: mark (-shift/2, the lower tone as ITU keys it and the weather, press and military services send it; `reverse` swaps, for the amateur sense, mark high) and space mixed to DC apart and low-pass filtered by fldigi's raised-cosine matched filter (cos² response out to 1.4 × the baud rate, fldigi's heuristic for the lowest error rate at -9 dB), here as its impulse response h(t) = B sinc(2Bt) / (1 - (2Bt)²) out to |2Bt| = 4 instead of fldigi's FFT filter.
+- Each tone's envelope (fast attack, slow decay) and noise floor (fast down, slow up) at fldigi's time constants; the bit by fldigi's "optimal ATC" (each tone against its own level, so a selective fade of one tone does not decide the bit).
+- Framing as fldigi: a bit buffer one symbol long finds the start bit's edge in its middle (within 3.5 % of a symbol), the five data bits are read at the bit centres, the character is kept only when its stop bit is a mark. Stop bits (1, 1.5, 2) matter only for sending: any is read.
+- AFC as fldigi: the mark tone's phase step at the stop bit, smoothed, moves both tones (limit ± half the shift).
+- Added: a signal-to-noise estimate for the squelch, the tones' power against two probes of the same filter just outside the signal (fldigi measures its noise on the waterfall between the tones, which a narrow shift does not leave free); the quieter probe is the noise, so a neighbour on one side does not shut the squelch. Characters below the squelch are dropped (default 5 dB, 0 = off).
+- ITA2 / Baudot with the US figures (fldigi's table); unshift on space is a setting, off by default: DWD sends figures after a space without a new shift (`MO 30. 12Z` read as `QWZ` with it on).
+- CR and LF are folded to line breaks (CR LF, CR CR LF and LF CR one break; a CR alone one; LF LF two).
+- The channel rate: at least 64 samples a bit, and the tones, the probes and the AFC's room (`min_rate`); the processor rebuilds on another pair, the other settings change live (`update_settings`).
+- Tried and not taken: sdroxide's `RttyRx` (integrate-and-dump filters, a bit clock, lock gating): a second port with more tuning constants, while fldigi's reads the DWD recording cleanly.
+
+### 39.2 The type (`vfo::types::rtty`) and the pairs (`rtty::pairs`)
+- Settings: `pair` (a choice, `50/450`; bookmark), `reverse` (bookmark), `afc`, `squelch_db`, `uos` (unshift on space; bookmark). The VFO sits on the centre between the tones; snap 10 Hz; bandwidth shift + 2 × baud.
+- Built-in pairs: 45.45/170, 50/85, 50/170, 50/450, 50/850, 75/170, 75/850, 100/850. The user's pairs follow them in the Pair list and are kept in the profile (`rtty_pairs = ["110/850"]`). A pair from a bookmark that is in neither list is offered too, so the bookmark stays valid.
+- The processor hands the app `DataItem::RttyText { text, afc_hz, snr_db, sync }` (with new text, and about twice a second without); over the network it is wire tag 7. A peer older than 0.4.29 cannot read it (as NAVTEX's tag 6 at 0.4.13).
+- No audio; the native recording is the text (below), not a WAV.
+
+### 39.3 The app and the view (`rtty_app`, `rtty::session`, `ui::rtty_view`)
+- A text session per RTTY VFO (a VFO slot, as Digital): the lines (the last 50000), the receiver's last status, the characters counted.
+- Recording (0.4.31, replaces the 0.4.29 `[Record]` text file): the type records all the time (`native_always_on`, as NAVTEX), so `[Record]` records the baseband only and a Tune only job records the text. Everything received goes into entries (`rtty::messages::Log`, one for every RTTY VFO, a NAVTEX `Framer` per VFO): a message from `ZCZC` to `NNNN` (incomplete when a new `ZCZC` or 30 s without characters ends it, or the VFO stops being RTTY), and the text between messages (the idle `RYRY`, `CQ DE ...`, unframed traffic; a run of under 20 letters or digits is dropped, as NAVTEX does). Each closed entry is a line of the day file `<Messages>/<YYYY-MM-DD>.ndjson` (0.4.33, as NAVTEX's: the local date of its start; `Messages` the `message_dir` setting, else the RTTY recordings folder): `{"v":1,"mode":"rtty","utc":"2026-11-30T06:00:12Z","end":"2026-11-30T06:12:40Z","khz":7646.0,"kind":"msg","id":"388","complete":true,"chars":412,"pair":"50/450","vfo":"Master","text":"..."}` (`kind` `text` has no `id` and `complete`; a played recording adds `file` and `time_source`; `text` a message's body without its `ZCZC` line and `NNNN`). `mode` keeps the lines apart from NAVTEX's in a shared folder: NAVTEX skips a line with a `mode`, RTTY takes only `rtty`. The list of a day is read back from its file; today's list follows it (0.4.35, as NAVTEX's): once a second the whole lines appended since the last read are taken, its own lines skipped, so what DSQrust or a second copy writes to the same folder shows; at midnight with no text it turns to the new day. 0.4.31 wrote a text file per entry in `rtty/<YYYY-MM-DD>/` (UTC); those are not read. During file playback the times are the file's. On quit the open entries are written.
+- The view: the menu bar, the status line (pair, reverse, AFC offset, S/N meter, squelch open or shut, SYNC, UOS), a notice or the mode's line, then (0.4.31) Messages or Live (`v`). Messages: the day's entries (`06:00:12  Msg 388  ✓   7646.0  Master    FQEW77 EDZW 300600  WEATHER AND SEA BULLETIN ...`; `✓` closed by `NNNN`, `✗` cut off, `…` being received, a text titled by its `DE` call), up to a third of the height, a rule naming the selected entry, and its text below at full width; Tab moves the keys between the list and the text, Up / Down / PgUp / PgDn / Home / End move in the one with the keys (End in the list follows the newest; an entry being received is shown at its end); `p` / `n` the previous / next day; F2 saves the selected entry (0.4.33, as NAVTEX's: a prompt with `<Messages>/shellsdr-rtty_<YYYYMMDDTHHMMSS>Z_<kHz>_<id|DE call|text>.txt`; the file holds `RTTY 50/450, 7646.000 kHz, VFO Master`, `Message 388, 2026-11-30T06:00:12Z to 2026-11-30T06:12:40Z, complete`, the recording if any, a blank line and the text). Live: everything received since the VFO became RTTY (the last 50000 lines), the newest at the bottom, scrolled with the same keys, `c` clears it, F2 saves it. The keys `1Help 2Save 3Pair 4Rev 5AFC 6Add 7Sql- 8Sql+ 9Menu`; the F9 menu: Text (Messages / Live, Previous / Next day, Save, Follow, Clear the live text), Modem (Next / Previous pair, Reverse, AFC, Unshift on space, Squelch), Pairs (Add a pair..., Remove this pair), Help.
+- Add a pair: a prompt `baud/shift` (baud 10 to 300, shift 20 to 1500 Hz); the pair joins the list and the VFO takes it. Remove: the VFO's pair leaves the list (a built-in one cannot); the VFO keeps it.
+- The Report: `rtty.chars` (a file playback under `file.`, live also per station), shown on the Today page, per station and in the Markdown report when there are any. No silence warning (as NAVTEX). 0.4.31: `rtty.messages` (messages written) beside it.
+
+### 39.4 Steps (test-first)
+1. [x] `rtty::baudot`, `rtty::pairs`, `rtty::decoder`: every built-in pair, reverse, AFC from 40 Hz off, noise with the squelch, the matched filter.
+2. [x] The DWD recording (`tests/rtty_dwd.rs`, ignored: needs the file): the broadcast reads as fldigi's, the other tone sense reads none of it; `examples/rtty_wav.rs` decodes any baseband WAV.
+3. [x] `vfo::types::rtty`: the type, the processor from wideband IQ, the settings live and rebuilt, the wire.
+4. [x] `rtty::session`, `rtty_app`, `ui::rtty_view`: lines, recording, keys, menu, pairs, the view; the Report.
+5. [x] Docs, version 0.4.29-b.
+6. [x] 0.4.31-b: `rtty::messages` (entries from the framer, the files and back, the days), the app and the view (Messages / Live, keys, F2), always recording, the Report's messages; the engine runs no processor for a VFO outside the received band (it decoded an alias: the user's VFO on 7290 kHz over a file at 7646 kHz printed garbage).
+7. [x] 0.4.33-b (the user's review: the `rtty` subfolder, a day folder and a text file per entry deviated from NAVTEX's design): the day files `<YYYY-MM-DD>.ndjson` in the messages folder, `mode` on the line, F2 saves the selected entry by prompt.
+8. [x] 0.4.35-b (the user's report: DSQrust's RTTY list did not show new entries until the day was opened again): today's list follows the day file as NAVTEX's does, here and in DSQrust 0.3.6.
+
+## 40. Version 0.4.34-b: tuning as SDR++, the spectrum zoom, bookmark lines and list colors (DONE, AWAITING REVIEW)
+
+### 40.1 Frequencies apply at once
+
+- The center frequency (Global Controls) and a VFO's frequency tune as they are edited, as in SDR++: each `Up`/`Down`, digit typed, `z` or wheel notch on a digit applies at once. `ENTER` starts and ends the edit, `Esc` ends it (there is nothing pending to drop), a click elsewhere ends it. The digit cursor stays where the user left it across the retunes.
+- How: the key and mouse handlers end with `AppState::apply_pending_freqs`, which applies a dirty center entry (`commit_center`) and a dirty VFO entry (`tune_active_to`, so a VFO edit follows the Center/Free mode as a click does: Center re-centers the source on the VFO, Free moves the source only when the channel leaves the span).
+- In Center mode the active VFO always follows the center: a new center (typed, stepped or wheeled) puts the active VFO on it. Free mode keeps the VFO's frequency (spec 37.2).
+
+### 40.2 The Step and the wheel over the spectrum
+
+- Every VFO block has a `Step: [◂ 1 kHz ▸]` row after the type's own rows (Left/Right, the wheel or a click on an arrow step it through 1, 5, 10, 25, 50, 100, 250, 500 Hz, 1, 2.5, 5, 6.25, 8.33, 9, 10, 12.5, 25, 50, 100, 200 kHz).
+- Voice keeps a step per mode, defaults SDR++'s (NFM 2.5 kHz, WFM 100 kHz, AM 1 kHz, DSB/USB/LSB 100 Hz, CW 10 Hz); a mode switched to brings its own step back. Every other type has one step (no subtypes), default 100 Hz.
+- Stored in the VFO's per-type stash (`step_hz`, Voice `step_hz.<Mode>`), saved with the VFO in the profile; not a type setting, so neither bookmarks nor the DSP see it.
+- The wheel over the spectrum or the waterfall moves the active VFO by its step, onto the step's grid (SDR++), per the Center/Free mode.
+- Voice snaps clicks to its step (SDR++'s snap interval; the Voice `Snap` row is gone). The decoders keep their own channel grid for clicks (DSC 500 Hz, DRM 1 kHz, RTTY 10 Hz, ...).
+
+### 40.3 The spectrum zoom
+
+- `Ctrl`+wheel over the spectrum or the waterfall zooms in or out by 10% a notch (x1.1), from 100% (the whole span) to 10000%. The Spectrum title shows it after the dB range: `Spectrum  [-70..0 dB auto]  Zoom: 214%`.
+- Zooming centers the view on the active VFO; the view then stays put while the VFO is in it, follows the VFO when it leaves, and never shows past the span's edges.
+- The view is whole FFT bins (at least 16): `AppState::spectrum_window(n)` gives bins `a..b` and the center and span they cover, which the trace, the waterfall, the ruler, the VFO markers, the bookmark strip, the bandplan row and click-to-tune all use. Fewer bins than columns are stretched (each bin over its columns).
+- The DC line stays on the source center; the zoomed ruler puts its ticks on round frequencies.
+- A graphical viewer gets the zoomed bins and the zoomed span (its waterfall starts over at a new zoom).
+
+### 40.4 Bookmarks in the spectrum
+
+- Every bookmark on the strip has a dark grey dotted line (`┊`, #606060) down the spectrum plot at its frequency, under the DC and VFO lines.
+
+### 40.5 List colors (as SDR++'s Bookmark Manager)
+
+- A list can have a color: `[Color]` on the Manager page opens a palette (None, Red, Orange, Yellow, Green, Cyan, Blue, Purple, Pink, Brown, White). It is saved in the bookmarks file (`"color": "#50C050"`, left out when none; older versions ignore it) and shown as a swatch after the list's strip mark.
+- `Colors: [Assigned]` / `[Theme]` on the Manager page (ENTER, Left/Right or a click): Assigned (the default) draws an on-air bookmark's strip label and tick in its list's color (the theme's text color when the list has none) and every off-air bookmark dark grey; Theme draws them in the theme's text and dim colors, as before. Saved in the profile (`list_colors`).
+
+## 41. Version 0.4.36-b: the HFDL message list's KM column (DONE, AWAITING REVIEW)
+
+User request (2026-12-01): a `KM` column in the HFDL message list, as DSQrust has.
+- The value is the distance from the receiver to the position the message reports (`hfdl::msg::position`: performance or frequency data, else an ADS-C report; downlinks only), whole km; the receiver is the location at reception (`Msg::rx`), else the current one, as in the message details. Empty without a position or a location.
+- The list (`ui::hfdl_view`): a `KM` column before SUBJECT, right-aligned, 5 wide; shown when the list is at least 57 columns wide (FLIGHT at 66 and up).
+- Not in ShellSDR (DSQrust only): sorting by time or km.
+- Tested: `ui::hfdl_view` column widths.
+
+## 42. Version 0.4.37-b: the bookmark strip's rows stepper and longer names (DONE, AWAITING REVIEW)
+
+User request (2026-12-03): bookmark names on the strip were cut at 20 characters; the strip's rows were set only on the Manager page.
+- Strip labels are cut at 64 characters (`MAX_LABEL_CHARS`), or at the plot width, with `…`.
+- The strip's top border has `Rows:[◂ n ▸]` two columns after the title's time (`render_strip_rows` in `ui::render`): a click on `◂` or `▸` steps the rows by one, the wheel over the stepper steps it too, clamped to 1..10; the same setting as the Manager page's `Strip rows` (`strip_rows`, saved in the profile). Left out when the border is too narrow for the title and the stepper.
+- Tested: `ui::mouse` `the_strip_title_steps_its_rows`.
+
+## 43. Version 0.4.38-b: the scheduler's Turn VFO off action (DONE, AWAITING REVIEW)
+
+User request (2026-12-03): a Tune only job switches a disabled VFO on and leaves it on; only a Record job switches it off again, and holding the VFO with a Record job clashes with other Record jobs. A job that only switches its VFO off (user decisions: a third action; a VFO that records is left on).
+- `JobAction::Off` (the editor's third Action row, `( ) Turn VFO off`, between Tune only and Record). It fires as a Tune only job does: once, in its start minute (stored as `0800-0801`), holding nothing (no slot, no overlap flag, no source ownership). It needs no bookmark: the job keeps none (empty `bookmark`, default `tuning`), its name is `Turn off`, its letter `O`. The editor disables Bookmark (`none: turns its VFO off`), Center (`not moved`), its `at` and tools, End (`none: turns off at Start`), the outputs, Mute and Then; it opens an edited one on the VFO row. `(own)` is not offered (an error if chosen).
+- The planner (`schedule::planner`) emits `Effect::TurnOff(job)`; the glue (`sched_turn_off`) switches the VFO off and logs `Turned off <n> <VFO>`. It never moves the center (`sched_center_for` is None, no center hold), never starts the source, and does nothing while the VFO records (a job's or the user's) or is off already. Of several Tune only and Turn off jobs of a VFO in one minute the last in list order wins. Resuming (the scheduler switched on, a list activated) does not retune a VFO whose last scheduled event was a Turn off; `Then: Previous Tune` and the Then picker skip Turn off jobs.
+- A Turn off job needs a 0.4.38 build: the schedule file's `min_version` becomes the multi-VFO one (`Job::needs_multi_vfo`).
+- Tested: `schedule::planner` (fires once, a recording VFO left on, the last of a minute wins, not resumed, not a previous tune), `schedule::editor` (`turn_vfo_off_needs_no_bookmark_and_has_only_its_start`), `schedule::glue` (`a_turn_off_job_switches_its_vfo_off_unless_it_records`), `ui::mouse` (`a_turn_vfo_off_job_is_made_with_clicks`).
+
+## 44. Version 0.4.39-b: DSP load (DONE, AWAITING REVIEW)
+
+User report (2026-12-03): two HFDL VFOs and one AM Voice VFO hold the DSP thread at 95 to 99 % and drops are heard; a 2 MHz source loads it far more than the usual 0.25 MHz. Measured (`examples/vfo_load.rs`, development PC, one core): of the three, the AM chain at 2.4 MS/s took 22 % and each HFDL band about 4 % (its FFT channelizer was already cheap). The Voice chain's cost was its front end at the full rate: a sin and a cos per input sample in the NCO, and seven decimate-by-2 stages of 76 taps each.
+- `dsp::channelizer`: only the last stage of the cascade is the full-band design (cutoff 0.45, transition 0.1 of its output rate). The earlier ones (`Decim2::keeping`) need only reject what would fold onto the final output's Nyquist band, from `in_rate/2 - out/2` up; they are designed for half that transition (the full width leaked -23 dB at the edge) and scaled to unity DC gain (their gains multiply). At 2.4 MS/s to 18 750 Hz the stages have 15, 15, 16, 17, 20, 30 and 76 taps; the folds are rejected as well as before (worst -48 dB in the test, the same as the old design's at that tone).
+- `dsp::nco`: the oscillator is a phasor turned by one step per sample and set from the exact f64 phase every 256 samples (error under 1e-3 over 10 s at 2.4 MS/s).
+- The engine (`dsp_loop`) runs every other VFO's chain (`process` and `take_data`) on a scoped thread of its own per block while the DSP thread runs the active one; their audio, data, meters and recording are handed on afterwards in panel order, as before. A chain that panics gives nothing for that block.
+- Result (`vfo_load`, 2 MHz, no decimation, one core): Voice 11 %, DSC 4 %, HFDL 1.5 %, FAX 7 %, four VFOs 22 % (was 58 %); the AM chain alone 4.6 % at 2.4 MS/s (was 22 %). With the threads the DSP thread's load is the active VFO plus the front end, the others on other cores.
+- Tested: `dsp::channelizer` (`a_wide_source_keeps_the_channel_flat_and_rejects_every_fold_cheaply`), `dsp::nco` (`the_phasor_stays_on_the_exact_oscillator_over_a_long_run`), the existing chain, minimizer and engine tests. Not tried here: a live source; the user's three-VFO case on their machine.
+- 0.4.49-b (2026-12-06): `Decim2`'s filter sums `channelizer::dot` in eight independent sums, so the compiler vectorizes it (one running sum must add one tap at a time); four VFOs about 21 % instead of 23 % (`vfo_load`). The release profile (fat LTO, one codegen unit) already is the fastest; `target-cpu` x86-64-v2/v3 gave nothing measurable and is not set.
+
+## 45. Version 0.4.40-b: the channel shaded with one VFO (DONE, AWAITING REVIEW)
+
+User request (2026-12-03): with several VFOs the window shades each VFO's channel on the spectrum; with Master alone it shaded nothing, and how wide the filter is is worth seeing always.
+- The spectrum overlay (`Overlay::Spectrum`'s `vfos`, drawn by `gui::paint`) is built by `ui::render::overlay_vfos`: the spectrum's VFOs as before when there are several, else the active VFO (when enabled) with its `channel_extent` and an empty name, so the window shades its channel and writes no name (the terminal's spectrum names VFOs only when there are several, spec 37.4). The terminal's spectrum is unchanged; a viewer of a sharing ShellSDR gets the overlay from it, so an older server still sends none with one VFO.
+- Tested: `ui::render` (`a_window_shades_the_channel_of_master_alone_and_of_every_vfo`).
+
+## 46. Version 0.4.41-b: bookmark lines in the window (DONE, AWAITING REVIEW)
+
+User request (2026-12-03): in `--gui` the bookmarks' dotted lines down the spectrum (spec 40) are missing.
+- The window paints its own spectrum over the cells (`Overlay::Spectrum`), so the terminal's `┊` lines were covered. The overlay now carries `bookmarks` (Hz, the strip's, as `SpectrumView::bookmarks`; omitted when empty, so an older viewer reads it as before), and `gui::paint` draws a dotted line in the terminal's grey (0x606060) at each one in span, under the DC line, the channels and the VFO markers. The VFO's own zoomed spectrum has none, as in the terminal. A window on an older server gets no lines.
+- Tested: `ui::render` (`the_spectrum_draws_a_dotted_line_at_each_strip_bookmark` checks the overlay too), `remote::wire` (`several_vfos_need_a_peer_that_knows_them` round-trips it).
+
+## 47. Idea: VFO types as loadable plugins (PLANNED, NOT SCHEDULED)
+
+User idea (2026-12-03): put a `.so` (later a `.dll`) into a ShellSDR folder and ShellSDR finds it, loads it and offers it as a VFO type. This is an idea for the future, not work to start now; nothing here is decided beyond the direction.
+
+### 47.1 What is ready
+
+- A type is a `VfoType` (id, settings schema, bandwidth, snap, mode label, summary, `build_processor`) and its DSP a `VfoProcessor` (`process`, `take_data`, `meters`, `finish`, `update_settings`); the engine knows only these traits and finds a type by its id through `vfo::types::registry` / `lookup`.
+- Settings are a JSON map described by a JSON `Schema`; `ui::schema_form` draws the form from it, so a new type gets its settings UI without code.
+- Bookmarks, the profile and scheduler jobs keep a type id and its JSON; settings of a type this build lacks are kept as they are (`normalized`).
+- Libraries are opened at run time with `libloading` (`vfo/types/libs.rs`: `$SHELLSDR_LIB_DIR`, `<exe>/../lib/shellsdr`, the checkout's `assets/lib/<arch>`, `/usr/local/lib/shellsdr`, `/usr/lib/shellsdr`); a missing library makes a type `Availability::Unavailable` instead of stopping ShellSDR.
+- Every VFO's processor runs on a thread of its own (0.4.39, spec 44), whatever its type.
+
+### 47.2 What is missing
+
+- The traits are Rust, and Rust has no stable binary interface: a `Box<dyn VfoProcessor>` from a `.so` is only safe when built with the same compiler and crates. A plugin needs a plain C interface.
+- The output side is closed: `DataItem` is a fixed enum, and each type has its own app glue (`src/<type>_app.rs`: logs, day files, alerts), its own view (`src/ui/<type>_view.rs`), its own wire encoding (`remote/wire.rs`, `encode_data` / `decode_data` tags) and Report handling (`report_app`). About a dozen files test for a type by its id (`app`, `engine_app`, `vfo_app`, `ui::render`, `ui::vfo_view`, `report_app`, `schedule::glue`, `schedule::editor`, `remote`).
+- A plugin runs in ShellSDR's process: its crash stops ShellSDR, and its `process` is called from the per-VFO threads, so it must not share state between instances without locking.
+
+### 47.3 The plan
+
+- The built-in types stay built in; plugins are added beside them in the registry (built-in first, then plugins by id; a plugin whose id clashes with a built-in or an earlier plugin is skipped with a warning).
+- Folders: a `plugins/` subfolder of each library folder (`$SHELLSDR_LIB_DIR/plugins`, `<exe>/../lib/shellsdr/plugins`, `~/.local/lib/shellsdr/plugins`, `/usr/local/lib/shellsdr/plugins`, `/usr/lib/shellsdr/plugins`), not `/usr/share` (which is for architecture independent data) and not the library folder itself, where helper libraries such as libfax live. A file is a plugin only if it exports `shellsdr_plugin_v1`; anything else in the folder is ignored. Files are read once at start.
+- Generic output kinds instead of new `DataItem` variants; each kind gets one view, one recording and one wire encoding in ShellSDR, so a viewer of a sharing ShellSDR does not need the plugin:
+  - Audio: 48 kHz audio as Voice (the Audio and Mute rows, WAV recording).
+  - Text: a stream of characters (as RTTY and NAVTEX live text), a scrolling text view, a `.txt` recording.
+  - Messages: JSON records with columns the plugin declares in its description (name, JSON key, width, alignment), a generic table view with details, one `.ndjson` day file per type in the messages folder.
+  - Picture: lines of grey or RGB pixels (as FAX), the picture view, PNG.
+- Meters: the level and the decoder's `level` / `decoding` as `DecoderMeter`.
+- Version check: the plugin states the interface version it was built for; ShellSDR loads only versions it knows and lists the others as unavailable with the reason.
+- Order of work when it is scheduled: step 1, the C interface, the loader, the registry merge and the Audio kind (a demodulator plugin); step 2, the Text and Messages kinds with their views, the wire and the Report; step 3, the Picture kind and a `.dll` loader for Windows.
+
+### 47.4 C interface draft
+
+```c
+/* shellsdr_plugin.h, interface version 1 (draft) */
+#include <stddef.h>
+#include <stdint.h>
+
+#define SHELLSDR_PLUGIN_ABI 1
+
+typedef struct { float re, im; } ssdr_cf32;
+
+enum ssdr_output { SSDR_AUDIO = 0, SSDR_TEXT = 1, SSDR_MESSAGES = 2, SSDR_PICTURE = 3 };
+
+typedef struct {
+    float level_db;      /* channel power, dBFS */
+    float decoder_level; /* 0..1, or -1 for none */
+    int   decoding;      /* 1 while a message is being read */
+} ssdr_meters;
+
+typedef struct ssdr_proc ssdr_proc; /* the plugin's own state */
+
+typedef struct {
+    uint32_t abi;            /* SHELLSDR_PLUGIN_ABI */
+    const char *id;          /* persisted type name, e.g. "ALE" */
+    enum ssdr_output output;
+    /* JSON: schema, defaults, columns for SSDR_MESSAGES, token, labels */
+    const char *(*describe)(void);
+    /* JSON settings in, normalized JSON out (freed with free_str) */
+    char *(*normalize)(const char *settings_json, const char *changed_key);
+    double (*bandwidth_hz)(const char *settings_json);
+    double (*min_rate_hz)(const char *settings_json);
+    char *(*mode_label)(const char *settings_json);
+    ssdr_proc *(*create)(const char *settings_json, double rate_hz, double offset_hz);
+    /* wideband IQ in; audio (48 kHz) out for SSDR_AUDIO, returns samples written */
+    size_t (*process)(ssdr_proc *, const ssdr_cf32 *iq, size_t n, float *audio, size_t cap);
+    /* text, a JSON record per line, or pixel rows since the last call; NULL if none */
+    char *(*take_output)(ssdr_proc *);
+    void (*meters)(const ssdr_proc *, ssdr_meters *out);
+    void (*finish)(ssdr_proc *);
+    void (*destroy)(ssdr_proc *);
+    void (*free_str)(char *);
+} ssdr_plugin;
+
+/* the one exported symbol */
+const ssdr_plugin *shellsdr_plugin_v1(void);
+```
+
+The draft is a starting point: the picture kind's row format, the audio buffer size the engine passes and a settings change without a rebuild (`update_settings`) are to be settled when the work is scheduled.
+
+## 48. Version 0.4.42-b: bookmarks by list in the scheduler, browsing for folders (DONE, AWAITING REVIEW)
+
+User request (2026-12-03): the schedule editor's bookmark picker listed every bookmark of every list with the list's name beside it; choose the list and show only its bookmarks. A folder had to be typed; keep typing and pasting, and add a browser.
+
+### 48.1 The bookmark picker
+
+- It opens on one list: the list of the editor's bookmark, else the Bookmarks module's list, else the first list with bookmarks (`open_sched_bookmark_picker`, then `open_sched_bookmarks_of(l)`). Its rows are the list's bookmarks, `Name (kHz)`, the cursor on the editor's bookmark or, in the module's list, on the module's selected one.
+- With several lists the first row is `◂ List: <name> ▸`. Left / Right in the picker show the previous / next list (`AppState::popup_side`, wrapping); ENTER or a click on that row opens `Which list?` (each list with its bookmark count, `PopupTarget::ScheduleBookmarkList`), whose choice shows that list's bookmarks and whose Esc goes back to the picker. An empty list shows `(no bookmarks in this list)`, which keeps the picker open.
+- `AppState::sched_pick` holds `Option<(list, index)>` per row (None: the `List:` row, the empty line) and `sched_pick_list` the list shown. With no bookmarks at all the editor says so, as before.
+- Tested: `schedule::glue` (`the_bookmark_picker_shows_one_list_and_switches_lists`), the mouse tests click the bookmark rows by their new text.
+
+### 48.2 Browsing for a folder
+
+- The prompts of folders (`PromptTarget::is_folder`: `RecDir`, `VfoSetting(_)` which is only used for `FieldKind::Path`, `ReportDir`) draw `[Browse…]` after `[Cancel]` and the hint `ENTER = OK, Esc = Cancel, F3 = Browse`; F3 or a click opens the folder dialog (`AppState::prompt_browse`). The prompt is set aside in `AppState::browse_from` while the dialog is open.
+- The dialog is the File source's (`ui::file_browser`, spec 7.2) with `folders` set (`FileBrowser::open_folder`): titled `Choose a folder`, only folders listed, no filter button, `[Open]` labelled `[Select]`. It opens in the typed folder's parent with the cursor on it, so `[Select]` keeps it; a folder that does not exist opens at its nearest existing ancestor, an empty field in the home folder. ENTER / Right enter a folder, Left / Backspace go up, as for files. The details line shows `Select: <path>`: the highlighted folder, or the shown folder when the cursor is on `../`.
+- `[Select]` puts the folder into the prompt and confirms it (`folder_browser_outcome`), so an error (e.g. the Report's folder not writable) shows in the prompt; `[Path…]` puts the shown folder into the prompt without confirming; Cancel, Esc or a click outside return to the prompt as it was. The chosen folder is written as an absolute path.
+- Help: the File dialog section names F3.
+- Tested: `ui::file_browser` (`choosing_a_folder_lists_folders_and_selects_the_highlighted_one`), `app` (`a_folder_prompt_browses_and_the_choice_comes_back`), `ui::prompt` (the button only on a folder's prompt).
+
+## 49. A phone status page (read-only part DONE in 0.4.43-b, see 51; listening and control PLANNED)
+
+User idea (2026-12-03): a minimal phone app, laid out for a small screen, mostly to check what an unattended ShellSDR is doing; tuning and listening may come later. The current GUI and TUI layouts do not fit a phone. Nothing here is decided beyond the direction; the mockups are `mockups/phone-status.html` (open it in a browser; the buttons on top switch the built-in themes).
+
+### 49.1 What is ready
+
+- The 21.2 framing (`[u32 length][u8 kind][payload]`, JSON control messages, the token in `Hello`, Opus or PCM audio, deflated spectrum rows) is simple to speak from any language.
+- The Report already keeps plain data: counters (`<profile>_report.v1.json`), the day's log (`<profile>_log_YYYY-MM-DD.log`), health readings (`report::health`: temperature, the Pi's throttling, free disk, clock sync, memory).
+- Decoded messages and pictures are already files: NAVTEX and RTTY day files (`<YYYY-MM-DD>.ndjson`), DSC messages, HFDL, FAX and Digital PNGs.
+- The event hook (20.6) already pushes chosen events to a phone (ntfy, Simplepush): alerts need nothing new.
+- The theme is data (`assets/themes/*.json`, `*.waterfall.json`, `*.bandplan.json`), so a page can take the running instance's colours.
+
+### 49.2 What is missing
+
+- What the running ShellSDR knows (its VFOs and their decoder state, the schedule's current and next jobs, today's counters, the decoded items) is never sent. Engine mode (21.2) sends raw streams for a client that decodes itself; window mode (22) sends the rendered TUI cells, which on a phone is the desktop layout shrunk.
+- The window allows one viewer; a phone must not take that slot.
+- `--serve` (headless) has no application state (no schedule, Report or decoders), so the status must come from the running application (the one in tmux on the Pi), not from the engine server.
+- Security is a plaintext token; there is no TLS.
+
+### 49.3 The plan
+
+- A status service owned by the Report module (49.10), which is already the module for unattended operation (health, the log, the hook): the user only switches it on; ShellSDR starts, watches and restarts the server by itself and keeps the switch in the profile. Any number of clients at once, read-only; the window's one viewer (22.1) is not touched.
+- Plain HTTP/1.1 on `std::net` (no new crate), served by a child process (49.9), never by ShellSDR itself, so a fault in the server cannot stop the receiver.
+- The page itself is one embedded HTML file (`include_str!`), a PWA: on Android it is added to the home screen and opens like an app. No Android toolchain, works on any phone, tablet or laptop. A native app is only for later needs (background audio with the screen off) and would read the same JSON.
+- Access from outside the home network through a VPN (WireGuard, Tailscale) to the Pi; ShellSDR does not do TLS. On an address beyond the machine without a token, the same warning as Share.
+
+### 49.4 Endpoints (all JSON unless noted; `Authorization: Bearer <token>` or `?token=`)
+
+- `GET /`: the page. `GET /manifest.json`, `GET /icon.png`: the PWA bits.
+- `GET /api/snapshot`: one small document. Health: host, version, uptime, source label and state (running, stopped, failed and why), rate and decimation, CPU temperature, load, throttling, free disk and days left, clock sync, the newest warning. VFOs: number, name, type, frequency, enabled, in span, recording, the decoder meter's short line (sync, S/N, AFC, slots, a FAX picture's progress), today's count. Schedule: the running jobs and the next few (name, VFO, action, window, repeat). Today's counters. `seq`: the newest event number.
+- `GET /api/events?since=<seq>&limit=<n>`: one numbered feed of the Report's log events and the decoded items (a DSC call with its severity, a finished NAVTEX or RTTY entry, an HFDL summary per VFO and hour, a FAX or Digital picture finished). Numbers grow over a run; a restart says so (`run` id) and the phone starts over. Kept in memory, a few thousand; older ones come from the day's files.
+- `GET /api/picture/<id>?w=<px>`: a picture (PNG), scaled down for thumbnails; a growing picture gives what is there.
+- `GET /api/spectrum`: one row of the wideband spectrum (about 256 bins, peak per group), for the small waterfall on the Now page, polled once a second while that page shows.
+- `GET /api/schedule?day=YYYY-MM-DD`: the day's jobs per VFO for the timeline.
+- `GET /api/log?day=YYYY-MM-DD&levels=warn,error`: an older day's log.
+- `GET /api/theme`: the running theme (49.5).
+- Polling with `since` rather than a stream: it survives a phone's flaky link and sleeps, and costs little battery. A WebSocket can come with listening (49.7).
+
+### 49.5 The theme
+
+- The page takes the running instance's UI theme as CSS variables: `text`, `dim`, `accent`, `border`, `border_focused`, `field_idle`, `field_selected`, `editing_fg`, `editing_bg`, `off_note`; the waterfall colours draw the small waterfall; the bandplan colours, if used, the frequency strip.
+- The background is the window's (`gui::paint::DEFAULT_BG`, `#101010`), as a theme has none (a terminal brings its own).
+- Fixed as in the TUI, not themed: DSC distress red, urgency yellow; the health dot's green, amber and red.
+- A user theme loaded from the themes folder is sent the same way; a theme change in ShellSDR shows on the next snapshot (`theme` name in it).
+- The look echoes the TUI: monospace text, blocks with their title in the top border, the focused block in `border_focused`, chips and buttons in the field colours.
+
+### 49.6 The screens (portrait, one column, tabs at the bottom; see the mockups)
+
+1. Now: the health block (a dot: green, amber with a warning in the last hour, red when the source failed or a distress call is unseen), a small waterfall of the whole span, a block per VFO (name, type, frequency, its decoder line, `● REC`), the schedule's running and next job.
+2. Activity: the feed, newest first, from every VFO; distress and urgency marked; pictures as thumbnails; filter chips by type. The tab shows a count of unseen alerts.
+3. A picture: full width, pinch to zoom, older and newer.
+4. Schedule: today as one lane per VFO (the TUI timeline turned to fit) and the job list.
+5. Log: today's counters, the log filtered by level, older days.
+6. Connect and lost link: the server and token once (kept in the phone's browser storage); when the link drops, the last data stay with their age and a banner.
+
+### 49.7 Later
+
+- Listening: a VFO's audio (Opus over a WebSocket, decoded with WebCodecs, or a native app).
+- Control with a second token: tune a VFO to a bookmark picked from a list, enable or disable a VFO, pause or resume the schedule, start or stop the source. Picking from lists, not a tuning knob.
+
+### 49.8 Rough size
+
+- The status service (snapshot builder, the event feed, the HTTP listener, the token, the profile rows, tests): one beta version.
+- The page: one more.
+- Listening and control: later, each its own.
+
+### 49.9 Isolation (decided 2026-12-03: a child process)
+
+- Why not a thread: the release build has `panic = "abort"` (Cargo.toml), so a panic in any thread ends all of ShellSDR; a thread also shares the memory (the kernel's OOM killer takes the whole process), the open-file limit (a flood of connections would leave no handles for recordings or the device) and the CPU with the DSP. Changing the whole program to unwinding is not wanted.
+- Why not `fork()` alone: ShellSDR has many threads (audio, DSP, SoapySDR); a forked copy keeps only the calling thread, and locks held by the others (the allocator's too) stay locked in it. Only `exec` right after a fork is safe, which is the child process below.
+- The child is the same binary: ShellSDR starts `current_exe() --status-server` (`std::process::Command`, no shell). It reads its input on stdin and serves HTTP; ShellSDR never reads from the network for it.
+- What goes to the child: on stdin, one JSON object per line: first the settings (listen address, token: never on the command line, where `ps` shows it), then the snapshot about once a second and the new events as they come, and the theme when it changes. The child keeps the event feed in memory and reads pictures from disk itself, serving only those whose id the snapshot lists (no paths from the request).
+- What comes back: on its stdout, one line per state change (`listening 0.0.0.0:7374`, `error: port 7374 in use`, `clients 2`), shown in the Report's status line.
+- ShellSDR's side never waits: the UI loop builds the snapshot from state it already has and puts it into a slot of one (a newer one replaces an unsent one); a helper thread writes the slot and the events to the pipe. A stuck child blocks only that thread; a dead child gives a write error (Rust ignores SIGPIPE), never a signal.
+- The child limits itself at start: `nice +10` (it cannot starve the DSP), `oom_score_adj = 1000` (under memory pressure the kernel kills it first), `RLIMIT_AS` and `RLIMIT_NOFILE`, at most 16 connections, a request at most 8 kB, read and write timeouts of 10 s.
+- It exits when its stdin closes (ShellSDR gone or the switch Off), so it never outlives ShellSDR; on Linux also `PR_SET_PDEATHSIG`.
+- Supervision: when the child exits, ShellSDR logs it (Report, category APP) and starts it again after 1 s, 2 s, 4 s and so on up to 60 s; five failures in ten minutes leave it stopped with the error shown, until the user switches it Off and On or the next start of ShellSDR. A bind error is not retried quickly (the port stays taken): every 60 s.
+- Cost: one process, a few MB (its code pages are shared with the running ShellSDR), about 50 ms to start, nothing written to the SD card.
+- Tests: kill the child (`SIGKILL`) and see it come back while ShellSDR runs on; stop it (`SIGSTOP`) and see the UI loop never block; the HTTP request reader on broken and oversized requests; a picture id not in the snapshot refused.
+- Later, the same pattern could take the share and serve listeners out of the main process; not planned.
+
+### 49.10 In the Report module (decided 2026-12-03)
+
+- The Report's Settings tab gets a group after the hook rows: `Status page: [Off]/[On]`, `Listen: 127.0.0.1:7374` (ENTER: prompt, `0.0.0.0` for every interface), `Token: (none)/••••••` (ENTER: prompt; `[New]` makes a random one), and the address to open on the phone (`http://<host>:7374/`, shown as text to copy).
+- Saved in the profile's `[report]` (`status_page`, `status_listen`, `status_token`); a profile with the switch On starts the server with ShellSDR, with no action from the user.
+- The Report panel shows one line while it is On: `Status page: 2 phones` (or `waiting`, or the error, `dim` when stopped after failures).
+- On without a token on an address beyond the machine: a warning in the status line, as Share and the headless server.
+- The Report logs (APP): started, a client's first request after an hour of quiet (not every poll), the child failed and restarted, stopped after failures.
+
+
+## 50. Idea: a Windows build (PLANNED, NOT SCHEDULED)
+
+Update 2026-12-06: the first Windows step is done in a narrower form, the network client alone (section 56, 0.5.0-b); the full program on Windows stays an idea.
+
+User question (2026-12-03): how hard is a Windows port. An idea for the future; nothing decided beyond the direction, not to be started without the user.
+
+### 50.1 What should just work
+
+- The terminal UI and the window: ratatui with crossterm (Windows Terminal), eframe / egui (native).
+- Audio: cpal (WASAPI).
+- Files and settings: serde, toml, serde_json, `directories` (the profiles under `AppData`).
+- rustfft, jiff, ureq, png, flate2, crossbeam, `std::net` (the network remote, the status page).
+- The pure Rust DSP and the DSC, NAVTEX, RTTY and HFDL decoders.
+
+### 50.2 The work, largest first
+
+1. The libraries opened at run time (FAX, DRM, Opus and the like): each needs a Windows `.dll` build (MSVC or MinGW for the C / C++ ones), and `vfo/types/libs.rs` searches the executable's own folder. A missing library already makes its type unavailable instead of stopping ShellSDR.
+2. SoapySDR: the `soapysdr` crate links the C library at build time and is a required dependency. On Windows it comes from PothosSDR or vcpkg, with the SDRplay module for the RSPduo. A cargo feature making SoapySDR optional allows a first Windows build with the Network and File sources only.
+3. Linux-only places: the Report hook's `sh -c` (`cmd /C` or PowerShell), the health readers (`/sys` temperature, the Pi's throttling, the clock-sync check, free disk via `libc`), the PipeWire sinks (`pactl`), `notify-send`, the `date` call; the status server's limits (49.9: priority, OOM score, rlimits, parent-death signal) become a Job Object.
+4. Smaller: `~` expansion, the folder browser's `/` root (drives on Windows), characters a Windows file name cannot hold in the name templates, no Kitty pictures (half blocks, as on the Pi), keys the Windows console reports differently (`Ctrl+]`), a zip or installer with the DLLs beside the `.exe` instead of the tar.gz.
+
+### 50.3 A sensible order
+
+1. A build without SoapySDR (Network and File sources) as `--gui`: mostly pure Rust, a few days.
+2. SoapySDR with the RSPduo.
+3. The decoder DLLs one at a time.
+- Pure Rust can be cross-built from Linux (`x86_64-pc-windows-gnu`, or `cargo-xwin`); the C / C++ libraries are easier on a Windows machine or in Windows CI.
+
+## 51. Version 0.4.43-b: the phone status page, read-only (DONE, AWAITING REVIEW)
+
+User request (2026-12-03): build the page of 49 so that it can be browsed. The read-only part of 49.3 to 49.6, 49.9 and 49.10 is built; listening and control (49.7) are not.
+
+### 51.1 As built
+
+- `src/status/mod.rs`: the lines to the child (`ToChild`: `Settings`, `Snapshot`, `Events`, `Spectrum`, `Theme`), `FeedEvent`, `DEFAULT_LISTEN` `0.0.0.0:7374`, `new_token` (12 characters from `/dev/urandom`, no look-alikes), `beyond_machine`.
+- `src/status/http.rs`: one GET or HEAD per connection, the head at most 8 kB, `Authorization: Bearer` or `?token=`, answers with their length and `Connection: close`; the data `no-store`, pictures and the fixed files `private, max-age=300`.
+- `src/status/child.rs`: `shellsdr --status-server` (a hidden switch; `main` runs nothing else of ShellSDR for it). At start it closes inherited file handles, sets `oom_score_adj` 1000, nice 10, `PR_SET_PDEATHSIG`, 64 open files, 2 GiB of address space on 64-bit machines with glibc's malloc arenas at 2 (the arenas otherwise reserve more than such a limit). It reads the settings, binds (an error: `error: cannot listen ...` and exit 3), says `listening <addr>`, and `clients <n>` (phones seen in the last 30 s) when that changes. At most 16 connections (more get 503), 10 s timeouts, a thread each. It keeps 5000 events (a resend after a restart is not doubled; a new run starts over) and 48 thumbnails.
+- Routes: `/` (the page, `page.html`), `/manifest.json`, `/icon.svg` without the token; with it `/api/snapshot` (the application's snapshot plus `run`, `seq`, `ready`), `/api/events?since=&limit=` (from 0: the newest; after a number: the oldest after it, `more` when there are more), `/api/spectrum`, `/api/theme`, `/api/log?day=YYYY-MM-DD` (the Report's log file of that day, read by the child; any other shape of day is refused), `/api/picture/<seq>?w=` (only a picture file an event names: `.png`, `.jpg`, `.gif`, `.webp`, at most 32 MB; a PNG scaled down to `w` with a box filter).
+- `src/status/supervisor.rs` (`StatusPage`, in `AppState::status_page`): starts `current_exe() --status-server` (`/proc/self/exe` when the file is gone, e.g. replaced by an upgrade), writes the pipe from a helper thread (settings and events in order, the newest snapshot and spectrum only; at most 6000 lines wait), reads the child's lines on another, restarts after 1, 2, 4, 8 s up to 60 s, stops after 5 failures in 10 minutes, retries a bind error every 60 s, kills the child when switched off or dropped. A new address starts a new child; a new token or folder is sent to the running one.
+- `src/status_app.rs`: `status_tick` (in the Report's tick, once a second) follows the switch and hands over the Report's new events (`Report::events_after`: today's events numbered, the numbers kept over a new day; a new child gets at most the newest 3000), the theme when it changes, the snapshot (health with the CPU temperature and throttling read each time, the last disk and clock readings; the VFOs with their decoder meters; the active schedule list's jobs with today's occurrences, the running one's end and the next start; today's work lines and counts) and the spectrum reduced to 256 bins (each group's peak, whole dB). The window times are shown in the Report's clock (local or UTC).
+- The Report's Settings tab: `Status page [x]`, `address`, `token` (ENTER: a prompt; empty makes a new one) and `open on phone` (the link `http://<address>:<port>/#t=<token>`, the address being this machine's on the network when listening on `0.0.0.0`; ENTER shows it as a notice; its hint is the state). The Report's panel: `Status page: waiting for a phone` / `1 phone` / the error, and `(no token!)` when it listens beyond the machine without one. The Report logs the server listening, failing, restarting and stopping (APP).
+- The page (`page.html`, about 25 kB, no libraries): the token from `#t=` is kept in the phone's browser storage and removed from the address; `/?tab=log` opens a tab. It polls the snapshot and the events every 3 s and the spectrum every second while Now shows, nothing while hidden. The top line's dot is red for an unseen distress or an error in the last hour, amber for a warning in the last hour, green while the source runs. `live` / `n s ago` is the time since ShellSDR last moved its clock forward, so a stuck ShellSDR shows as old data. The Activity tab takes the DSC, HFDL, NAVTEX, FAX and Digital events (chips All, DSC, NAVTEX, HFDL, Pictures) and counts unseen warnings on its tab; a thumbnail opens the picture (Older / Newer, the phone's back closes it). A lost link keeps the data under a banner.
+
+### 51.2 Not in this version
+
+- Non-alert DSC calls and the NAVTEX and RTTY message texts are not in the feed (the Report counts them but logs only the alerts); a later version can log them as information events.
+- The PWA has no service worker (Android's "Add to Home screen" works without one; Chrome's install prompt may not show).
+- Listening and control (49.7).
+
+### 51.3 Tested
+
+- Unit: `status::http` (the request reader on broken and oversized requests), `status::child` (the token, the feed's order and resends, only named pictures served and scaled, `day=` checked), `status::supervisor` (no executable, the back-off and the stop), `status_app` (the snapshot, the switch makes a token, the feed's numbers, a recording is not offered), `report` (`events_keep_their_numbers_over_a_new_day_and_a_restart`).
+- `tests/status_page.rs` with the real binary: served, `kill -9` brings a new child that gets the events again, a stopped (`SIGSTOP`) child does not make 200 sends wait, Off closes the port.
+- Tried here: ShellSDR `--test` with the File source and the switch on in a scratch profile, the page read with curl and in a headless Firefox at 412x900 (Now with the live file's waterfall); a child fed sample data for Activity, Schedule and Log; the child at nice 10, `oom_score_adj` 1000, gone with ShellSDR's quit. Not tried: a real phone, the Pi.
+
+## 52. Version 0.4.44-b: which station sent a NAVTEX message or an RTTY entry (DONE, AWAITING REVIEW)
+
+User request (2026-12-04): the day file of 2026-12-04 had Baltic and Estonian warnings under Horta (Azores), Arkhangelsk's coastal warnings under Pinneberg. Choose the station by the user's location and the regions the text names, without a language model (the target is a Raspberry Pi); the same in DSQrust (0.4.3) and for RTTY.
+
+Why it went wrong: the table was fldigi's (Tallinn U, Pinneberg L on 518 kHz, no Arkhangelsk L), and a letter with one station on the frequency was taken whatever its distance and text.
+
+### 52.1 The station table
+
+- `src/navtex/data/stations.csv`, columns `khz,letter,call,name,country,navarea,lat,lon,lang,range_nm,status`: the ITU's list of the coast stations in the NAVTEX service (List of Coast Stations, Table 4, GMDSS.1/Circ.21 of 31 May 2017; the PDF the user gave): 518 kHz, 490 kHz, the national 486 kHz (China) and 424 kHz (Japan), 262 stations with their antenna position, range in NM, B1 letter, language and status (`Operational`, `Non Operational`, `Planned`, `Under trial`, `Seasonal`). Calls are fldigi's where a fldigi station is within 60 km. fldigi's HF senders (4209.5 kHz and the SITOR-B senders found by call) are kept: 273 rows.
+- Of the 2017 list in NAVAREA I, F is no Baltic station; the messages of 2026-12-04 under F (Swedish, Latvian, Estonian and St Petersburg warnings, the Baltic forecast, at 00:50 and 04:50, F's slots) are from a station the list does not have. They are now shown with the sender unknown and what they are about. A user who knows the station adds it in `stations/navtex_stations.csv` (e.g. `name,khz,letter,lat,lon,call,range_nm` / `Tallinn,518,F,59.46,24.36,ESA,250`).
+- The user's file takes the new columns too; missing ones are empty (the range then 300 NM on medium wave, 2500 km on HF).
+
+### 52.2 What a text is about (`navtex::identify`, `navtex::positions`)
+
+- Positions: DSQrust's reader (`54-12.3N 012-34.5E` and its forms) moved to the shared `navtex::positions`. With three or more, those farther than 1000 km from the one nearest all others are dropped (a garbled `6-37.88N` among `66-37.88N`); positions farther than 1500 km from every place named are dropped (a name is harder to garble into another).
+- Places: `src/navtex/data/regions.csv` (`name,lat,lon,km,kind`), 437 sea areas (the Baltic and North Sea forecast areas, the UK's shipping areas, the White and Barents Sea regions, the Mediterranean and Black Sea, the main seas elsewhere), ports, and country names and adjectives (`ESTONIAN`, kind `country`). Matched by words (letters only, `KANINO-KOLGUEVSKY` is two), the longest name first; a word of six letters or more may be one letter off (`ESTNIAN`, `PETERSBQRG`), shorter words must match. At most the first 8000 characters are read.
+- `Evidence::about`: the middle of the positions, else of the places, named by the smallest place named that holds it (a country's word last), else the nearest place of the table.
+
+### 52.3 The score (`navtex::identify::score`)
+
+For each station that could have sent the text:
+- what it is about: the median distance from the station to the positions, and to the places (less the place's radius; weighed half beside positions), as `x` = distance / (1.5 x range): 3 points up to `x` = 1, then 5 less per unit, down to -5; at most 4.5 together;
+- the distance from the receiver: -0.3 per 1000 km (the nearer is likelier), and beyond the reach -2 per 1000 km (at most -6). The reach is twice the range by day, at least 3500 km when the middle of the path is dark (sun below -6 degrees, computed), 12000 km on HF;
+- its name in the text: +4 (fldigi's rule by words, without generic words such as RADIO, POINT, COAST and a `(for France)` note);
+- not in service in the ITU list: -1.5;
+- found surely for the same letter and frequency (NAVTEX) or call on the frequency (RTTY) earlier the same day (`Recent`, 18 hours): +2.
+
+### 52.4 NAVTEX (`Stations::identify`)
+
+- The stations with the letter read on the frequency (within 1%, or any HF). On 400 to 600 kHz the letter is checked against the time: a slot runs from 2 minutes before its start to 12 after (`slot_fits`). When the letter read does not fit, it loses 1 point and the stations of the letters whose slot fits are scored too, from -2.5 (`how` = `text`: a misread B1). An unreadable B1: the slot's letters (`how` = `slot`).
+- The best is taken from -3 points; without a location and without a text to tell, a tie is not guessed. A station taken with 2 points or more and 2 ahead of the next is remembered for its letter (`sure`).
+- The record (`navtex::record`) gets `st.why` (the parts that counted) and `about` (`{"name","lat","lon"}`); older lines read without them. `how` may be `text`.
+- `NavtexService::assign` does it for a closed frame and again for every line read from a day file (today's and older ones), so old lines get today's table; the memory is cleared when a day is opened and learnt again in the file's order.
+- The detail: `Station ... (by its letter / letter read as E, taken as the time slot's / ...)`, `Why`, `About: Gulf of Finland (59.85 26.97)`; with no station, `Station: unknown: letter F on 518 kHz fits no station of the table ...`.
+
+The log of 2026-12-04 again: the 22 F messages are unknown, about the Central and Northern Baltic, the Gulf of Finland, Tallinn Bay; the eight L messages are Arkhangelsk's (and ELA4 at 02:00, its E read where L's broadcast ran on); Varna stays Varna.
+
+### 52.5 RTTY (`rtty::stations`)
+
+- ShellSDR gets DSQrust's RTTY station table (`src/rtty/data/stations.csv`: the DWD's transmitters at Pinneberg on 147.3, 4583, 7646, 10100.8, 11039 and 14467.3 kHz) and the user's `stations/rtty_stations.csv` in the RTTY messages folder (`call,name,country,lat,lon,khz`).
+- A station is tied to an entry by the call after `DE` (6 points), its frequency within 0.5 kHz (4) or the weather service of a WMO heading in the first lines (`FQEW77 EDZW 300600`: the originator's ICAO prefix, `ED` Germany; 3 for a station of that country); its call elsewhere in the text adds 1.5. Then the score of 52.3 (range 3000 km, HF) with the call heard after `DE` on the frequency earlier that day (`earlier_call`). Taken from 1 point.
+- ShellSDR shows it in the rule over the text: `── Message 388, 06:00 to 06:12 UTC, complete · DWD Pinneberg DDH7 (by the frequency), 1210 km, about German Bight`; `sender unknown, about ...` when none fits. `Log::station_line` keeps the last line made.
+
+### 52.6 Tested
+
+- `navtex::identify`: places garbled and longest first, short words exact, what a text is about, a garbled latitude left out, the sun, a far station and other waters, the name, service and memory points.
+- `navtex::stations`: the ITU table (Tallinn U 250 NM, Pinneberg S, Arkhangelsk L), the slots, the cases of the 2026-12-04 log (FA65 unknown about the Central Baltic, ELA4 Arkhangelsk by `text`, LA10 Arkhangelsk sure, J Varna by name and Gislovshammar without a text), the memory, generic words, the user's F for Tallinn.
+- `rtty::stations`: the WMO heading, call, frequency, origin, far waters, the call heard before. `ui::rtty_view`: the station in the rule.
+- All six days of the user's NAVTEX folder were read again with the new rules (an example run, not committed).
+
+## 53. Version 0.4.46-b: bookmarks on and off (DONE, AWAITING REVIEW)
+
+User request (2026-12-04): bookmarks lack an on/off switch; an `[x]` in the module's frame as the VFOs have.
+
+- The Bookmarks module's title carries `[x]` / `[ ]` after its name (`[-] Bookmarks [x]`, folded `[+] Bookmarks [x] [General]`); a click on it switches bookmarks on or off. The panel's first row has the same switch as a button, `[x] On [Manager] [Quick Add]`, for the keyboard (Left / Right to it, ENTER).
+- Off: the bookmark strip is not drawn and its rows go to the spectrum and the waterfall (with it go the strip title's clocks and its `Rows:` stepper); the spectrum's dotted bookmark lines and the window's (`Overlay::Spectrum`'s `bookmarks`) are gone. The lists stay in the module and on the Manager page: they can be browsed, edited and tuned. The scheduler's jobs on bookmarks are not affected.
+- Saved with the view settings (`BookmarkView::enabled`, default on).
+- Code: `BookmarkManager::{enabled, strip_rows_shown}`, `PanelButton::On` (`label(on)`), `HitTarget::BookmarksEnable` (`BOOKMARKS_ENABLE_X` in `ui::render`), `ui::render::render_bookmark_strip`, `AppState::strip_items` empty when off, `ui::layout::compute_layout_with` with no strip for zero rows.
+- Tests: `ui::mouse` (the title checkbox hides the strip, `[ ] On` brings it back), `bookmarks::manager` (the setting kept).
+
+## 54. Stations: the EiBi schedule (0.4.47-b, DONE, AWAITING REVIEW)
+
+User request (2026-12-04): a separate module, bookmark-like, that reads Eike Bierwirth's EiBi schedule (eibispace.de) and looks up the station on the current frequency, as shortwave.info does, without leaving ShellSDR. Entries can be shown on the strip and copied to bookmarks.
+
+### 54.1 The files
+- The schedule: `freq-Xzz.txt` (frequency-sorted text, X = A summer / B winter, zz = year; the user's sample `freq-b26.txt`: 8385 lines). The CSV `sked-Xzz.csv` (semicolon-separated, with start and stop dates) is read too, chosen by its name or content. Both are Latin-1 (ISO-8859-1): decoded as such.
+- Text layout: fixed columns, `kHz` 0-13, `Time(UTC)` 14-22 (`HHMM-HHMM`, may cross midnight, `0000-2400`), `Days` 24-29, `ITU` country 30-33, `Station` 34-56, `Lang.` 57-61, `Target` 62-70, `Remarks` 71- (transmitter site: `k`, or `/BEN-p` for a site abroad). The header gives the season and `Valid <date> - <date>`; lines that do not start with a digit are skipped.
+- `Days` forms seen in B26: none (daily), `Mo`..`Su`, ranges (`Mo-Fr`, `We-Mo`, wrapping), lists (`Tu,Fr`), `SaSu`, digit sets (`1245`, 1 = Monday), dates (`22Nov`), `1.Su` (first Sunday), `Last7`, `irr`, `alt`, and `USB` / `LSB` / `spur` (a mode or a note, not days). Weekday forms become a day mask; the others keep their text and count as "maybe on air" (shown as `?`).
+- `Lang.` also marks utility stations: `-CW`, `-TS` (time signal), `-HF`, `-MX` (music) and so on; with `USB` / `LSB` in Days it gives the mode a copied bookmark gets (default AM for broadcast below 30 MHz).
+- The codes: `README.TXT` in the same folder as the schedule, found in any letter case (`readme.txt`, `ReadMe.txt`). Its part D gives language (I), country (II), target-area (III) and transmitter-site codes (IV); the sites carry coordinates (`LTU: Sitkunai 55N02'37"-23E48'28"`, `k-Kabul 34N32-69E20`, the country's default site before `except:`). Without the README the codes are shown as they are; nothing else is lost.
+
+### 54.2 Grouping: one entry per station on a frequency
+- An entry is (frequency, country, station); its lines become its slots (time, days, language, target, site). In B26: VLF/LW 51 lines into 46 entries, MW 740 into 148, SW 7594 into 3142 (8385 into 3336). Worst cases: Trans World Radio 1566 kHz (33 slots, one per language), Nemzetiségi Rádió 873 / 1188 (20 each).
+- Shown merged: adjacent and overlapping slots with the same days join (CNR5 765 kHz `0000-0900`, `0900-1000`, `1000-1705`, `2055-2300`, `2300-2400` is `2055-1705`), languages and targets listed once (`UR, A, HI`). An entry is on air when any slot is (UTC now, its days); `?` when only a "maybe" slot is.
+- Distance: with the user's location (the one DSC, HFDL and NAVTEX use) and the site's coordinates, an entry shows the distance to the nearest site on air (or to the first site).
+
+### 54.3 The module (left panel)
+```
+┌[-] Stations [x]──────────────┐
+│[x] Lookup [Manager] [Update] │
+│At 765 kHz:                   │
+│● Voice of IRI  IRN A   ME    │
+│  CNR5 Cross-St CHN M   TWN   │
+│Find(/):                      │
+│B26 to 28 Mar 2027, 3336 st.  │
+└──────────────────────────────┘
+```
+- `[x]` in the title: the module on or off. Off, nothing is loaded (the parsed data is dropped and its memory freed), nothing looks up, nothing goes to the strip.
+- `[x] Lookup`: the list at the active VFO's frequency follows it (within 1 kHz on SW, 2 kHz on LW/MW: MW channels are 9 or 10 kHz apart). Off, the list stays as last shown (or `Find` alone fills it), for the user who wants the strip only. On-air entries first (`●`), then by distance.
+- ENTER or a click on an entry opens its details (every slot with days, language and target spelled out from the README, the site with its distance); from there Tune, Copy to bookmarks.
+- `Find(/)` searches station names, countries and languages across the whole schedule.
+- The last row: season, validity, the count; `expired` after the validity's end; the reason when a file could not be read.
+- Settings (on the page): the schedule file (prompt with `[Browse…]`), the lookup tolerance.
+
+### 54.4 The page (Work Area, as Bookmarks' manager)
+- A table of entries (frequency, station, country, on-air state, languages, targets, km), filters (band, on air now, language, target, country, text) and sorting (frequency, station, km); an entry expands to its slots.
+- Keys and buttons: Tune (the active VFO to the frequency, mode from 54.1), Copy to bookmarks, the settings.
+
+### 54.5 Copy to bookmarks
+- One bookmark per station: name = the station, frequency, mode from 54.1, `geoinfo` = country / target / site, notes = `EiBi B26: ` and the merged slots and languages. Its time window: the entry's merged window when there is one, else all day; the user sets the slot in the bookmark editor (the copy opens it).
+- Copying the same station again makes another bookmark (the user may want it with a different slot); no duplicate check beyond the editor's.
+- The list: picked as Bookmarks' Copy picks one.
+
+### 54.6 On the strip
+- The strip shows Bookmarks, Stations, both, or neither: two switches (Bookmarks' `[x]` from 53, Stations' `On strip` in its settings). The strip is shown when either is on.
+- Stations on the strip: entries on air now in the visible span (`?` ones too, dim), one label per entry (the grouping keeps it readable), with the strip's rows (42); their dotted lines on the spectrum like the bookmarks', in their own colour.
+
+### 54.7 `[Update]`
+- Optional, only on the user's press: downloads the current season's `freq-Xzz.txt` and `README.TXT` from `http://www.eibispace.de/dx/` (the season from the date: A from the last Sunday of March, B from the last Sunday of October), with the same HTTP agent as the DSC and HFDL lookups, into the folder of the configured file (or the profile's `eibi/` when none is set). The old files are kept until the new ones parse. A README that fails (network, or no codes in it) does not undo the schedule: the module switches to the new schedule, keeps the old README, and its status says `README not updated: <why>`. Never automatic.
+
+### 54.8 Cost
+- Parsing at start is fine: 630 KB and 8385 lines (Python takes about 7 ms on the desktop; Rust about 1-2 ms, on a Pi 3 an estimated 10-20 ms) plus the README's 2789 lines. It runs on a thread of its own, so the start never waits; the file is read again only when its modification time or size changed, the file was changed, or after `[Update]`. A binary cache would cost about as much to read as the text to parse, so there is none.
+- Memory: station names, languages and targets interned (3336 entries), slots as small records (times as u16, days as a mask): well under 2 MB.
+- Lookup: entries sorted by frequency, a binary search when the VFO's frequency changes. On-air states once a minute; the strip's entries when the span, the center or the minute changes. Negligible beside the DSP.
+
+### 54.9 Code (planned)
+- `src/eibi/`: `parse` (text and CSV, days, Latin-1), `readme` (the four code tables, site coordinates), `schedule` (entries, slots, merging, on-air state, lookup, find), `update` (the download).
+- `StationsModule` in the left panel (after Bookmarks, 54.10), `Focus::Stations`, `WorkOwner::Stations` and its page; `AppState::strip_items` takes stations too; `BookmarkManager` gets a copy entry point.
+- Tests on the user's `freq-b26.txt` and `README.TXT` (ignored, as `tests/rtty_dwd.rs`), and small built-in samples for every Days form.
+
+### 54.10 As built (0.4.47-b, 2026-12-04)
+- The module sits right after Bookmarks, in the panel and in the TAB cycle (Bookmarks, Stations, Schedule). The panel's order is one list, `panel::PANEL_ORDER`; heights, starts, titles, hit regions and contents are looked up by module (`panel::slot`, `panel::is_collapsed`), not by position. (First built after Bandplan; moved on the user's request.) Panel rows: `[x] Lookup [Manager] [Update]`, `Find(/):`, the heading (`At 765 kHz:`, `Found 12:`, `Lookup off`, `None at 770 kHz`), five station rows (`●` on air, `?` maybe; the frequency only when it differs from the lookup's or in a search; the distance on the right, `4423km`), the selected station's languages, times and targets, the status (`B26 to 28 Mar 2027 (3336)`, `EXPIRED`, `no README`, `reading the schedule...`, `downloading freq-b26.txt...`, an error).
+- Keys in the module: Up / Down through the buttons, Find and the list; Left / Right between the buttons; ENTER presses, finds or tunes; F6 tunes, F4 copies; `/` finds there (not in Bookmarks) when the module is focused; Esc in Find clears it. A click selects a row, a second click tunes.
+- The page: `[File…]  [Update]  [x] Lookup  [ ] On strip  [ ] On air only`, Find with the status, a table (on-air mark, kHz, station, ITU, languages, targets, the merged times, km), the selected station's slots below (time, days, language with its README name, target with its name, the site and its distance), F1 Help, F3 File, F4 Copy, F5 Update, F6 Tune, F7 Find; ENTER tunes. The page opens on the module's selected station.
+- The strip: stations on air (and maybe, grey) in the span, in their own colour (`STATION_COLOR`), labels clickable (tune). Their dotted lines on the spectrum are the bookmarks' grey.
+- The schedule file prompt has `[Browse…]` (F3) listing every file (`PromptTarget::StationsFile`, `is_browsable`).
+- Measured on the user's B26 file: 8385 lines into 3336 entries (0 unread), the README 551 languages, 289 countries, 40 targets, 180 site countries; 49 site columns of the schedule have no coordinates in the README (`CHN` and `IND` with no site code among several sites, `xx` unknown), so those stations show no distance. Parsing took 67 ms in a debug build (release a few ms). `[Update]` was tried against eibispace.de into a temporary folder.
+- Code: `src/eibi/{mod,parse,readme,schedule,module,update}.rs`, `src/stations_app.rs`, `src/ui/{stations_view,stations_page}.rs`; `Focus::Stations`, `Collapsed::stations`, `WorkOwner::Stations`, `HitTarget::{StationsEnable, StationsButton, StationsField, StationsRow, StationsPageButton, StationsPageRow}`, `Config::stations` (`StationsConfig`: on, lookup, on_strip, path), `AppState::{strip_rows_shown, station_strip_items, stations_on_strip}`; strip keys `(STRIP_LIST, entry)`.
+- Tests: the parsers (every Days form, Latin-1, the columns, the CSV, the README tables and coordinates), grouping and merging, on air past midnight, lookup and find, the module (lookup order, find, off, the status, loading on a thread), the app (a station as a bookmark, copying twice, tuning with the mode, `/` and F6 in the module, the strip, the title checkbox), the panel's rows; `tests/eibi_b26.rs` (ignored) reads the user's files, draws the module and the page, and downloads B26.
+
+### 54.11 Search, filters and details (0.4.48-b, 2026-12-04)
+- Typing: `AppState::text_capture` covers the module's Find and the page's filters (`stations_page_typing`), so letters are text, not shortcuts (0.4.47-b took them as shortcuts: Find could not be typed into).
+- The module's Find matches the station's name only, case ignored (`Schedule::find_name`). Its row shows `Find(/): name, kHz, language…` when empty; while typed, `/` and the text over the whole row.
+- The page's filters, on one row: `Name: [...]  Language: [...]  On air at: [HHMM] [Now]`. Name contains (case ignored); Language a code or part of its README name (`Schedule::speaks`); On air at a typed `HHMM` (in the page's time zone, converted by `module::to_utc` on today there), or `now` (`[Now]`, F8; `[Any]` turns it off). F7 or `/` types into Name; TAB / Shift+TAB go between the fields while typing; ENTER keeps, Esc clears the field. `[On air only]` is gone (On air at: now).
+- `Time: [UTC]` / `[Local]` (F9, `StationsConfig::local_time`, saved): the table's times column and the time filter in local time (`Schedule::times_at`, weekdays moved when a window's start crosses midnight; `0000-2400` stays).
+- The page is split like NAVTEX and DSC: the table (bordered, its title `Stations: n of N` and the status) and `Station`, beside it on a wide page (3/5 : 2/5), below it on a tall one (`stations_page::split`).
+- `Station` shows `Key: value` lines (`eibi::details`), values lined up and wrapped: Name; Frequency (kHz and metres); Type (the README's special language `-CW`, `-TY`, `-HF`, `-TS`..., else Weather fax / VOLMET / NAVTEX by the name, Utility voice in USB / LSB, else Broadcast); Mode; Country; On air (now with its slot, maybe, or the next start in UTC and local and how long until it); Time slot(s) UTC; Time slot(s) Local (with `UTC+2`); Language(s) (the README name without speaker counts, and the code); Target(s); Location(s) (site, its country, coordinates; a site code the README lacks; else the home country); Distance (km, bearing and compass point, per site; or how to set the location); Notes (the special Days words spelled out: `irr` Irregular operation, `alt`, `tent`, `test`, `1.Sa` First Saturday of the month, `Last7`, `15Sep`...); Schedule (season and validity); Slots (each line: time, days, language, target, the site when there are several).
+- README country names lose the `*` that marks a non-official code.
+
+### 54.12 The page follows the module (0.4.49-b, 2026-12-06)
+- User report: opening the page sometimes went to the looked-up station and sometimes not (`o` did not, a page filter could hide it, and the open page ignored the module).
+- `StationsModule::page_follow(now, opening)`: the page's cursor goes to the module's selected station when the page opens (`open_page(WorkOwner::Stations)`, every way in) and, while the page owns the Work Area, whenever that selection changes (checked each turn in `sync_stations`: a click or key in the module's list, a new lookup after tuning or a spectrum jump, the module's search). Moves within the page stay until the module's selection changes again.
+- `page_select_entry` puts the station on the table's top row (the renderer keeps no empty rows under the last one) and clears the page's filters when they hide it, unless one is being typed into.
+- Tested: `stations_app` (`the_open_page_follows_the_modules_station`).
+
+## 55. Version 0.4.50-b: the user arranges the left panel (DONE, AWAITING REVIEW)
+
+User request (2026-12-06): the modules in any order, without more controls in their crowded frames; an arranging mode with arrows.
+- The order: `NavState::order` (`ui::nav`, `DEFAULT_ORDER` the built-in one: Source, Radio, Bookmarks, Stations, Schedule, Report, Bandplan). The panel (`ui::panel::{module_heights, slot}`, `render_left_panel`) draws in it and TAB goes Global, the modules in it, the Work Area. The Radio module (all its VFO blocks) is one unit; the VFOs' own order is not changed here.
+- Saved as `panel_order` in the config, by name (`Focus::name`), empty for the built-in order. Read forgivingly (`order_from_names`): unknown names and repeats dropped, a module not listed (one added later) goes after the module it follows in the built-in order.
+- The mode (`src/arrange_app.rs`): `A` or the Global bar's `[Arrange]` (between `Panel` and `[?] Help`; `[Done]` while arranging) starts it on the focused module, else the top one. Every module is its title line (the Radio module too, `Radio [Master]`), ` ▲ ▼ ` at its end (`HitTarget::ArrangeMove`), the picked one in the focus style; the status bar shows the keys (`arrange_app::HINT`). Tab / Shift+Tab (and Home / End) pick, Up / Down move the picked one (stopping at the ends), `R` the built-in order, ENTER or `[Done]` keeps, Esc puts back the order and the focus from before. Other keys do nothing; `q` keeps the order and quits as usual. A click on a title picks it, on ▲ / ▼ moves that module; other clicks do nothing; the wheel scrolls the panel. The modules' own folded or open state is untouched, so they open again as they were.
+- Alt+Up / Alt+Down move the focused module without the mode when nothing is open over the panel; elsewhere they are plain Up / Down (some terminals keep these keys).
+- Help: `A` and `Alt+↑/↓` in Global, a section "Arranging modules".
+- Tested: `ui::nav` (`tab_follows_the_users_order`, `the_saved_order_is_read_forgivingly`), `arrange_app` (keys, Esc, ENTER, `R`, the config round trip, Alt+arrows), `ui::mouse` (`arranging_with_the_mouse`).
+
+## 56. Version 0.5.0-b: the ShellSDR Client for Windows (DONE, AWAITING REVIEW)
+
+User request (2026-12-06): for Windows only a network client: no ShellSDR screen of its own, a form for the server and token at start, then the remote ShellSDR; a list of configured servers, each named by the user ("ShellSDR on XXX running HFDL"); a GitHub workflow building a self-contained Windows installer and uninstaller (`opus.dll` in it, nothing for the user to install); the client also in the Linux packages, built by `tools/dev build`. Development without a Windows machine: cross-built on Linux, tried by the user in a Windows 11 VirtualBox guest.
+
+### 56.1 The client (`src/gui/client.rs`, `src/bin/shellsdr-client.rs`)
+- A second program, `shellsdr-client` (cargo feature `gui`), a window and nothing else: it drives `remote::viewer::Viewer` directly, no `AppState`, no engine. On Windows a window program (`windows_subsystem = "windows"`, no console); an error before the window opens goes to `client.log` beside `client.toml`. `--version` prints the version.
+- The server list (`HostForm`, tested without egui): on the left the saved servers (name, address under it), `[New]`, `[Delete]`; on the right `Name`, `Address` (host or host:port, 7373 by default), `Token` (dots, `show`), `Audio` (`NET_BITRATES`), `[Connect]`, `[Save]` (when the form differs from the saved one). A click selects, a double click or ENTER in Address / Token connects. `[Connect]` saves a server with a name (new or over the selected one) and uses one without a name as typed. Values are trimmed; no address: says so.
+- Saved in `client.toml` in ShellSDR's config folder (`directories`: `%APPDATA%\ShellSDR` on Windows, `~/.config/ShellSDR` on Linux; written atomically): the servers (tokens in plain text, as the Network source's profile), the one picked last (the form opens on it), the window and text size.
+- Connecting: `Viewer::connect` (the network part: connect, the window request, the server's answer) runs on a thread, the window shows `Connecting to <name>…` with `[Cancel]`; `Pending::start` then starts the audio output and the reader on the window's thread (cpal's stream is not `Send`, so `Viewer::open` was split in two; `open` is `connect` + `start`). A refusal or failure comes back to the list with `<name>: <reason>`.
+- Connected: a bar of egui widgets on top (`[Disconnect]`, the name and the server's host, `Link <speed>`, the audio's compression as a menu changing it while connected, `Mute`, a volume slider, a refused change's note), the shared screen under it (`gui::screen`: the cells, the plots and pictures, and the keys, clicks and wheel as terminal events, shared with `--gui`). The grid's size follows the window (`Viewer::resize`); `Ctrl+=` / `Ctrl+-` / `Ctrl+0` the text size. The audio choice made in the bar is kept in the saved server at `[Disconnect]`. A link the server closes comes back to the list with the reason.
+- The window: on Windows the wgpu renderer (Direct3D 12, with its software fallback) instead of glow, as Windows without a GPU driver (a virtual machine too) offers only OpenGL 1.1; Linux keeps glow. The monospace font, DejaVu Sans Mono, is now built in (`assets/fonts/`, its licence beside it) for both windows, instead of read from `/usr/share/fonts`.
+
+### 56.2 Building for Windows
+- Cargo feature `soapy` (default) holds the `soapysdr` dependency; without it `source/soapy_none.rs` stands in for `source/soapy.rs` (no devices, `open` fails, uninhabited types), so nothing else changes. The Windows build: `--no-default-features --features gui --bin shellsdr-client`.
+- Linux-only places get a Windows version: the local time and its offset from jiff's system time zone (`bookmarks::model::local_hhmm_now`, `schedule::window::local_offset_min`), the health readings (`disk_free`, `clock_synced`, `rss_kb`) None; the display check before a window opens only on Unix. Opus on Windows is `opus.dll` beside the program, loaded by its full path only.
+- `Cargo.lock`: `gpu-allocator` (wgpu's Direct3D allocator) was resolved to `windows` 0.54 (cpal's) while wgpu-hal uses 0.62, which does not compile; it is pinned to 0.62 in the lock file (its range allows both). A `cargo update` must keep that.
+- `build.rs` (Windows targets only): the icon (`assets/windows/shellsdr.ico`, from the SVG) and the version information as a resource of `shellsdr-client.exe`, with MinGW's `windres`.
+- `tools/dev build [release|debug] win64` (also in `all`): `docker/Dockerfile.win` (Ubuntu 24.04, MinGW-w64, Rust with `x86_64-pc-windows-gnu`, NSIS, and `opus.dll` built from the Xiph 1.5.2 source checked against its SHA-256, without the stack protector so it needs only `KERNEL32` and `msvcrt`), then the stage (the `.exe`, `opus.dll`, the icon, `README.txt`, `COPYING.txt`, `licenses/` with Opus' and DejaVu's, all CRLF), `dist/ShellSDR-Client-<version>-win64-setup.exe` (`assets/windows/shellsdr-client.nsi`) and `dist/ShellSDR-Client-<version>-win64.zip` (the folder `ShellSDR Client`). The build prints the DLLs the `.exe` and `opus.dll` import (Windows' own only).
+- The installer (NSIS, Modern UI): for the current user, no administrator rights, `%LOCALAPPDATA%\Programs\ShellSDR Client`; pages welcome, licence (GPL), components (the client; a desktop shortcut, optional), folder, progress, finish (start it); a Start menu shortcut; the uninstaller in Settings > Apps (`HKCU\...\Uninstall\ShellSDRClient` with the version, the icon and the quiet uninstall). The uninstaller removes what was installed and asks whether to remove the saved servers (`client.toml`, `client.log`; silent: kept). Not signed: SmartScreen says "unknown publisher".
+- The Linux packages (`tools/dev build`, `deb`) build and carry `bin/shellsdr-client` too, with a menu entry `shellsdr-client.desktop`.
+- GitHub workflow: job `windows` (Ubuntu, `tools/dev build release win64`, the installer and the zip as artifacts) and `windows-install-test` (Windows: a silent install, the files, the shortcut and the Apps entry, `shellsdr-client --version`, the zip's `opus.dll`, a silent uninstall removing the folder and the entry); a release tag attaches both. The Linux install test also runs `shellsdr-client --version`.
+
+### 56.3 Not in this version
+- The full ShellSDR on Windows (section 50), signing the installer, an arm64 Windows build, an MSVC build.
+- Tested: `gui::client` (`servers_are_added_changed_and_deleted`, `connecting_saves_a_named_server_only`), the remote tests through the split `Viewer::open`; the Windows build and packages built here; not run here on Windows (the user's VirtualBox guest and the workflow's Windows job).

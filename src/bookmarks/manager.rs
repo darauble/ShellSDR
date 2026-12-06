@@ -65,6 +65,9 @@ pub enum PageField {
     Lists,
     ListButtons,
     StripRows,
+    /// `Colors: [Assigned]` / `[Theme]`: the strip uses the lists' colors
+    /// or the theme's.
+    Colors,
     Sort,
     Find,
     /// The bookmark rows.
@@ -72,10 +75,11 @@ pub enum PageField {
 }
 
 impl PageField {
-    pub const ALL: [PageField; 6] = [
+    pub const ALL: [PageField; 7] = [
         PageField::Lists,
         PageField::ListButtons,
         PageField::StripRows,
+        PageField::Colors,
         PageField::Sort,
         PageField::Find,
         PageField::Table,
@@ -89,6 +93,9 @@ impl PageField {
 /// The panel's buttons on its first row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelButton {
+    /// Bookmarks on or off (0.4.46): off hides the strip and the
+    /// spectrum's bookmark lines; the lists stay and can be edited.
+    On,
     /// Open the Manager page.
     Manager,
     /// The active VFO into the list shown, without the editor.
@@ -96,10 +103,14 @@ pub enum PanelButton {
 }
 
 impl PanelButton {
-    pub const ALL: [PanelButton; 2] = [PanelButton::Manager, PanelButton::QuickAdd];
+    pub const ALL: [PanelButton; 3] =
+        [PanelButton::On, PanelButton::Manager, PanelButton::QuickAdd];
 
-    pub fn label(self) -> &'static str {
+    /// The label; `on`: whether bookmarks are on (the `On` checkbox).
+    pub fn label(self, on: bool) -> &'static str {
         match self {
+            PanelButton::On if on => "[x] On",
+            PanelButton::On => "[ ] On",
             PanelButton::Manager => "[Manager]",
             PanelButton::QuickAdd => "[Quick Add]",
         }
@@ -114,14 +125,17 @@ pub enum ListButton {
     Delete,
     /// Show/hide the list on the strip.
     Visibility,
+    /// Pick the list's color.
+    Color,
 }
 
 impl ListButton {
-    pub const ALL: [ListButton; 4] = [
+    pub const ALL: [ListButton; 5] = [
         ListButton::New,
         ListButton::Rename,
         ListButton::Delete,
         ListButton::Visibility,
+        ListButton::Color,
     ];
 
     /// Button label; the visibility button names the action it performs.
@@ -132,6 +146,7 @@ impl ListButton {
             ListButton::Delete => "[Del]",
             ListButton::Visibility if shown => "[Hide]",
             ListButton::Visibility => "[Show]",
+            ListButton::Color => "[Color]",
         }
     }
 }
@@ -179,6 +194,8 @@ pub enum Request {
     RenameList,
     /// Confirm deleting the selected list.
     DeleteList,
+    /// Pick the selected list's color.
+    PickListColor,
     /// Open the editor on a new bookmark captured from the active VFO.
     Add,
     /// Open the editor on bookmark `idx` of the selected list.
@@ -197,6 +214,10 @@ pub struct BookmarkView {
     pub list: Option<String>,
     pub strip_rows: u16,
     pub sort: SortKey,
+    /// The strip uses the lists' colors (else the theme's).
+    pub list_colors: bool,
+    /// Bookmarks shown (the strip and the spectrum's lines, 0.4.46).
+    pub enabled: bool,
 }
 
 impl Default for BookmarkView {
@@ -205,6 +226,8 @@ impl Default for BookmarkView {
             list: None,
             strip_rows: DEFAULT_STRIP_ROWS,
             sort: SortKey::default(),
+            list_colors: true,
+            enabled: true,
         }
     }
 }
@@ -228,6 +251,12 @@ pub struct BookmarkManager {
     /// First visible bookmark row (index into `view()`).
     scroll: usize,
     pub strip_rows: u16,
+    /// The strip colors bookmarks by their list's color (else by the
+    /// theme); off-air ones are dark grey then.
+    pub list_colors: bool,
+    /// Bookmarks on: the strip and the spectrum's bookmark lines are shown
+    /// (0.4.46). Off, the lists stay and can be edited and tuned.
+    pub enabled: bool,
     /// Set when the store changed and must be saved.
     dirty: bool,
 }
@@ -263,6 +292,8 @@ impl BookmarkManager {
             filter_editing: false,
             scroll: 0,
             strip_rows: DEFAULT_STRIP_ROWS,
+            list_colors: true,
+            enabled: true,
             dirty: false,
         };
         m.select_first();
@@ -595,12 +626,22 @@ impl BookmarkManager {
                 self.toggle_visibility();
                 Request::None
             }
+            ListButton::Color => Request::PickListColor,
         }
+    }
+
+    /// The strip's rows on screen: none when bookmarks are off.
+    pub fn strip_rows_shown(&self) -> u16 {
+        if self.enabled { self.strip_rows } else { 0 }
     }
 
     pub fn press_panel_button(&mut self, b: PanelButton) -> Request {
         self.select_panel_button(b);
         match b {
+            PanelButton::On => {
+                self.enabled = !self.enabled;
+                Request::None
+            }
             PanelButton::Manager => Request::OpenPage,
             PanelButton::QuickAdd => Request::QuickAdd,
         }
@@ -664,6 +705,7 @@ impl BookmarkManager {
                 self.list_button = step_in(&ListButton::ALL, self.list_button, dir);
             }
             PageField::StripRows => self.adjust_rows(dir),
+            PageField::Colors => self.list_colors = !self.list_colors,
             PageField::Sort => self.toggle_sort(),
             PageField::Find => {}
         }
@@ -683,6 +725,10 @@ impl BookmarkManager {
                 } else {
                     self.strip_rows + 1
                 };
+                Request::None
+            }
+            PageField::Colors => {
+                self.list_colors = !self.list_colors;
                 Request::None
             }
             PageField::Sort => {
@@ -855,6 +901,16 @@ impl BookmarkManager {
         }
     }
 
+    /// Set the selected list's color (`#RRGGBB`; None: the theme's).
+    pub fn set_list_color(&mut self, color: Option<String>) {
+        if let Some(l) = self.store.lists.get_mut(self.list)
+            && l.color != color
+        {
+            l.color = color;
+            self.dirty = true;
+        }
+    }
+
     /// Show/hide the selected list on the strip.
     pub fn toggle_visibility(&mut self) {
         if let Some(l) = self.store.lists.get_mut(self.list) {
@@ -961,12 +1017,16 @@ impl BookmarkManager {
             list: self.current_list().map(|l| l.name.clone()),
             strip_rows: self.strip_rows,
             sort: self.sort,
+            list_colors: self.list_colors,
+            enabled: self.enabled,
         }
     }
 
     pub fn apply_view_config(&mut self, v: &BookmarkView) {
         self.strip_rows = v.strip_rows.clamp(MIN_STRIP_ROWS, MAX_STRIP_ROWS);
         self.sort = v.sort;
+        self.list_colors = v.list_colors;
+        self.enabled = v.enabled;
         if let Some(i) = v.list.as_deref().and_then(|n| self.store.list_index(n)) {
             self.list = i;
         }
@@ -1166,6 +1226,10 @@ mod tests {
         m.page_down();
         assert_eq!(m.page_field(), PageField::ListButtons, "past the last list");
         m.page_down();
+        m.page_down();
+        assert_eq!(m.page_field(), PageField::Colors);
+        m.page_horizontal(1);
+        assert!(!m.list_colors, "Left/Right flip the colors");
         m.page_down();
         m.page_down();
         assert_eq!(m.page_field(), PageField::Find);
@@ -1369,12 +1433,15 @@ mod tests {
         let mut m = mgr();
         m.select_list(1);
         m.strip_rows = 5;
+        m.enabled = false;
         m.toggle_sort();
         let v = m.view_config();
         let mut m2 = mgr();
         m2.apply_view_config(&v);
         assert_eq!(m2.current_list().unwrap().name, "Empty");
         assert_eq!(m2.strip_rows, 5);
+        assert!(!m2.enabled, "bookmarks off is kept");
+        assert_eq!(m2.strip_rows_shown(), 0);
         assert_eq!(m2.sort, SortKey::Name);
     }
 }

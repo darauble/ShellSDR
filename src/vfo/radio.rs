@@ -23,6 +23,9 @@ pub enum RadioField {
     Frequency,
     /// The VFO's type (`Voice`, ...).
     Type,
+    /// The tuning step of the type (Voice: of its mode): the wheel over the
+    /// spectrum tunes by it.
+    Step,
     /// The i-th visible field of the active type's schema.
     Setting(u8),
     Audio,
@@ -40,16 +43,23 @@ pub enum RadioField {
     RecDir,
     /// The [Record] / [Stop] button.
     Record,
+    /// The `[x] On [Rename] [Remove]` row, shown when there are several
+    /// VFOs (Master has only `[x] On`; 1.0.0, spec 37.3); the button under
+    /// the cursor is `RadioModule::manage_button`.
+    Manage,
+    /// The VFO's own volume stepper (1.0.0).
+    Volume,
+    /// `[Add VFO]`, the last VFO block's last row (1.0.0).
+    AddVfo,
 }
 
 impl RadioField {
-    /// Voice's rows by position (Mode, Bandwidth, Snap, then CW tone in CW /
-    /// AM AGC in AM).
+    /// Voice's rows by position (Mode, Bandwidth, then CW tone in CW / AM
+    /// AGC in AM).
     pub const MODE: RadioField = RadioField::Setting(0);
     pub const BANDWIDTH: RadioField = RadioField::Setting(1);
-    pub const SNAP: RadioField = RadioField::Setting(2);
-    pub const CW_TONE: RadioField = RadioField::Setting(3);
-    pub const AM_AGC: RadioField = RadioField::Setting(3);
+    pub const CW_TONE: RadioField = RadioField::Setting(2);
+    pub const AM_AGC: RadioField = RadioField::Setting(2);
 }
 
 /// Clamp a CW pitch to the allowed range (250..3000 Hz).
@@ -72,6 +82,9 @@ pub struct RadioModule {
     /// Available audio output options (system default is implicit at index 0
     /// and not stored here).
     audio_options: Vec<crate::engine::audio::OutputOption>,
+    /// The button of the `Manage` row under the cursor: 0 `[x] On`, 1
+    /// `[Rename]`, 2 `[Remove]`.
+    manage_button: usize,
 }
 
 impl RadioModule {
@@ -84,17 +97,23 @@ impl RadioModule {
             field: RadioField::Frequency,
             editing: false,
             audio_options: Vec::new(),
+            manage_button: 0,
         }
     }
 
     /// The fields visible for the active VFO, in navigation order. `CwTone`
     /// appears only in CW mode.
     pub fn visible_fields(&self) -> Vec<RadioField> {
-        let mut f = vec![RadioField::Frequency, RadioField::Type];
+        let mut f = Vec::new();
+        if self.vfos.len() > 1 {
+            f.push(RadioField::Manage);
+        }
+        f.extend([RadioField::Frequency, RadioField::Type]);
         let n = self.setting_fields().len().min(u8::MAX as usize);
         f.extend((0..n).map(|i| RadioField::Setting(i as u8)));
+        f.push(RadioField::Step);
         if self.has_audio() {
-            f.extend([RadioField::Audio, RadioField::Mute]);
+            f.extend([RadioField::Audio, RadioField::Volume, RadioField::Mute]);
         }
         f.extend([
             RadioField::RecNative,
@@ -104,7 +123,89 @@ impl RadioModule {
             RadioField::RecDir,
             RadioField::Record,
         ]);
+        if self.active + 1 == self.vfos.len() {
+            f.push(RadioField::AddVfo);
+        }
         f
+    }
+
+    /// The `Manage` row's button under the cursor (0 `[x] On`, 1
+    /// `[Rename]`, 2 `[Remove]`).
+    pub fn manage_button(&self) -> usize {
+        self.manage_button.min(self.manage_buttons() - 1)
+    }
+
+    /// How many buttons the `Manage` row has (Master: only `[x] On`).
+    pub fn manage_buttons(&self) -> usize {
+        self.manage_kinds().len()
+    }
+
+    /// What the `Manage` row's buttons do, in order: 0 `[x] On`, 1
+    /// `[Rename]`, 2 `[Remove]`. Master has only the first; a job's own
+    /// VFO has no `[Rename]` (spec 37.7).
+    pub fn manage_kinds(&self) -> &'static [usize] {
+        if self.active == 0 {
+            &[0]
+        } else if self.active().job.is_some() {
+            &[0, 2]
+        } else {
+            &[0, 1, 2]
+        }
+    }
+
+    /// What the button under the cursor does (see [`Self::manage_kinds`]).
+    pub fn manage_kind(&self) -> usize {
+        let k = self.manage_kinds();
+        k[self.manage_button().min(k.len() - 1)]
+    }
+
+    /// Move the `Manage` row's button cursor by `dir`, wrapping.
+    pub fn step_manage_button(&mut self, dir: i32) {
+        let n = self.manage_buttons() as i32;
+        self.manage_button = (self.manage_button() as i32 + dir).rem_euclid(n) as usize;
+    }
+
+    pub fn set_manage_button(&mut self, b: usize) {
+        self.manage_button = b.min(self.manage_buttons() - 1);
+    }
+
+    /// Make VFO `idx` active as its block takes the focus: no edit carried
+    /// over, the field cursor kept where the new VFO has that row. False
+    /// for an index out of range.
+    pub fn focus_vfo(&mut self, idx: usize) -> bool {
+        if idx >= self.vfos.len() || idx == self.active {
+            return idx < self.vfos.len();
+        }
+        self.editing = false;
+        self.set_active(idx);
+        self.manage_button = 0;
+        self.clamp_field();
+        true
+    }
+
+    /// Make `idx` the active index and nothing else (the editor, the field
+    /// and the edit stay): `AppState::with_vfo` lends the active role for a
+    /// moment and gives it back.
+    pub fn swap_active_index(&mut self, idx: usize) {
+        if idx < self.vfos.len() {
+            self.active = idx;
+        }
+    }
+
+    /// A copy whose active VFO is `idx`, for drawing that VFO's block (the
+    /// rows are built from the active VFO).
+    pub fn viewed_as(&self, idx: usize) -> RadioModule {
+        let mut m = self.clone();
+        m.editing = false;
+        m.set_active(idx.min(self.vfos.len() - 1));
+        m
+    }
+
+    /// Step the active VFO's volume by `dir` tenths.
+    pub fn step_volume(&mut self, dir: i32) {
+        let i = self.active;
+        let v = self.vfos[i].volume + dir as f32 * 0.1;
+        self.set_volume(i, v);
     }
 
     /// Flip one recording choice (Native / Baseband / Minimize) of the
@@ -285,6 +386,7 @@ impl RadioModule {
         match self.field {
             RadioField::Frequency => self.freq.cursor_left(),
             RadioField::Type => self.cycle_type(-1),
+            RadioField::Step => self.step_step(-1),
             RadioField::Setting(i) => self.step_setting(i as usize, -1),
             f if Self::is_rec_check(f) => self.toggle_rec(f),
             RadioField::Mute => self.toggle_mute(),
@@ -300,6 +402,7 @@ impl RadioModule {
         match self.field {
             RadioField::Frequency => self.freq.cursor_right(),
             RadioField::Type => self.cycle_type(1),
+            RadioField::Step => self.step_step(1),
             RadioField::Setting(i) => self.step_setting(i as usize, 1),
             f if Self::is_rec_check(f) => self.toggle_rec(f),
             RadioField::Mute => self.toggle_mute(),
@@ -474,6 +577,7 @@ impl RadioModule {
     pub fn edit_toggle_dir(&mut self, f: RadioField, dir: i32) {
         match f {
             RadioField::Type => self.cycle_type(dir),
+            RadioField::Step => self.step_step(dir),
             RadioField::Setting(i) => self.step_setting(i as usize, dir),
             _ => {}
         }
@@ -494,6 +598,11 @@ impl RadioModule {
             .unwrap_or(0) as i32;
         let next = opts[((i + dir) % n + n) as usize % opts.len()].clone();
         self.set_type(&next);
+    }
+
+    /// Step the active VFO's tuning step through the offered steps.
+    pub fn step_step(&mut self, dir: i32) {
+        self.active_mut().step_step(dir);
     }
 
     /// All VFOs, in order (Master first).
@@ -626,14 +735,6 @@ impl RadioModule {
         }
     }
 
-    /// Replace the active (Master) VFO from its profile entry and rebind the
-    /// frequency editor.
-    pub fn set_active_from_entry(&mut self, name: &str, e: &crate::config::VfoEntry) {
-        self.vfos[self.active] = Vfo::from_entry(name, e);
-        self.freq = FreqEntry::new(self.vfos[self.active].frequency_hz);
-        self.clamp_field();
-    }
-
     /// Apply a bookmark's demod settings to the active VFO: the mode (with
     /// its defaults), then the saved bandwidth (floored at the mode minimum),
     /// CW tone (clamped like the CW field) and AM AGC. Any edit in progress
@@ -701,7 +802,7 @@ impl RadioModule {
     /// Set the active VFO's absolute frequency and rebind the editor.
     pub fn active_mut_freq(&mut self, hz: u64) {
         self.active_mut().frequency_hz = hz;
-        self.freq = FreqEntry::new(hz);
+        self.freq.retune(hz);
     }
 
     /// Commit the pending frequency edit to the active VFO, clamping to the
@@ -712,23 +813,228 @@ impl RadioModule {
         r
     }
 
-    /// Move every VFO so its offset from center is preserved when the source
-    /// center changes from `old_center` to `new_center`. A VFO at offset 0
-    /// stays centered (moves to `new_center`). Rebinds the active VFO's
-    /// frequency editor to its new frequency.
-    pub fn reproject_to_center(&mut self, old_center: u64, new_center: u64) {
-        let delta = new_center as i64 - old_center as i64;
-        for v in &mut self.vfos {
-            let nf = v.frequency_hz as i64 + delta;
+    /// The source center moved from `old_center` to `new_center` (spec
+    /// 37.2): every VFO keeps its absolute frequency, and those the span no
+    /// longer covers are out of span; except the active VFO, which is kept in
+    /// span: when it would leave it, it moves with the center (keeping its
+    /// offset, the rule before 1.0.0). `rate_hz` is the effective rate.
+    /// Rebinds the active VFO's frequency editor unless it is mid-edit.
+    pub fn center_moved(&mut self, old_center: u64, new_center: u64, rate_hz: f64) {
+        let v = &mut self.vfos[self.active];
+        if !v.in_span(new_center, rate_hz) {
+            let nf = v.frequency_hz as i64 + (new_center as i64 - old_center as i64);
             v.frequency_hz = nf.max(0) as u64;
         }
-        // Keep the editor in sync with the (possibly moved) active VFO, unless
-        // the user is mid-edit on it.
         if !self.freq.is_dirty() {
-            self.freq = FreqEntry::new(self.vfos[self.active].frequency_hz);
+            self.freq.retune(self.vfos[self.active].frequency_hz);
         }
     }
+
+    // ── The VFO collection (1.0.0, spec 37.1, 37.3) ──────────────────────
+
+    /// The VFO named `name` (case-insensitive).
+    pub fn index_of(&self, name: &str) -> Option<usize> {
+        self.vfos
+            .iter()
+            .position(|v| v.name.eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Whether another VFO may be added.
+    pub fn can_add(&self) -> bool {
+        self.vfos.len() < MAX_VFOS
+    }
+
+    /// `name` checked as a VFO's new name (trimmed): 1 to 16 characters,
+    /// not `Master`, not another VFO's (`except` is the VFO being renamed).
+    pub fn check_name(&self, name: &str, except: Option<usize>) -> Result<String, String> {
+        let n = name.trim();
+        if n.is_empty() {
+            return Err("A VFO needs a name".into());
+        }
+        if n.chars().count() > MAX_NAME {
+            return Err(format!("At most {MAX_NAME} characters"));
+        }
+        if n.eq_ignore_ascii_case(MASTER) {
+            return Err("Master is the first VFO's name".into());
+        }
+        if n.starts_with(crate::schedule::job::OWN) {
+            return Err(format!("{} is for jobs", crate::schedule::job::OWN));
+        }
+        match self.index_of(n) {
+            Some(i) if Some(i) != except => Err(format!("{n} exists already")),
+            _ => Ok(n.to_string()),
+        }
+    }
+
+    /// A name for a new VFO: `VFO 2`, `VFO 3`... (the first free one).
+    pub fn proposed_name(&self) -> String {
+        (2..)
+            .map(|i| format!("VFO {i}"))
+            .find(|n| self.index_of(n).is_none())
+            .unwrap_or_default()
+    }
+
+    /// Add a VFO named `name` with the active VFO's type and settings, 1.5
+    /// bandwidths above it (below when that is out of span, the center when
+    /// neither fits), enabled, unmuted, on the default output, and make it
+    /// active (spec 37.3). Its index.
+    pub fn add_vfo(&mut self, name: &str, center_hz: u64, rate_hz: f64) -> Result<usize, String> {
+        if !self.can_add() {
+            return Err(format!("At most {MAX_VFOS} VFOs"));
+        }
+        let name = self.check_name(name, None)?;
+        let src = self.active();
+        let mut v = src.clone();
+        v.name = name;
+        v.enabled = true;
+        v.collapsed = false;
+        v.recording = false;
+        v.muted = false;
+        v.volume = 1.0;
+        v.audio_device = None;
+        let step = (src.bandwidth() * 1.5).round().max(1.0) as u64;
+        let above = src.frequency_hz.saturating_add(step);
+        let below = src.frequency_hz.saturating_sub(step);
+        v.frequency_hz = [above, below]
+            .into_iter()
+            .find(|&f| crate::vfo::model::fits_span(f, v.channel_extent(), center_hz, rate_hz))
+            .unwrap_or(center_hz);
+        v.frequency_hz = crate::vfo::model::snap(v.frequency_hz, v.snap());
+        self.vfos.push(v);
+        let i = self.vfos.len() - 1;
+        self.set_active(i);
+        self.field = RadioField::Frequency;
+        self.editing = false;
+        Ok(i)
+    }
+
+    /// Add a VFO for job `job`'s run (`VFO: (own)`, spec 37.7): named
+    /// after `base` (the bookmark; ` (2)`... when the name is taken), tuned
+    /// to `hz`, enabled, unmuted, on the default output, folded, at the end
+    /// of the panel and not made active. The caller sets its type. Its
+    /// index.
+    pub fn add_job_vfo(&mut self, base: &str, job: u64, hz: u64) -> Result<usize, String> {
+        if !self.can_add() {
+            return Err(format!("At most {MAX_VFOS} VFOs"));
+        }
+        let name = self.name_from(base);
+        let mut v = Vfo::new(name, hz, crate::vfo::model::Mode::Nfm);
+        v.collapsed = true;
+        v.job = Some(job);
+        self.vfos.push(v);
+        Ok(self.vfos.len() - 1)
+    }
+
+    /// A free VFO name made from `base` (a bookmark's name): trimmed to
+    /// the name limit, ` (2)`, ` (3)`... added when taken; `Job` for a
+    /// blank or `Master` base.
+    pub fn name_from(&self, base: &str) -> String {
+        let b = base.trim();
+        let b = if b.is_empty() || b.eq_ignore_ascii_case(MASTER) {
+            "Job"
+        } else {
+            b
+        };
+        let cut = |s: &str, n: usize| -> String { s.chars().take(n).collect::<String>() };
+        let first = cut(b, MAX_NAME).trim_end().to_string();
+        if self.index_of(&first).is_none() {
+            return first;
+        }
+        (2..)
+            .map(|i| {
+                let tail = format!(" ({i})");
+                let keep = MAX_NAME.saturating_sub(tail.chars().count());
+                format!("{}{tail}", cut(b, keep).trim_end())
+            })
+            .find(|n| self.index_of(n).is_none())
+            .unwrap_or_default()
+    }
+
+    /// The index of the VFO made for job `job`.
+    pub fn job_vfo(&self, job: u64) -> Option<usize> {
+        self.vfos.iter().position(|v| v.job == Some(job))
+    }
+
+    /// Remove VFO `idx` (never Master). An active VFO removed hands the
+    /// active role to Master.
+    pub fn remove_vfo(&mut self, idx: usize) -> Result<Vfo, String> {
+        if idx == 0 || idx >= self.vfos.len() {
+            return Err("Master cannot be removed".into());
+        }
+        let v = self.vfos.remove(idx);
+        if self.active == idx {
+            self.set_active(0);
+        } else if self.active > idx {
+            self.active -= 1;
+        }
+        self.clamp_field();
+        Ok(v)
+    }
+
+    /// Rename VFO `idx` (never Master). The old name.
+    pub fn rename_vfo(&mut self, idx: usize, name: &str) -> Result<String, String> {
+        if idx == 0 || idx >= self.vfos.len() {
+            return Err("Master cannot be renamed".into());
+        }
+        let name = self.check_name(name, Some(idx))?;
+        Ok(std::mem::replace(&mut self.vfos[idx].name, name))
+    }
+
+    /// Enable or disable VFO `idx`; disabling ends its recording.
+    pub fn set_enabled(&mut self, idx: usize, on: bool) {
+        if let Some(v) = self.vfos.get_mut(idx) {
+            v.enabled = on;
+            if !on {
+                v.recording = false;
+            }
+        }
+    }
+
+    /// Set VFO `idx`'s volume (0.0..=1.0, on a 10 % grid).
+    pub fn set_volume(&mut self, idx: usize, volume: f32) {
+        if let Some(v) = self.vfos.get_mut(idx) {
+            v.volume = (volume.clamp(0.0, 1.0) * 10.0).round() / 10.0;
+        }
+    }
+
+    /// Fold or unfold VFO `idx`'s block.
+    pub fn set_collapsed(&mut self, idx: usize, collapsed: bool) {
+        if let Some(v) = self.vfos.get_mut(idx) {
+            v.collapsed = collapsed;
+        }
+    }
+
+    /// Make the next (`dir` > 0) or previous VFO active, wrapping (`v` /
+    /// `V`, spec 37.2).
+    pub fn cycle_active(&mut self, dir: i32) {
+        let n = self.vfos.len() as i32;
+        let i = (self.active as i32 + dir.signum()).rem_euclid(n);
+        self.set_active(i as usize);
+        self.editing = false;
+        self.clamp_field();
+    }
+
+    /// Replace the VFOs with `vfos` (Master first; a profile load) and make
+    /// `active` active (Master when out of range).
+    pub fn set_vfos(&mut self, vfos: Vec<Vfo>, active: usize) {
+        if vfos.is_empty() {
+            return;
+        }
+        self.vfos = vfos;
+        self.vfos.truncate(MAX_VFOS);
+        self.active = 0;
+        self.editing = false;
+        self.set_active(active.min(self.vfos.len() - 1));
+        self.clamp_field();
+    }
 }
+
+/// At most this many VFOs, Master and a job's own included (spec 37.1).
+pub const MAX_VFOS: usize = 4;
+/// The longest VFO name.
+pub const MAX_NAME: usize = 16;
+/// The first VFO's fixed name.
+pub const MASTER: &str = "Master";
 
 #[cfg(test)]
 mod tests {
@@ -738,16 +1044,18 @@ mod tests {
         let f = r.visible_fields();
         let n = f.len();
         assert_eq!(
-            &f[n - 8..],
+            &f[n - 10..],
             &[
                 RadioField::Audio,
+                RadioField::Volume,
                 RadioField::Mute,
                 RadioField::RecNative,
                 RadioField::RecBaseband,
                 RadioField::RecMinimize,
                 RadioField::RecName,
                 RadioField::RecDir,
-                RadioField::Record
+                RadioField::Record,
+                RadioField::AddVfo,
             ]
         );
     }
@@ -874,7 +1182,8 @@ mod tests {
         let mut r = RadioModule::new(100_000_000);
         let f = r.visible_fields();
         let a = f.iter().position(|x| *x == RadioField::Audio).unwrap();
-        assert_eq!(f[a + 1], RadioField::Mute);
+        assert_eq!(f[a + 1], RadioField::Volume);
+        assert_eq!(f[a + 2], RadioField::Mute);
         r.toggle_mute();
         assert!(r.active().muted);
         r.select_field(RadioField::Mute);
@@ -980,16 +1289,21 @@ mod tests {
         r.field_next();
         assert_eq!(r.field(), RadioField::BANDWIDTH);
         r.field_next();
-        assert_eq!(r.field(), RadioField::SNAP);
+        assert_eq!(r.field(), RadioField::Step);
         r.field_next();
-        // NFM: no CwTone, so next is Audio, Mute, then the recorder.
+        // NFM: no CwTone, so next is Audio, Volume, Mute, then the
+        // recorder and [Add VFO].
         assert_eq!(r.field(), RadioField::Audio);
+        r.field_next();
+        assert_eq!(r.field(), RadioField::Volume);
         r.field_next();
         assert_eq!(r.field(), RadioField::Mute);
         for _ in 0..6 {
             r.field_next();
         }
         assert_eq!(r.field(), RadioField::Record);
+        r.field_next();
+        assert_eq!(r.field(), RadioField::AddVfo);
         r.field_next();
         assert_eq!(r.field(), RadioField::Frequency, "wraps");
     }
@@ -1000,7 +1314,7 @@ mod tests {
         let mut r = RadioModule::new(100_000_000);
         r.apply_settings(Mode::Cw, 200.0, 2_995.0, AmAgcMode::Off);
         assert_eq!(r.active().cw_tone_hz, 2_995.0, "above SDR++'s 1250 Hz");
-        r.step_setting(3, 1);
+        r.step_setting(2, 1);
         assert_eq!(r.active().cw_tone_hz, 3_000.0, "clamped at the top");
         r.apply_settings(Mode::Cw, 200.0, 5_000.0, AmAgcMode::Off);
         assert_eq!(r.active().cw_tone_hz, 3_000.0);
@@ -1088,7 +1402,7 @@ mod tests {
     }
 
     #[test]
-    fn editing_bandwidth_and_snap_steps() {
+    fn editing_bandwidth_and_step_steps() {
         let mut r = RadioModule::new(100_000_000);
         // Go to Bandwidth (Frequency, Type, Mode, Bandwidth).
         r.field_next();
@@ -1101,44 +1415,183 @@ mod tests {
         assert!(r.active().bandwidth_hz > bw0);
         r.toggle_edit(0, 2_000_000_000); // leave edit (not frequency -> no commit)
 
-        // Snap.
-        r.field_next();
-        assert_eq!(r.field(), RadioField::SNAP);
-        r.toggle_edit(0, 2_000_000_000);
-        r.edit_right();
-        assert!(r.active().snap_hz > 0);
+        // Step: NFM's is 2.5 kHz; the next offered is 5 kHz.
+        r.select_field(RadioField::Step);
+        assert_eq!(r.active().step_hz(), 2_500);
+        r.edit_toggle_dir(RadioField::Step, 1);
+        assert_eq!(r.active().step_hz(), 5_000);
+        assert_eq!(r.active().snap(), 5_000, "Voice snaps to its step");
     }
 
     #[test]
-    fn reproject_preserves_vfo_offset_from_center() {
-        // Master at center 100 MHz, offset 0. Move center to 101 MHz; the VFO
-        // (offset 0) follows to 101 MHz.
+    fn the_step_is_kept_per_voice_mode_and_per_type() {
         let mut r = RadioModule::new(100_000_000);
-        r.reproject_to_center(100_000_000, 101_000_000);
-        assert_eq!(r.active().frequency_hz, 101_000_000);
-        assert_eq!(r.freq().committed_hz(), 101_000_000, "editor rebinds");
+        r.set_mode(Mode::Am);
+        assert_eq!(r.active().step_hz(), 1_000, "SDR++: AM 1 kHz");
+        r.step_step(1);
+        assert_eq!(r.active().step_hz(), 2_500);
+        r.set_mode(Mode::Usb);
+        assert_eq!(r.active().step_hz(), 100, "SDR++: USB 100 Hz");
+        r.set_mode(Mode::Am);
+        assert_eq!(r.active().step_hz(), 2_500, "AM's own step came back");
+        r.cycle_type(1);
+        assert!(!r.active().is_voice());
+        assert_eq!(r.active().step_hz(), 100, "other types: 100 Hz");
+        r.step_step(-1);
+        assert_eq!(r.active().step_hz(), 50);
+        assert!(
+            !r.active().type_settings().contains_key("step_hz"),
+            "not a type setting (bookmarks, DSP)"
+        );
+        // Saved with the VFO and back.
+        let e = r.active().to_entry();
+        let v = Vfo::from_entry("Master", &e);
+        assert_eq!(v.step_hz(), 50);
+        let mut v = v;
+        v.switch_type("Voice");
+        assert_eq!(v.step_hz(), 2_500, "AM's step survived the type switch");
+    }
+
+    const RATE: f64 = 2_000_000.0;
+
+    /// Master (NFM) at `hz` plus `names` added after it, Master active.
+    fn with_vfos(hz: u64, names: &[&str]) -> RadioModule {
+        let mut r = RadioModule::new(hz);
+        for n in names {
+            r.add_vfo(n, hz, RATE).unwrap();
+        }
+        r.set_active(0);
+        r
     }
 
     #[test]
-    fn reproject_keeps_nonzero_offset() {
-        // A VFO 200 kHz above center keeps that +200 kHz offset after a move.
-        let mut r = RadioModule::new(100_000_000);
-        // Put the active VFO at +200 kHz by committing an edited frequency.
-        r.active_mut().frequency_hz = 100_200_000;
-        r.freq = FreqEntry::new(100_200_000);
-        r.reproject_to_center(100_000_000, 100_500_000);
-        // Offset preserved: 100_500_000 + 200_000.
-        assert_eq!(r.active().frequency_hz, 100_700_000);
+    fn a_center_change_keeps_the_frequencies_and_the_active_vfo_in_span() {
+        let mut r = with_vfos(100_000_000, &["B"]);
+        let b = r.vfos()[1].frequency_hz;
+        // 300 kHz up: both still in a 2 MHz span, nobody moves
+        r.center_moved(100_000_000, 100_300_000, RATE);
+        assert_eq!(r.active().frequency_hz, 100_000_000);
+        assert_eq!(r.vfos()[1].frequency_hz, b);
+        assert_eq!(r.freq().committed_hz(), 100_000_000);
+        // 5 MHz up: B goes out of span and stays put; the active VFO would
+        // leave it too, so it moves with the center (keeping its offset)
+        r.center_moved(100_300_000, 105_300_000, RATE);
+        assert_eq!(r.vfos()[1].frequency_hz, b, "absolute");
+        assert!(!r.vfos()[1].in_span(105_300_000, RATE));
+        assert_eq!(r.active().frequency_hz, 105_000_000);
+        assert_eq!(r.freq().committed_hz(), 105_000_000, "editor rebinds");
     }
 
     #[test]
-    fn reproject_does_not_clobber_a_pending_edit() {
+    fn a_center_change_does_not_clobber_a_pending_edit() {
         let mut r = RadioModule::new(100_000_000);
-        r.freq_mut().increment(); // pending edit
-        assert!(r.freq().is_dirty());
-        r.reproject_to_center(100_000_000, 101_000_000);
-        // VFO frequency shifts, but the dirty editor is left alone.
+        r.freq_mut().increment();
+        r.center_moved(100_000_000, 110_000_000, RATE);
         assert!(r.freq().is_dirty(), "mid-edit frequency editor preserved");
+    }
+
+    #[test]
+    fn the_span_is_045_of_the_rate_each_side_and_counts_the_sideband() {
+        let mut v = Vfo::new("x", 100_000_000, Mode::Usb);
+        v.bandwidth_hz = 3_000.0;
+        assert_eq!(v.channel_extent(), (0.0, 3_000.0));
+        // the edge is 900 kHz at 2 MHz; the USB channel ends 3 kHz above
+        // the dial: 897 kHz above the center it ends on the edge
+        assert!(v.in_span(99_103_000, RATE));
+        assert!(
+            !v.in_span(99_102_000, RATE),
+            "ends 901 kHz above the center"
+        );
+        v.set_mode(Mode::Lsb);
+        v.bandwidth_hz = 3_000.0;
+        assert_eq!(v.channel_extent(), (-3_000.0, 0.0));
+        v.set_mode(Mode::Am);
+        let bw = v.bandwidth_hz;
+        assert_eq!(v.channel_extent(), (-bw / 2.0, bw / 2.0));
+    }
+
+    #[test]
+    fn vfos_are_added_beside_the_active_one_up_to_four() {
+        let mut r = RadioModule::new(100_000_000);
+        r.set_mode(Mode::Usb);
+        let i = r.add_vfo("DSC 8M", 100_000_000, RATE).unwrap();
+        assert_eq!((i, r.active_index()), (1, 1), "made active");
+        let v = &r.vfos()[1];
+        assert_eq!(v.name, "DSC 8M");
+        assert_eq!(v.mode, Mode::Usb, "the active VFO's type and settings");
+        assert_eq!(v.frequency_hz, 100_000_000 + (v.bandwidth_hz * 1.5) as u64);
+        assert!(v.enabled && !v.muted && !v.recording && v.volume == 1.0);
+        assert_eq!(r.freq().committed_hz(), v.frequency_hz);
+        assert_eq!(r.proposed_name(), "VFO 2");
+        r.add_vfo("VFO 2", 100_000_000, RATE).unwrap();
+        assert_eq!(r.proposed_name(), "VFO 3");
+        r.add_vfo("VFO 3", 100_000_000, RATE).unwrap();
+        assert!(!r.can_add());
+        assert!(r.add_vfo("five", 100_000_000, RATE).is_err(), "at most 4");
+    }
+
+    #[test]
+    fn a_new_vfo_goes_below_or_to_the_center_when_above_does_not_fit() {
+        let mut r = RadioModule::new(100_895_000);
+        // the active VFO near the top edge: above does not fit, below does
+        let i = r.add_vfo("B", 100_000_000, RATE).unwrap();
+        assert!(r.vfos()[i].frequency_hz < 100_895_000);
+        assert!(r.vfos()[i].in_span(100_000_000, RATE));
+        // a VFO far outside the span: the new one goes to the center
+        let mut r = RadioModule::new(120_000_000);
+        let i = r.add_vfo("B", 100_000_000, RATE).unwrap();
+        assert_eq!(r.vfos()[i].frequency_hz, 100_000_000);
+    }
+
+    #[test]
+    fn names_are_checked() {
+        let r = with_vfos(100_000_000, &["DSC 8M"]);
+        assert!(r.check_name("  ", None).is_err());
+        assert!(r.check_name("master", None).is_err(), "reserved");
+        assert!(r.check_name("dsc 8m", None).is_err(), "taken, any case");
+        assert!(r.check_name("12345678901234567", None).is_err(), "17 chars");
+        assert_eq!(r.check_name(" Fax ", None).unwrap(), "Fax");
+        assert_eq!(r.check_name("dsc 8M", Some(1)).unwrap(), "dsc 8M", "itself");
+    }
+
+    #[test]
+    fn rename_remove_and_master_stays() {
+        let mut r = with_vfos(100_000_000, &["B", "C"]);
+        assert!(r.rename_vfo(0, "X").is_err());
+        assert!(r.remove_vfo(0).is_err());
+        assert_eq!(r.rename_vfo(1, "Bee").unwrap(), "B");
+        assert_eq!(r.index_of("bee"), Some(1));
+        // removing a VFO before the active one keeps the same VFO active
+        r.set_active(2);
+        r.remove_vfo(1).unwrap();
+        assert_eq!(r.active().name, "C");
+        // removing the active VFO hands the role to Master
+        r.remove_vfo(1).unwrap();
+        assert_eq!((r.active_index(), r.vfos().len()), (0, 1));
+        assert_eq!(r.freq().committed_hz(), 100_000_000);
+    }
+
+    #[test]
+    fn enable_volume_fold_and_cycle() {
+        let mut r = with_vfos(100_000_000, &["B"]);
+        r.vfos[1].recording = true;
+        r.set_enabled(1, false);
+        assert!(
+            !r.vfos()[1].enabled && !r.vfos()[1].recording,
+            "recording ends"
+        );
+        r.set_volume(1, 0.44);
+        assert_eq!(r.vfos()[1].volume, 0.4);
+        r.set_volume(1, 7.0);
+        assert_eq!(r.vfos()[1].volume, 1.0);
+        r.set_collapsed(1, true);
+        assert!(r.vfos()[1].collapsed);
+        r.cycle_active(1);
+        assert_eq!(r.active().name, "B");
+        r.cycle_active(1);
+        assert_eq!(r.active().name, "Master", "wraps");
+        r.cycle_active(-1);
+        assert_eq!(r.active().name, "B");
     }
 
     #[test]
@@ -1146,8 +1599,13 @@ mod tests {
         use crate::vfo::types::test_type;
         let mut r = RadioModule::new(100_000_000);
         assert_eq!(r.type_label(), "Voice");
-        // FAX is listed only where libfax.so.1 loads
-        let opts = r.type_options();
+        // FAX and DRM are listed only where libfax.so.1 / libdbldrm.so.1 load
+        let mut opts = r.type_options();
+        for t in ["RTTY", "NAVTEX", "DRM"] {
+            if opts.last().is_some_and(|o| o == t) {
+                opts.pop();
+            }
+        }
         assert_eq!(opts[..3], ["Voice", test_type::ID, "DSC"]);
         assert_eq!(opts[opts.len() - 2..], ["Digital", "HFDL"]);
         assert!(
@@ -1157,14 +1615,14 @@ mod tests {
         assert!(r.is_choice(RadioField::Type));
         assert!(r.is_choice(RadioField::MODE), "Mode is a choice");
         assert!(!r.is_choice(RadioField::BANDWIDTH));
-        r.select_field(RadioField::SNAP);
+        r.select_field(RadioField::Volume);
         r.cycle_type(1);
         assert_eq!(r.active().vfo_type, test_type::ID);
         let labels: Vec<String> = r.setting_fields().iter().map(|f| f.label.clone()).collect();
         assert_eq!(labels, ["Speed", "Width"]);
         assert!(!r.has_audio(), "a data type has no Audio / Mute rows");
         assert!(!r.visible_fields().contains(&RadioField::Audio));
-        assert_eq!(r.field(), RadioField::Frequency, "Snap row is gone");
+        assert_eq!(r.field(), RadioField::Frequency, "Volume row is gone");
         r.step_setting(0, 1);
         assert_eq!(r.active().mode_label(), "Fast");
         r.cycle_type(-1);
@@ -1179,11 +1637,11 @@ mod tests {
         r.cycle_type(1);
         assert_eq!(r.active().vfo_type, "Voice", "locked while recording");
         r.stop_recording();
-        r.active_mut().vfo_type = "NAVTEX".into();
-        assert_eq!(r.type_label(), "?NAVTEX");
+        r.active_mut().vfo_type = "ALE".into();
+        assert_eq!(r.type_label(), "?ALE");
         assert!(r.setting_fields().is_empty());
-        assert_eq!(r.type_options()[0], "NAVTEX");
-        r.set_type("NAVTEX");
+        assert_eq!(r.type_options()[0], "ALE");
+        r.set_type("ALE");
         r.cycle_type(1);
         assert_eq!(r.active().vfo_type, "Voice", "can leave an unknown type");
     }
@@ -1208,7 +1666,7 @@ mod tests {
             "a new mode resets the snap (not in bookmarks)"
         );
         assert!(
-            !r.apply_type_settings("NAVTEX", &s),
+            !r.apply_type_settings("ALE", &s),
             "unknown type: nothing changes"
         );
         assert!(r.apply_type_settings(crate::vfo::types::test_type::ID, &Default::default()));

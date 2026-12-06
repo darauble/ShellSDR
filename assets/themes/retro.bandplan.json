@@ -1,0 +1,15 @@
+{
+  "name": "Retro terminal",
+  "text": "#CCFFCC",
+  "background": "#000000",
+  "opacity": 90,
+  "other": "#309030",
+  "types": {
+    "amateur": "#00FF00",
+    "aviation": "#00A050",
+    "broadcast": "#FFFF33",
+    "marine": "#00C8A0",
+    "military": "#FFB000",
+    "satellite": "#A0FF40"
+  }
+}

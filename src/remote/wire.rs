@@ -27,6 +27,8 @@ const KIND_DATA: u8 = 5;
 const KIND_CELLS: u8 = 6;
 const KIND_ROWS: u8 = 7;
 const KIND_PICTURE: u8 = 8;
+/// Decoded data of a named VFO (several VFOs, see [`multi_vfo`]).
+const KIND_DATA_VFO: u8 = 9;
 
 /// Overlay streams: the wideband spectrum, the VFO view's channel and its
 /// audio.
@@ -81,6 +83,10 @@ pub struct StartReq {
     pub codec: Codec,
     /// Opus bit rate, bits per second.
     pub bitrate: u32,
+    /// The active VFO's name (1.0, a client of [`multi_vfo`]): the server
+    /// tags each VFO's data by name (empty: one VFO, untagged).
+    #[serde(default)]
+    pub vfo_name: String,
 }
 
 /// A rectangle of the shared screen a graphical viewer draws itself, at
@@ -107,6 +113,14 @@ pub enum Overlay {
         /// The channel filter's width, drawn around the center (0: none).
         #[serde(default)]
         edges_hz: f64,
+        /// Every enabled VFO with several (1.0, spec 37.4): an older
+        /// viewer ignores them and draws the active marker above.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        vfos: Vec<OverlayVfo>,
+        /// The bookmark strip's bookmarks (Hz), a grey dotted line each
+        /// (0.4.41); an older viewer draws none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        bookmarks: Vec<f64>,
     },
     /// The waterfall plot: the spectrum rows, newest on top, coloured
     /// through `gradient` (low to high) over `db_min..db_max`.
@@ -132,6 +146,17 @@ pub enum Overlay {
         #[serde(default)]
         fit: bool,
     },
+}
+
+/// A VFO in the spectrum overlay: its dial, its channel's extent (Hz
+/// around the dial), its name, whether it is the active one.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OverlayVfo {
+    pub hz: f64,
+    pub lo: f64,
+    pub hi: f64,
+    pub name: String,
+    pub active: bool,
 }
 
 impl Overlay {
@@ -225,6 +250,11 @@ pub enum Msg {
     Meter {
         meter: Option<DecoderMeter>,
     },
+    /// Server: the decoder meters of the VFOs other than the active one
+    /// (only to a client of [`multi_vfo`]).
+    Meters {
+        meters: Vec<(String, DecoderMeter)>,
+    },
     /// Server: something for the user.
     Notice {
         text: String,
@@ -274,6 +304,12 @@ pub enum Frame {
         pos: u64,
         items: Vec<DataItem>,
     },
+    /// Decoded data of the VFO named (only to a client of [`multi_vfo`]).
+    DataVfo {
+        vfo: String,
+        pos: u64,
+        items: Vec<DataItem>,
+    },
     /// What changed on the shared screen (0.4.1).
     Cells(super::cells::CellDiff),
     /// A spectrum row of an overlay stream (`STREAM_*`).
@@ -296,6 +332,14 @@ pub fn write_frame(w: &mut impl Write, f: &Frame) -> io::Result<()> {
         Frame::Spectrum(s) => (KIND_SPECTRUM, encode_spectrum(s, 0)),
         Frame::View(v) => (KIND_VIEW, encode_view(v)),
         Frame::Data { pos, items } => (KIND_DATA, encode_data(*pos, items)),
+        Frame::DataVfo { vfo, pos, items } => {
+            let name = vfo.as_bytes();
+            let n = name.len().min(255);
+            let mut p = vec![n as u8];
+            p.extend_from_slice(&name[..n]);
+            p.extend(encode_data(*pos, items));
+            (KIND_DATA_VFO, p)
+        }
         Frame::Cells(d) => (KIND_CELLS, d.encode()),
         Frame::Rows { stream, row } => rows_payload(*stream, row, 0),
         Frame::Picture(p) => (KIND_PICTURE, p.encode()),
@@ -351,6 +395,13 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
             let (pos, items) = decode_data(payload)?;
             Frame::Data { pos, items }
         }
+        KIND_DATA_VFO if !payload.is_empty() => {
+            let n = payload[0] as usize;
+            let name = payload.get(1..1 + n).ok_or_else(|| bad("short VFO name"))?;
+            let vfo = String::from_utf8_lossy(name).into_owned();
+            let (pos, items) = decode_data(&payload[1 + n..])?;
+            Frame::DataVfo { vfo, pos, items }
+        }
         KIND_CELLS => Frame::Cells(super::cells::CellDiff::decode(payload)?),
         KIND_ROWS if !payload.is_empty() => Frame::Rows {
             stream: payload[0],
@@ -363,6 +414,14 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
 
 fn bad(e: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, e.to_string())
+}
+
+/// Whether a peer of `version` runs several VFOs over the network (1.0,
+/// spec 37.9): the client sends `Command::SetMix`, the server tags each
+/// VFO's data ([`Frame::DataVfo`]) and sends the other VFOs' meters
+/// ([`Msg::Meters`]). An older peer gets one VFO, as before.
+pub fn multi_vfo(version: &str) -> bool {
+    crate::version::parse(version).is_some_and(|v| v >= (0, 4, 26))
 }
 
 /// Audio packet payloads: Opus packets as they are, PCM as i16 LE.
@@ -581,6 +640,42 @@ fn encode_data(pos: u64, items: &[DataItem]) -> Vec<u8> {
                     out.extend_from_slice(&ch.noise_db.to_le_bytes());
                 }
             }
+            DataItem::DrmStatus(info) => {
+                // JSON: the status grows with the library, and a missing or
+                // unknown field must not break the other end.
+                let json = serde_json::to_vec(info).unwrap_or_default();
+                out.push(5);
+                out.extend_from_slice(&0f64.to_le_bytes());
+                out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+                out.extend_from_slice(&json);
+            }
+            DataItem::NavtexText {
+                text,
+                age_s,
+                afc_hz,
+                sync,
+            } => {
+                out.push(6);
+                out.extend_from_slice(&age_s.to_le_bytes());
+                out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+                out.extend_from_slice(text.as_bytes());
+                out.extend_from_slice(&afc_hz.to_le_bytes());
+                out.push(u8::from(*sync));
+            }
+            DataItem::RttyText {
+                text,
+                afc_hz,
+                snr_db,
+                sync,
+            } => {
+                out.push(7);
+                out.extend_from_slice(&0f64.to_le_bytes());
+                out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+                out.extend_from_slice(text.as_bytes());
+                out.extend_from_slice(&afc_hz.to_le_bytes());
+                out.extend_from_slice(&snr_db.to_le_bytes());
+                out.push(u8::from(*sync));
+            }
             DataItem::DigitalIq { samples, rate } => {
                 out.push(2);
                 out.extend_from_slice(&rate.to_le_bytes());
@@ -661,6 +756,27 @@ fn decode_data(p: &[u8]) -> io::Result<(u64, Vec<DataItem>)> {
                     });
                 }
                 DataItem::HfdlStatus { channels }
+            }
+            5 => DataItem::DrmStatus(Box::new(
+                serde_json::from_slice(c.take(n)?).map_err(|e| bad(format!("drm status: {e}")))?,
+            )),
+            6 => {
+                let text = String::from_utf8_lossy(c.take(n)?).into_owned();
+                DataItem::NavtexText {
+                    text,
+                    age_s: x,
+                    afc_hz: c.f32()?,
+                    sync: c.u8()? != 0,
+                }
+            }
+            7 => {
+                let text = String::from_utf8_lossy(c.take(n)?).into_owned();
+                DataItem::RttyText {
+                    text,
+                    afc_hz: c.f32()?,
+                    snr_db: c.f32()?,
+                    sync: c.u8()? != 0,
+                }
             }
             t => return Err(bad(format!("data item {t}"))),
         });
@@ -866,9 +982,90 @@ mod tests {
                     noise_db: -45.5,
                 }],
             },
+            DataItem::DrmStatus(Box::new(crate::drm::DrmInfo {
+                locked: true,
+                snr_db: Some(14.5),
+                mode: Some('B'),
+                label: "KTWR  Japanese".into(),
+                services: vec![crate::drm::DrmService {
+                    index: 0,
+                    label: "KTWR  Japanese".into(),
+                    audio: true,
+                }],
+                counts: [1, 2, 3, 4, 5, 6],
+                ..Default::default()
+            })),
+            DataItem::NavtexText {
+                text: "ZCZC FA12\nÄ*".into(),
+                age_s: 0.25,
+                afc_hz: -12.5,
+                sync: true,
+            },
+            DataItem::RttyText {
+                text: "RYRY 50/450\n".into(),
+                afc_hz: 9.5,
+                snr_db: 31.25,
+                sync: true,
+            },
         ];
-        let f = Frame::Data { pos: 77, items };
+        let f = Frame::Data {
+            pos: 77,
+            items: items.clone(),
+        };
         assert_eq!(round_trip(&f), f);
+        let f = Frame::DataVfo {
+            vfo: "DSC 8M".into(),
+            pos: 78,
+            items,
+        };
+        assert_eq!(round_trip(&f), f);
+    }
+
+    #[test]
+    fn several_vfos_need_a_peer_that_knows_them() {
+        assert!(!multi_vfo("0.4.15"));
+        assert!(!multi_vfo("0.4.25-WIP"));
+        assert!(multi_vfo("0.4.26-WIP"));
+        assert!(multi_vfo("1.0.0"));
+        assert!(multi_vfo(crate::version::VERSION));
+        let m = Msg::Meters {
+            meters: vec![("Ship".into(), DecoderMeter::default())],
+        };
+        assert_eq!(round_trip(&Frame::Control(m.clone())), Frame::Control(m));
+        // an overlay without VFOs reads as before, one with them too
+        let o = Overlay::Spectrum {
+            rect: [0, 0, 10, 5],
+            center_hz: 1e6,
+            span_hz: 48e3,
+            vfo_hz: 1e6,
+            db_min: -100.0,
+            db_max: 0.0,
+            trace: [1, 2, 3],
+            center: [4, 5, 6],
+            marker: [7, 8, 9],
+            stream: STREAM_MAIN,
+            edges_hz: 0.0,
+            vfos: Vec::new(),
+            bookmarks: Vec::new(),
+        };
+        let json = serde_json::to_string(&o).unwrap();
+        assert!(!json.contains("vfos"), "an older viewer sees no change");
+        assert!(!json.contains("bookmarks"));
+        let mut with = o.clone();
+        if let Overlay::Spectrum { vfos, .. } = &mut with {
+            vfos.push(OverlayVfo {
+                hz: 1.01e6,
+                lo: -250.0,
+                hi: 250.0,
+                name: "Ship".into(),
+                active: false,
+            });
+        }
+        if let Overlay::Spectrum { bookmarks, .. } = &mut with {
+            bookmarks.push(1.005e6);
+        }
+        let back: Overlay = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back, with);
     }
 
     #[test]

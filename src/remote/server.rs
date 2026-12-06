@@ -299,6 +299,8 @@ fn session(stream: TcpStream, ctx: &Ctx, quit: &AtomicBool) -> Result<(), String
         },
     )?;
     say(format!("client ShellSDR {version} accepted"));
+    // Several VFOs: a client that knows them gets each VFO's data tagged.
+    let multi = super::wire::multi_vfo(&version);
 
     // The client's messages arrive on a reader thread.
     let (tx, rx) = crossbeam_channel::unbounded::<Msg>();
@@ -322,7 +324,7 @@ fn session(stream: TcpStream, ctx: &Ctx, quit: &AtomicBool) -> Result<(), String
             match rx.try_recv() {
                 Ok(m) => {
                     idle = false;
-                    if let Err(e) = handle(m, ctx, &mut run, &mut w) {
+                    if let Err(e) = handle(m, ctx, &mut run, &mut w, multi) {
                         stop(&mut run);
                         return Err(e);
                     }
@@ -352,7 +354,7 @@ fn send(w: &mut TcpStream, m: Msg) -> Result<(), String> {
     write_frame(w, &Frame::Control(m)).map_err(|e| format!("send: {e}"))
 }
 
-pub(super) fn hostname() -> String {
+pub fn hostname() -> String {
     std::fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
         .ok()
@@ -368,7 +370,13 @@ fn stop(run: &mut Option<Running>) {
 }
 
 /// Act on one client message.
-fn handle(m: Msg, ctx: &Ctx, run: &mut Option<Running>, w: &mut TcpStream) -> Result<(), String> {
+fn handle(
+    m: Msg,
+    ctx: &Ctx,
+    run: &mut Option<Running>,
+    w: &mut TcpStream,
+    multi: bool,
+) -> Result<(), String> {
     match m {
         Msg::ListInputs => send(
             w,
@@ -391,7 +399,7 @@ fn handle(m: Msg, ctx: &Ctx, run: &mut Option<Running>, w: &mut TcpStream) -> Re
         }
         Msg::Start { req } => {
             stop(run);
-            match Running::start(req, ctx) {
+            match Running::start(req, ctx, multi) {
                 Ok(r) => {
                     let (codec, bitrate) = (r.audio.codec(), r.audio.bitrate());
                     say(format!(
@@ -448,10 +456,14 @@ struct Running {
     bins: usize,
     meter: Option<Option<crate::vfo::types::DecoderMeter>>,
     stats_at: Option<Instant>,
+    /// The client runs several VFOs (`wire::multi_vfo`).
+    multi: bool,
+    /// The other VFOs' meters as last sent.
+    meters: Vec<(String, crate::vfo::types::DecoderMeter)>,
 }
 
 impl Running {
-    fn start(req: StartReq, ctx: &Ctx) -> Result<Self, String> {
+    fn start(req: StartReq, ctx: &Ctx, multi: bool) -> Result<Self, String> {
         let (input, label, looped) = match ctx.file(&req.args) {
             Some((p, _)) => (
                 Input::File {
@@ -477,6 +489,9 @@ impl Running {
             decimation: req.decimation,
             center_hz: req.center_hz,
             vfo_hz: req.vfo_hz,
+            // A client of several VFOs names its active one (and again
+            // with its mix); an older one gets untagged data.
+            vfo_name: if multi { req.vfo_name } else { String::new() },
             vfo_type: req.vfo_type,
             settings: req.settings,
             audio_target: Default::default(),
@@ -498,6 +513,8 @@ impl Running {
             bins: req.spectrum_bins as usize,
             meter: None,
             stats_at: None,
+            multi,
+            meters: Vec::new(),
         })
     }
 
@@ -518,7 +535,22 @@ impl Running {
                     write_raw(w, kind, &payload)
                 }
                 Event::View(v) => write_frame(w, &Frame::View(v)),
-                Event::Data { pos, items } => write_frame(w, &Frame::Data { pos, items }),
+                // each VFO's data by name to a client that knows several
+                Event::Data {
+                    pos,
+                    vfo: Some(vfo),
+                    items,
+                } if self.multi => write_frame(w, &Frame::DataVfo { vfo, pos, items }),
+                Event::Data { pos, items, .. } => write_frame(w, &Frame::Data { pos, items }),
+                Event::Meters(m) if self.multi => {
+                    if self.meters == m {
+                        continue;
+                    }
+                    self.meters = m.clone();
+                    write_frame(w, &Frame::Control(Msg::Meters { meters: m }))
+                }
+                // the other VFOs' meters stay here for an older client
+                Event::Meters(_) => continue,
                 Event::Meter(m) => {
                     if self.meter == Some(m) {
                         continue;

@@ -33,11 +33,26 @@ pub const SECTIONS: &[HelpSection] = &[
             ("]", "Waterfall on / off"),
             ("c", "Center / Free (what a spectrum click does)"),
             ("t", "Next theme"),
+            ("T", "Next waterfall colors"),
             ("w", "Work Area: Spectrum / VFO tab"),
             ("l", "Work Area: Tabs / Split layout"),
             ("o", "Open the focused module's page"),
+            ("v / V", "Next / previous VFO becomes active"),
             ("Ctrl+Shift+←/→", "Left panel narrower / wider"),
+            ("A", "Arrange the left-panel modules"),
+            ("Alt+↑/↓", "Move the focused module up / down"),
             ("/", "Find a bookmark (focuses Bookmarks)"),
+        ],
+    },
+    HelpSection {
+        title: "Arranging modules (A, [Arrange])",
+        rows: &[
+            ("Tab / Shift+Tab", "Next / previous module"),
+            ("Up / Down", "Move the module up / down"),
+            ("▲ / ▼", "The same with the mouse"),
+            ("R", "The built-in order"),
+            ("Enter", "Keep the order ([Done])"),
+            ("Esc", "Back to the order before"),
         ],
     },
     HelpSection {
@@ -50,18 +65,21 @@ pub const SECTIONS: &[HelpSection] = &[
             ("Esc", "Cancel the edit / close the list"),
             ("Esc in a page", "Give the Work Area back to the VFO"),
             ("+ / -", "Expand / collapse the focused module"),
+            ("Del", "On a VFO's [Remove]: remove the VFO"),
             ("PgUp / PgDn", "Scroll the left panel"),
         ],
     },
     HelpSection {
         title: "Frequency editing",
         rows: &[
-            ("Enter", "Start editing / apply"),
+            ("Enter", "Start / stop editing"),
             ("Left / Right", "Select a digit"),
             ("Up / Down", "Increase / decrease the digit"),
             ("0-9", "Type a digit"),
             ("z", "Zero the digits right of the cursor"),
-            ("Esc", "Cancel (nothing is retuned)"),
+            ("(each change)", "Tunes at once, as SDR++"),
+            ("Esc", "Stop editing"),
+            ("[Center]", "The VFO follows the center"),
         ],
     },
     HelpSection {
@@ -108,6 +126,7 @@ pub const SECTIONS: &[HelpSection] = &[
             ("a-z", "Jump to the next name starting with it"),
             ("~", "Home folder ([Home])"),
             ("Tab", "List / buttons ([Path…] types a path)"),
+            ("F3", "In a folder prompt: browse ([Select])"),
             ("Esc", "Close ([Cancel])"),
         ],
     },
@@ -141,6 +160,8 @@ pub const SECTIONS: &[HelpSection] = &[
             ("F4 / F5", "Copy / move to another list"),
             ("F6 / F7", "Tune / find"),
             ("F8 / Delete", "Remove the bookmark (asks first)"),
+            ("F9", "Menu: tune on another VFO, in a new VFO"),
+            ("Shift+F6", "Tune in a new VFO"),
             ("Esc", "Back to the VFO view"),
         ],
     },
@@ -154,6 +175,31 @@ pub const SECTIONS: &[HelpSection] = &[
         ],
     },
     HelpSection {
+        title: "Stations (EiBi schedule)",
+        rows: &[
+            ("[x] in the title", "Module on / off (off frees it)"),
+            ("[x] Lookup", "List follows the VFO frequency"),
+            ("Up / Down", "Buttons, Find, the stations"),
+            ("Enter / F6", "Tune the selected station"),
+            ("F4", "Copy it to bookmarks (editor opens)"),
+            ("/", "Find by the station's name"),
+            ("[Update]", "Download this season from EiBi"),
+        ],
+    },
+    HelpSection {
+        title: "Stations page ([Manager], o)",
+        rows: &[
+            ("↑ ↓ PgUp PgDn", "Move in the table"),
+            ("Enter / F6", "Tune"),
+            ("F3 / F4 / F5", "Schedule file / copy / update"),
+            ("F7, /", "Filters: name, language, time"),
+            ("TAB (typing)", "Next filter; Esc clears it"),
+            ("F8 / F9", "On air now / UTC or local time"),
+            ("On strip", "Stations on air on the strip"),
+            ("Esc", "Back to the VFO view"),
+        ],
+    },
+    HelpSection {
         title: "Report page ([Report], o)",
         rows: &[
             ("F3", "Today, Month, Lifetime, Log, Settings"),
@@ -161,6 +207,7 @@ pub const SECTIONS: &[HelpSection] = &[
             ("↑ ↓ PgUp PgDn", "Scroll"),
             ("F6", "Log: all, warnings, errors, a category"),
             ("F7", "Local time / UTC"),
+            ("Settings", "Status page: for phones"),
             ("Esc", "Back to the VFO view"),
         ],
     },
@@ -177,6 +224,21 @@ pub const SECTIONS: &[HelpSection] = &[
             ("F5", "Switch the job off / on"),
             ("F8 / Delete", "Remove the job (asks first)"),
             ("Esc", "Back to the VFO view"),
+        ],
+    },
+    HelpSection {
+        title: "Voice view (Work Area): notches",
+        rows: &[
+            ("n", "Notch the strongest signal in the channel"),
+            ("Left / Right", "Select the previous / next notch"),
+            ("Shift+Left/Right", "Move it 10 Hz"),
+            ("PgDn / PgUp", "Move it 100 Hz"),
+            ("Up / Down", "Wider / narrower"),
+            ("Alt+Left/Right", "Narrower / wider"),
+            ("Delete", "Remove it"),
+            ("Enter, [Notch:ON]", "All notches on / off"),
+            ("Channel click", "Select the notch there, or add one"),
+            ("Wheel", "Wider / narrower"),
         ],
     },
     HelpSection {
@@ -198,6 +260,28 @@ pub const SECTIONS: &[HelpSection] = &[
             ("b", "Alert sound on / off"),
             ("Esc", "Clear the search and the alerts filter"),
             ("Tuning", "The VFO on a band center (HFDL bookmarks)"),
+        ],
+    },
+    HelpSection {
+        title: "NAVTEX view (Work Area)",
+        rows: &[
+            ("F1", "This help"),
+            ("F2 / F5", "Save the message as text / copy it"),
+            ("F3 / v", "Live text on / off"),
+            ("F6 / Enter", "Open / close the message"),
+            ("F7 / /", "Search (all words must match)"),
+            ("F8 / f", "Follow the newest / hold the selection"),
+            ("F9", "Menu (filters, location, bookmarks...)"),
+            ("Up/Down/PgUp/PgDn", "Move (the message when it has focus)"),
+            ("Home / End", "First / newest"),
+            ("p / n", "Previous / next day"),
+            ("s / d", "Safety only (A B D L) / search and rescue"),
+            ("x / e", "Hide free text; every copy of repeats"),
+            ("r", "Reverse the tones"),
+            ("a", "Acknowledge the alert"),
+            ("b", "Alert sound on / off"),
+            ("Esc", "Clear the search and the filters"),
+            ("Tuning", "Assigned frequency (NAVTEX bookmarks)"),
         ],
     },
     HelpSection {
@@ -252,6 +336,25 @@ pub const SECTIONS: &[HelpSection] = &[
         ],
     },
     HelpSection {
+        title: "RTTY view (Work Area)",
+        rows: &[
+            ("F1", "This help"),
+            ("F2", "Save the entry / the live text"),
+            ("F3", "Next baud / shift pair"),
+            ("F4 / F5", "Reverse (mark below space) / AFC"),
+            ("F6", "Add a pair (menu Pairs: remove it)"),
+            ("F7 / F8", "Squelch - / + 1 dB S/N (0 = off)"),
+            ("F9", "Menu (also unshift on space)"),
+            ("Tuning", "VFO between the tones"),
+            ("v", "Messages / Live text"),
+            ("p / n", "Previous / next day"),
+            ("Tab", "The list / the entry's text"),
+            ("Up/Down/PgUp/PgDn", "Move in the list / the text"),
+            ("Home / End", "First / newest (follow)"),
+            ("c", "Clear the live text"),
+        ],
+    },
+    HelpSection {
         title: "Editor forms and prompts",
         rows: &[
             ("Tab / Up / Down", "Next / previous field"),
@@ -266,6 +369,8 @@ pub const SECTIONS: &[HelpSection] = &[
             ("Click", "Focus, select and activate a control"),
             ("Click a digit", "Edit that frequency digit"),
             ("Click spectrum", "Tune there (also the waterfall)"),
+            ("Wheel spectrum", "Tune by the VFO's Step"),
+            ("Ctrl+wheel", "Zoom the spectrum (100% up)"),
             ("Wheel", "Change the selected control"),
             ("Wheel elsewhere", "Scroll the left panel"),
             ("Click a label", "Tune that bookmark (strip)"),
@@ -415,7 +520,7 @@ mod tests {
     fn every_global_accelerator_is_listed() {
         let k = keys();
         for key in [
-            "?", "q", "Space", "m", "[", "]", "c", "t", "w", "l", "/", "a", "z",
+            "?", "q", "Space", "m", "[", "]", "c", "t", "T", "w", "l", "/", "a", "z", "A",
         ] {
             assert!(k.contains(&key), "help is missing {key:?}");
         }
@@ -426,6 +531,7 @@ mod tests {
             "PgUp / PgDn",
             "Tab / Shift+Tab",
             "Ctrl+Shift+←/→",
+            "v / V",
         ] {
             assert!(k.contains(&key), "help is missing {key:?}");
         }
@@ -457,7 +563,7 @@ mod tests {
         v.end();
         assert_eq!(v.scroll, max_scroll(small));
         // A tall screen shows everything: nothing to scroll.
-        v.reconcile(Rect::new(0, 0, 80, 200));
+        v.reconcile(Rect::new(0, 0, 80, 400));
         assert_eq!(v.scroll, 0);
     }
 

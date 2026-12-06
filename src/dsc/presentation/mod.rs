@@ -181,6 +181,8 @@ pub struct ListRow {
     pub ecc: String,
     /// Severity letter D, U, S, R (VIEW-04: not colour alone).
     pub severity: char,
+    /// The calling station's distance, whole km, or empty.
+    pub km: String,
 }
 
 /// The list row of a record.
@@ -208,7 +210,18 @@ pub fn list_row(r: &Record) -> ListRow {
         subject: subject(r),
         ecc: if m.ecc.ok { "OK" } else { "!!" }.into(),
         severity: severity_letter(m.severity),
+        km: from_km(r).map_or_else(String::new, |k| format!("{k:.0}")),
     }
+}
+
+/// The distance of the calling station ("From at") as stored with the
+/// record at reception: absent when its position was not known then, or
+/// in a record before schema version 2.
+pub fn from_km(r: &Record) -> Option<f64> {
+    r.from_st
+        .as_ref()
+        .and_then(|s| s.km)
+        .filter(|_| r.version >= 2)
 }
 
 /// Shown for an absent value (not searchable).
@@ -302,4 +315,25 @@ pub fn alert_text(r: &Record) -> (String, String) {
         body.push_str("  [ACKNOWLEDGEMENT]");
     }
     (summary, body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINE: &str = r#"{"v":2,"id":"56064a69f054f2e3","utc":"2026-11-26T22:50:06Z","off":"+02:00","tsrc":"wallclock","src":"2187.5 kHz","fmt":"individual","cat":"safety","from":"002241022","to":"248117000","tc1":118,"eos":"ack","rx":{"lat":54.840950,"lon":23.830800},FROM_ST"ecc_rx":23,"ecc_cc":23,"ecc_ok":true,"errs":0,"sym":[120,120,24,81,17,0,0,108,0,22,41,2,20,118,126,126,126,126,126,126,126,122,23]}"#;
+
+    fn row(from_st: &str) -> ListRow {
+        list_row(&crate::dsc::store::ndjson::from_line(&LINE.replace("FROM_ST", from_st)).unwrap())
+    }
+
+    #[test]
+    fn the_km_column_is_the_stored_from_distance() {
+        // as DSQrust's tools/add-from-km.py writes it, and as a record of today
+        let st = r#""from_st":{"country":"Spain","lat":43.000000,"lon":-8.000000,"psrc":"csv","km":2639.734},"#;
+        assert_eq!(row(st).km, "2640");
+        // a file not run through the script: read as is, no distance
+        assert_eq!(row(r#""from_st":{"country":"Spain"},"#).km, "");
+        assert_eq!(row("").km, "");
+    }
 }

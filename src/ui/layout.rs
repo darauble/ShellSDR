@@ -133,7 +133,12 @@ pub fn compute_layout_with(
     // Right side vertical: bookmarks strip / spectrum / waterfall.
     // Bookmarks strip gets `bookmark_rows` plus a border row. Spectrum and
     // waterfall split the remainder evenly.
-    let strip_height = bookmark_rows.saturating_add(2); // +2 for top/bottom border
+    // No rows: no strip (bookmarks off, 0.4.46).
+    let strip_height = if bookmark_rows == 0 {
+        0
+    } else {
+        bookmark_rows.saturating_add(2) // +2 for top/bottom border
+    };
     let right_rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([

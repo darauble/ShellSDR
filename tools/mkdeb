@@ -1,0 +1,72 @@
+#!/bin/bash
+# Packs a staged install tree (bin/, share/, lib/ as under a prefix) into a .deb that installs
+# under /usr. Run inside the build container by `tools/dev deb`; the same file in ShellSDR and
+# DSQrust.
+#
+# Depends is what dpkg-shlibdeps finds for every ELF file in the tree (the binary and the
+# libraries in lib/<package>/), so it names this distribution's packages and versions, plus
+# $DEPENDS for what is loaded at run time and no ELF file names (QML modules, plugins).
+#
+# Environment:
+#   STAGE        the staged tree                      PACKAGE   the package name
+#   VERSION      the Debian version (0.4.36~b-1)      DEB_ARCH  amd64 | arm64
+#   SUMMARY      one line                             DESCRIPTION  the longer text (lines)
+#   COPYRIGHT    the file installed as usr/share/doc/<package>/copyright
+#   OUT          the .deb to write
+#   DEPENDS, RECOMMENDS, SUGGESTS   optional, comma separated
+#   MAINTAINER   optional (default "<package> developers <<package>@invalid>")
+#   HOMEPAGE     optional
+set -euo pipefail
+for v in STAGE PACKAGE VERSION DEB_ARCH SUMMARY DESCRIPTION COPYRIGHT OUT; do
+    [ -n "${!v:-}" ] || { echo "mkdeb: $v is not set" >&2; exit 2; }
+done
+MAINTAINER=${MAINTAINER:-"$PACKAGE developers <$PACKAGE@invalid>"}
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+ROOT=$WORK/root
+mkdir -p "$ROOT/DEBIAN" "$ROOT/usr" "$WORK/src/debian"
+cp -a "$STAGE/." "$ROOT/usr/"
+install -Dm644 "$COPYRIGHT" "$ROOT/usr/share/doc/$PACKAGE/copyright"
+find "$ROOT/usr" -type d -exec chmod 755 {} +
+find "$ROOT/usr" -type f -exec chmod go-w {} +
+
+# dpkg-shlibdeps wants a source tree with debian/control; a throwaway one.
+printf 'Source: %s\n\nPackage: %s\nArchitecture: any\n' "$PACKAGE" "$PACKAGE" > "$WORK/src/debian/control"
+mapfile -t ELF < <(find "$ROOT/usr" -type f | sort | while read -r f; do
+    file -b "$f" | grep -q '^ELF' && echo "$f"
+done)
+[ ${#ELF[@]} -gt 0 ] || { echo "mkdeb: no ELF file in $STAGE" >&2; exit 1; }
+LIBDIRS=()
+while read -r d; do LIBDIRS+=("-l$d"); done < <(find "$ROOT/usr/lib" -name '*.so*' -printf '%h\n' 2> /dev/null | sort -u)
+# DEB_HOST_ARCH makes it read the arm64 (multiarch) packages' symbols when cross-building.
+SHLIBS=$(cd "$WORK/src" && DEB_HOST_ARCH=$DEB_ARCH dpkg-shlibdeps -O "${LIBDIRS[@]}" "${ELF[@]}" \
+    2> >(grep -v -e 'diversions involved' -e '^ diversion by' >&2) | sed -n 's/^shlibs:Depends=//p')
+# The 64-bit time_t renames (libfoo6t64) are not the same in every distribution: Ubuntu 24.04
+# renamed libqt6gui6, Debian 13 did not. A package built on one also takes the other's name.
+SHLIBS=$(echo "$SHLIBS" | sed -E 's/(^|, )(lib[a-z0-9.+-]*)t64( \([^)]*\))?/\1\2t64\3 | \2\3/g')
+DEPS=$SHLIBS${DEPENDS:+, $DEPENDS}
+
+(cd "$ROOT" && find usr -type f -print0 | sort -z | xargs -0 md5sum) > "$ROOT/DEBIAN/md5sums"
+{
+    echo "Package: $PACKAGE"
+    echo "Version: $VERSION"
+    echo "Architecture: $DEB_ARCH"
+    echo "Maintainer: $MAINTAINER"
+    echo "Installed-Size: $(du -sk "$ROOT/usr" | cut -f1)"
+    echo "Depends: $DEPS"
+    [ -n "${RECOMMENDS:-}" ] && echo "Recommends: $RECOMMENDS"
+    [ -n "${SUGGESTS:-}" ] && echo "Suggests: $SUGGESTS"
+    echo "Section: hamradio"
+    echo "Priority: optional"
+    [ -n "${HOMEPAGE:-}" ] && echo "Homepage: $HOMEPAGE"
+    echo "Description: $SUMMARY"
+    # continuation lines start with a space; an empty line is " ."
+    printf '%s\n' "$DESCRIPTION" | sed 's/^$/./; s/^/ /'
+} > "$ROOT/DEBIAN/control"
+
+mkdir -p "$(dirname "$OUT")"
+# xz: every dpkg reads it (Ubuntu's default zstd is newer than some).
+dpkg-deb --root-owner-group -Zxz --build "$ROOT" "$OUT" > /dev/null
+echo "--- $(basename "$OUT")"
+dpkg-deb -f "$OUT" Package Version Architecture Installed-Size Depends Recommends Suggests

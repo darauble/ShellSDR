@@ -1,7 +1,8 @@
 //! The terminal viewer (0.4.1, spec 22.3): while a window into a sharing
 //! ShellSDR is open, this terminal shows its screen under a one-line bar of
 //! its own and sends it every key and click. The bar holds what stays here
-//! (0.4.3): `[Back]` (F12 or Ctrl+]), how the audio travels (a click or
+//! (0.4.3): `[Back]` (F12 or Ctrl+]), the link's speed now (0.4.15,
+//! `Link 412 kbps` or `Link 1.24 Mbps`), how the audio travels (a click or
 //! Alt+C changes the compression), and the audio heard here, `[Mute]`
 //! (Alt+M) and the volume (Ctrl+Up/Down). The local application keeps
 //! running underneath, unseen.
@@ -42,6 +43,8 @@ pub struct TermViewer {
     bitrate: u32,
     /// A message shown in the bar for a while (a change refused).
     note: Option<(String, Instant)>,
+    /// The link's speed as last drawn (the bar is hit-tested as drawn).
+    speed: std::cell::Cell<Option<f64>>,
 }
 
 /// How long a note stays in the bar.
@@ -80,6 +83,7 @@ impl TermViewer {
                     muted: false,
                     bitrate: req.bitrate,
                     note: None,
+                    speed: std::cell::Cell::new(None),
                 })
             }
             Err(e) => {
@@ -141,8 +145,12 @@ impl TermViewer {
             (" [Back] ".into(), Some(BarHit::Back)),
             (
                 format!(
-                    "F12 | {} (ShellSDR {}) | Audio ",
-                    self.v.host, self.v.version
+                    "F12 | {} (ShellSDR {}) | Link {} | Audio ",
+                    self.v.host,
+                    self.v.version,
+                    self.speed
+                        .get()
+                        .map_or_else(|| "...".to_string(), crate::remote::viewer::fmt_bps)
                 ),
                 None,
             ),
@@ -180,6 +188,7 @@ impl TermViewer {
 
     /// Draw the bar and the shared screen under it.
     pub fn draw(&self, f: &mut Frame) {
+        self.speed.set(self.v.link_bps());
         let area = f.area();
         let buf = f.buffer_mut();
         self.v.grid().paint_from(buf, BAR_ROWS);

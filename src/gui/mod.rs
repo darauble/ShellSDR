@@ -6,6 +6,7 @@
 //! and clicks back. A sharing ShellSDR is viewed from it as from the
 //! terminal: the Network source's `[Open window]`.
 
+pub mod client;
 mod icon;
 pub mod keys;
 pub mod paint;
@@ -283,7 +284,13 @@ fn window_error(e: eframe::Error) -> String {
 /// Whether a window can be opened here: a display to open it on, and the
 /// libraries the window loads at run time (the release build aborts on a
 /// panic, so this is checked before eframe could fail deep inside).
-fn preflight() -> Result<(), String> {
+#[cfg(not(unix))]
+pub(crate) fn preflight() -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn preflight() -> Result<(), String> {
     let set = |v: &str| std::env::var_os(v).is_some_and(|s| !s.is_empty());
     let wayland = set("WAYLAND_DISPLAY");
     let x11 = set("DISPLAY");
@@ -327,26 +334,120 @@ fn preflight() -> Result<(), String> {
     }
 }
 
-/// A monospace font with the box drawing and blocks the screen uses
-/// (DejaVu Sans Mono when installed; braille is drawn as dots).
-fn set_fonts(ctx: &egui::Context) {
-    let candidates = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-        "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
-    ];
-    let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) else {
-        return;
-    };
+/// DejaVu Sans Mono (its licence in `assets/fonts/DejaVu-LICENSE`), built
+/// in: the box drawing and blocks the screen uses on any system, Windows
+/// too (braille is drawn as dots).
+const MONO_FONT: &[u8] = include_bytes!("../../assets/fonts/DejaVuSansMono.ttf");
+
+/// The monospace font of the screen.
+pub(crate) fn set_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "dejavu-mono".into(),
-        std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        std::sync::Arc::new(egui::FontData::from_static(MONO_FONT)),
     );
     if let Some(f) = fonts.families.get_mut(&FontFamily::Monospace) {
         f.insert(0, "dejavu-mono".into());
     }
     ctx.set_fonts(fonts);
+}
+
+/// A button held down and the cell it went down on (its release goes to
+/// the same cell).
+pub(crate) type Down = Option<(egui::PointerButton, u16, u16)>;
+
+/// Paint a shared screen into `area` (its cells, then the spectra,
+/// waterfalls and pictures over their rectangles) and turn the window's
+/// keys, clicks and wheel over it into the terminal's events. `skip`: keys
+/// the window keeps for itself.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn screen(
+    ui: &egui::Ui,
+    area: egui::Rect,
+    cell: Vec2,
+    font: &FontId,
+    grid: &Grid,
+    overlays: &[Overlay],
+    pictures: &[Arc<crate::remote::picture::Picture>],
+    new_rows: Vec<(u8, Vec<f32>)>,
+    plots: &mut paint::Plots,
+    down: &mut Down,
+    skip: impl Fn(egui::Key, egui::Modifiers) -> bool,
+) -> Vec<crossterm::event::Event> {
+    let ctx = ui.ctx().clone();
+    let p = ui.painter_at(area);
+    let origin = area.min;
+    paint::grid(&p, origin, cell, font, grid);
+    plots.push(new_rows);
+    plots.paint(&ctx, &p, origin, cell, overlays, pictures);
+    let mut out = Vec::new();
+    let (gc, gr) = (grid.cols.max(1), grid.rows.max(1));
+    let to_cell = |pos: Pos2| {
+        let d = pos - origin;
+        (
+            (d.x / cell.x).floor().clamp(0.0, gc as f32 - 1.0) as u16,
+            (d.y / cell.y).floor().clamp(0.0, gr as f32 - 1.0) as u16,
+        )
+    };
+    let events = ctx.input(|i| i.events.clone());
+    // Alt+letter came as a key already (Alt+M: a window's mute)
+    let alt = ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl);
+    let hover = ctx.input(|i| i.pointer.hover_pos());
+    for ev in events {
+        match ev {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                if !skip(key, modifiers)
+                    && let Some(e) = keys::key(key, modifiers)
+                {
+                    out.push(e);
+                }
+            }
+            // typed text; through an input method (IBus) letters come as a
+            // commit
+            egui::Event::Text(_) if alt => {}
+            egui::Event::Text(t) | egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
+                out.extend(keys::text(&t));
+            }
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers,
+            } => {
+                let at = if pressed {
+                    if !area.contains(pos) {
+                        continue;
+                    }
+                    let (c, r) = to_cell(pos);
+                    *down = Some((button, c, r));
+                    (c, r)
+                } else {
+                    match down.take() {
+                        Some((b, c, r)) if b == button => (c, r),
+                        _ => continue,
+                    }
+                };
+                if let Some(e) = keys::click(button, pressed, at.0, at.1, modifiers) {
+                    out.push(e);
+                }
+            }
+            egui::Event::MouseWheel {
+                delta, modifiers, ..
+            } if delta.y != 0.0 => {
+                if let Some(pos) = hover.filter(|p| area.contains(*p)) {
+                    let (c, r) = to_cell(pos);
+                    out.push(keys::wheel(delta.y, c, r, modifiers));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The window.
@@ -358,9 +459,8 @@ struct App {
     prefs: GuiPrefs,
     path: PathBuf,
     plots: paint::Plots,
-    /// The button held down and the cell it went down on (its release goes
-    /// to the same cell).
-    down: Option<(egui::PointerButton, u16, u16)>,
+    /// The button held down and the cell it went down on.
+    down: Down,
 }
 
 impl App {
@@ -442,80 +542,21 @@ impl eframe::App for App {
                     }
                     Err(_) => return,
                 };
-                let p = ui.painter_at(area);
-                let origin = area.min;
-                paint::grid(&p, origin, cell, &font, &grid);
-                self.plots.push(new_rows);
-                self.plots
-                    .paint(&ctx, &p, origin, cell, &overlays, &pictures);
-                // input as the terminal would give it
-                let (gc, gr) = (grid.cols.max(1), grid.rows.max(1));
-                let to_cell = |pos: Pos2| {
-                    let d = pos - origin;
-                    (
-                        (d.x / cell.x).floor().clamp(0.0, gc as f32 - 1.0) as u16,
-                        (d.y / cell.y).floor().clamp(0.0, gr as f32 - 1.0) as u16,
-                    )
-                };
-                let events = ctx.input(|i| i.events.clone());
-                // Alt+letter came as a key already (Alt+M: a window's mute)
-                let alt = ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl);
-                let hover = ctx.input(|i| i.pointer.hover_pos());
-                for ev in events {
-                    match ev {
-                        egui::Event::Key {
-                            key,
-                            pressed: true,
-                            modifiers,
-                            ..
-                        } => {
-                            if !Self::is_window_key(key, modifiers)
-                                && let Some(e) = keys::key(key, modifiers)
-                            {
-                                self.send(e);
-                            }
-                        }
-                        // typed text; through an input method (IBus) letters
-                        // come as a commit
-                        egui::Event::Text(_) if alt => {}
-                        egui::Event::Text(t) | egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
-                            for e in keys::text(&t) {
-                                self.send(e);
-                            }
-                        }
-                        egui::Event::PointerButton {
-                            pos,
-                            button,
-                            pressed,
-                            modifiers,
-                        } => {
-                            let at = if pressed {
-                                if !area.contains(pos) {
-                                    continue;
-                                }
-                                let (c, r) = to_cell(pos);
-                                self.down = Some((button, c, r));
-                                (c, r)
-                            } else {
-                                match self.down.take() {
-                                    Some((b, c, r)) if b == button => (c, r),
-                                    _ => continue,
-                                }
-                            };
-                            if let Some(e) = keys::click(button, pressed, at.0, at.1, modifiers) {
-                                self.send(e);
-                            }
-                        }
-                        egui::Event::MouseWheel {
-                            delta, modifiers, ..
-                        } if delta.y != 0.0 => {
-                            if let Some(pos) = hover.filter(|p| area.contains(*p)) {
-                                let (c, r) = to_cell(pos);
-                                self.send(keys::wheel(delta.y, c, r, modifiers));
-                            }
-                        }
-                        _ => {}
-                    }
+                let events = screen(
+                    ui,
+                    area,
+                    cell,
+                    &font,
+                    &grid,
+                    &overlays,
+                    &pictures,
+                    new_rows,
+                    &mut self.plots,
+                    &mut self.down,
+                    Self::is_window_key,
+                );
+                for e in events {
+                    self.send(e);
                 }
             });
         ctx.request_repaint_after(Duration::from_millis(50));

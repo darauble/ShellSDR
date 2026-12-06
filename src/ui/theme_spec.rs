@@ -1,15 +1,22 @@
 //! JSON theme specification and parsing (pure).
 //!
-//! Step 3.6a. A theme on disk is a JSON document with a readable `name`, hex
-//! color strings for each UI role, and a `waterfall` array of hex color stops
-//! of any length (2..~20, not fixed to four). `ThemeSpec` is the serde form;
-//! it converts into the runtime `Theme`. Hex parsing is `#RRGGBB` (with or
-//! without the leading `#`).
+//! Step 3.6a, split in 0.4.9 (spec 29). A theme comes in three independent
+//! parts, each its own JSON file with a readable `name`:
+//! - the UI theme (`candy.json`): hex color strings for each UI role;
+//! - the waterfall colors (`candy.waterfall.json`): a `waterfall` array of
+//!   hex color stops of any length (2..~20, not fixed to four);
+//! - the bandplan colors (`candy.bandplan.json`): a color per band type.
+//!
+//! A UI theme written before 0.4.9 still carries its `waterfall` (and an
+//! unused `spectrum`); the waterfall is then also offered as waterfall colors
+//! of the theme's name. Hex parsing is `#RRGGBB` (with or without the `#`).
+
+use std::collections::BTreeMap;
 
 use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
 
-use super::theme::Theme;
+use super::theme::{BandColors, BandplanTheme, Theme, WaterfallTheme};
 
 /// Error parsing a theme document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,10 +74,25 @@ pub struct ThemeSpec {
     pub editing_fg: String,
     pub editing_bg: String,
     pub off_note: String,
-    pub spectrum: String,
-    /// Waterfall gradient color stops, low power -> high power. Any length
-    /// >= 1 (typically 2..20); not fixed to four.
-    pub waterfall: Vec<String>,
+    /// Before 0.4.9 a theme carried its waterfall (and an unused spectrum
+    /// color): still read, never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectrum: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waterfall: Option<Vec<String>>,
+}
+
+/// Parse waterfall stops, naming the bad one.
+fn stops(list: &[String]) -> Result<Vec<(u8, u8, u8)>, ThemeParseError> {
+    list.iter()
+        .enumerate()
+        .map(|(i, stop)| {
+            parse_hex_rgb(stop).ok_or_else(|| ThemeParseError::Color {
+                field: format!("waterfall[{i}]"),
+                value: stop.clone(),
+            })
+        })
+        .collect()
 }
 
 impl ThemeSpec {
@@ -86,16 +108,25 @@ impl ThemeSpec {
         serde_json::to_string_pretty(self).unwrap_or_default()
     }
 
-    /// Convert into the runtime `Theme`, validating every color.
-    pub fn to_theme(&self) -> Result<Theme, ThemeParseError> {
-        let mut waterfall = Vec::with_capacity(self.waterfall.len());
-        for (i, stop) in self.waterfall.iter().enumerate() {
-            let (r, g, b) = parse_hex_rgb(stop).ok_or_else(|| ThemeParseError::Color {
-                field: format!("waterfall[{i}]"),
-                value: stop.clone(),
-            })?;
-            waterfall.push((r, g, b));
+    /// The waterfall colors an old (pre-0.4.9) theme file carries.
+    pub fn legacy_waterfall(&self) -> Result<Option<WaterfallTheme>, ThemeParseError> {
+        match &self.waterfall {
+            Some(list) if !list.is_empty() => Ok(Some(WaterfallTheme {
+                name: self.name.clone(),
+                stops: stops(list)?,
+            })),
+            _ => Ok(None),
         }
+    }
+
+    /// Convert into the runtime `Theme`, validating every color. Its
+    /// waterfall and bandplan colors are filled in by the registry, from the
+    /// selected waterfall and bandplan themes.
+    pub fn to_theme(&self) -> Result<Theme, ThemeParseError> {
+        let waterfall = match &self.waterfall {
+            Some(list) => stops(list)?,
+            None => Vec::new(),
+        };
         Ok(Theme {
             name: self.name.clone(),
             text: color("text", &self.text)?,
@@ -108,8 +139,98 @@ impl ThemeSpec {
             editing_fg: color("editing_fg", &self.editing_fg)?,
             editing_bg: color("editing_bg", &self.editing_bg)?,
             off_note: color("off_note", &self.off_note)?,
-            spectrum: color("spectrum", &self.spectrum)?,
             waterfall,
+            bandplan: BandColors::default(),
+        })
+    }
+}
+
+/// Serde form of a waterfall colors file (`*.waterfall.json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaterfallSpec {
+    pub name: String,
+    /// Gradient color stops, low power -> high power. Any length >= 1.
+    pub waterfall: Vec<String>,
+}
+
+impl WaterfallSpec {
+    pub fn from_json(s: &str) -> Result<Self, ThemeParseError> {
+        serde_json::from_str(s).map_err(|e| ThemeParseError::Json(e.to_string()))
+    }
+
+    pub fn to_waterfall(&self) -> Result<WaterfallTheme, ThemeParseError> {
+        if self.waterfall.is_empty() {
+            return Err(ThemeParseError::Json("waterfall has no colors".into()));
+        }
+        Ok(WaterfallTheme {
+            name: self.name.clone(),
+            stops: stops(&self.waterfall)?,
+        })
+    }
+}
+
+fn default_opacity() -> u8 {
+    100
+}
+
+fn default_background() -> String {
+    "#000000".into()
+}
+
+/// Serde form of a bandplan colors file (`*.bandplan.json`). Like SDR++'s
+/// `bandColors`: one color per band type. A band is filled with its color
+/// laid over `background` at `opacity` (0..255; SDR++ uses 100), its edges
+/// are drawn in the color itself and its name in `text`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BandplanSpec {
+    pub name: String,
+    pub text: String,
+    #[serde(default = "default_background")]
+    pub background: String,
+    #[serde(default = "default_opacity")]
+    pub opacity: u8,
+    /// The color of a type not in `types` (SDR++: white).
+    pub other: String,
+    pub types: BTreeMap<String, String>,
+}
+
+/// `fg` laid over `bg` at `alpha` (0..255).
+pub fn blend(fg: (u8, u8, u8), bg: (u8, u8, u8), alpha: u8) -> (u8, u8, u8) {
+    let a = f32::from(alpha) / 255.0;
+    let mix = |f: u8, b: u8| (f32::from(f) * a + f32::from(b) * (1.0 - a)).round() as u8;
+    (mix(fg.0, bg.0), mix(fg.1, bg.1), mix(fg.2, bg.2))
+}
+
+impl BandplanSpec {
+    pub fn from_json(s: &str) -> Result<Self, ThemeParseError> {
+        serde_json::from_str(s).map_err(|e| ThemeParseError::Json(e.to_string()))
+    }
+
+    pub fn to_bandplan(&self) -> Result<BandplanTheme, ThemeParseError> {
+        let rgb = |field: &str, v: &str| {
+            parse_hex_rgb(v).ok_or_else(|| ThemeParseError::Color {
+                field: field.to_string(),
+                value: v.to_string(),
+            })
+        };
+        let bg = rgb("background", &self.background)?;
+        let pair = |field: &str, v: &str| -> Result<(Color, Color), ThemeParseError> {
+            let c = rgb(field, v)?;
+            let (r, g, b) = blend(c, bg, self.opacity);
+            Ok((Color::Rgb(r, g, b), Color::Rgb(c.0, c.1, c.2)))
+        };
+        let mut types = Vec::with_capacity(self.types.len());
+        for (k, v) in &self.types {
+            let (fill, edge) = pair(&format!("types.{k}"), v)?;
+            types.push((k.clone(), fill, edge));
+        }
+        Ok(BandplanTheme {
+            name: self.name.clone(),
+            colors: BandColors {
+                text: color("text", &self.text)?,
+                types,
+                other: pair("other", &self.other)?,
+            },
         })
     }
 }

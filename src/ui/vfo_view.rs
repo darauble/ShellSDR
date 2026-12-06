@@ -3,8 +3,9 @@
 //! own view, looked up by type id; the DSP seam does not depend on the UI.
 //!
 //! Voice: the zoomed channel (spectrum + waterfall of about +/-1.5 x the
-//! bandwidth around the channel, filter edges drawn, fine click-to-tune), the
-//! audio waterfall (0..4 kHz), a meters line, and this session's recordings.
+//! bandwidth around the channel, filter edges drawn, the notches placed and
+//! marked there, 0.4.14), the audio waterfall (0..4 kHz), a meters line, and
+//! this session's recordings.
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -94,8 +95,14 @@ pub fn render_vfo_view(
     // DSC highlights its own focused box; the other views have none, so the
     // frame shows the Work Area focus.
     let focused = state.nav.focus == crate::ui::nav::Focus::WorkArea
-        && v.type_def()
-            .is_some_and(|t| t.id() != crate::vfo::types::DSC && t.id() != crate::vfo::types::HFDL);
+        && v.type_def().is_some_and(|t| {
+            ![
+                crate::vfo::types::DSC,
+                crate::vfo::types::HFDL,
+                crate::vfo::types::NAVTEX,
+            ]
+            .contains(&t.id())
+        });
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.border_style(focused))
@@ -121,8 +128,20 @@ pub fn render_vfo_view(
         Some(t) if t.id() == crate::vfo::types::HFDL => {
             crate::ui::hfdl_view::render_hfdl_view(frame, inner, state, theme, hits)
         }
+        Some(t) if t.id() == crate::vfo::types::NAVTEX => {
+            crate::ui::navtex_view::render_navtex_view(frame, inner, state, theme, hits)
+        }
+        Some(t)
+            if t.id() == crate::vfo::types::DRM
+                && t.availability() == crate::vfo::types::Availability::Ok =>
+        {
+            crate::ui::drm_view::render_drm_view(frame, inner, state, theme, hits)
+        }
         Some(t) if t.id() == crate::vfo::types::DIGITAL => {
             crate::ui::digital_view::render_digital_view(frame, inner, state, theme, hits)
+        }
+        Some(t) if t.id() == crate::vfo::types::RTTY => {
+            crate::ui::rtty_view::render_rtty_view(frame, inner, state, theme, hits)
         }
         Some(t) => {
             let text = match t.availability() {
@@ -142,7 +161,7 @@ pub fn render_vfo_view(
     }
 }
 
-fn note(frame: &mut Frame, inner: Rect, theme: &Theme, text: &str) {
+pub fn note(frame: &mut Frame, inner: Rect, theme: &Theme, text: &str) {
     frame.render_widget(
         Paragraph::new(text.to_string())
             .style(theme.dim_style())
@@ -178,7 +197,6 @@ fn render_voice_view(
             Constraint::Min(3),
         ])
         .split(inner);
-    let v = state.radio.active();
     let running = state.run == crate::app::RunState::Running;
     let idle = |frame: &mut Frame, r: Rect| {
         let text = if running {
@@ -189,99 +207,15 @@ fn render_voice_view(
         note(frame, r, theme, text);
     };
 
-    // ── Zoomed channel: spectrum ──────────────────────────────────────────
-    let center_offset = state.view.as_ref().map_or(0.0, |f| f.center_offset);
-    let channel_center = v.frequency_hz as f64 + center_offset;
-    let span = state.zoom_span_hz;
-    // Before the first frame: the span the zoom will have (3 x bandwidth).
-    let shown_span = if span > 0.0 {
-        span
-    } else {
-        2.0 * zoom_half_span(v.bandwidth(), 0.0)
-    };
-    let zoom_block = Block::default()
-        .borders(Borders::TOP)
-        .border_style(theme.border_style(false))
-        .title(format!("Channel {}", span_label(shown_span)));
-    let zr = zoom_block.inner(rows[0]);
-    frame.render_widget(zoom_block, rows[0]);
-    let plot_cols = crate::ui::spectrum::plot_columns(zr.width) as u16;
-    let plot = |r: Rect| Rect {
-        x: r.x + crate::ui::spectrum::PLOT_LEFT_COLS.min(r.width),
-        width: plot_cols.min(r.width),
-        ..r
-    };
-    if state.zoom_db.is_empty() || span <= 0.0 {
-        idle(frame, zr);
-    } else {
-        let view = crate::ui::spectrum::SpectrumView {
-            frame_db: &state.zoom_db,
-            center_hz: channel_center,
-            span_hz: span,
-            vfo_hz: v.frequency_hz as f64,
-            db_min: state.zoom_range.min,
-            db_max: state.zoom_range.max,
-        };
-        crate::ui::spectrum::render_spectrum(&view, zr, theme, frame.buffer_mut());
-        let p = plot(zr);
-        hits.overlays.push(crate::remote::wire::Overlay::Spectrum {
-            rect: [p.x, zr.y, p.width, zr.height.saturating_sub(1)],
-            center_hz: channel_center,
-            span_hz: span,
-            vfo_hz: v.frequency_hz as f64,
-            db_min: state.zoom_range.min,
-            db_max: state.zoom_range.max,
-            trace: crate::ui::render::rgb(crate::ui::spectrum::trace_color(theme)),
-            center: crate::ui::render::rgb(theme.dim),
-            marker: crate::ui::render::rgb(theme.field_selected),
-            stream: crate::remote::wire::STREAM_CHANNEL,
-            edges_hz: v.bandwidth(),
-        });
-        draw_filter_edges(
-            frame,
-            p,
-            span,
-            v.bandwidth(),
-            theme,
-            zr.height.saturating_sub(1),
-        );
-        hits.push(
-            p,
-            HitTarget::ZoomPlot {
-                x: p.x,
-                cols: p.width,
-            },
-        );
-    }
-
-    // ── Zoomed channel: waterfall ─────────────────────────────────────────
-    let zw = plot(rows[1]);
-    if !state.zoom_history.is_empty() {
-        crate::ui::waterfall::Waterfall {
-            history: &state.zoom_history,
-            range: &state.zoom_range,
-            theme,
+    render_channel(frame, rows[0], rows[1], state, theme, hits, true);
+    let plot = |r: Rect| {
+        let cols = crate::ui::spectrum::plot_columns(r.width) as u16;
+        Rect {
+            x: r.x + crate::ui::spectrum::PLOT_LEFT_COLS.min(r.width),
+            width: cols.min(r.width),
+            ..r
         }
-        .render(zw, frame.buffer_mut());
-        draw_filter_edges(frame, zw, span, v.bandwidth(), theme, zw.height);
-        hits.overlays.push(crate::remote::wire::Overlay::Waterfall {
-            rect: [zw.x, zw.y, zw.width, zw.height],
-            center_hz: channel_center,
-            span_hz: span,
-            db_min: state.zoom_range.min,
-            db_max: state.zoom_range.max,
-            gradient: theme.waterfall.iter().map(|&(r, g, b)| [r, g, b]).collect(),
-            stream: crate::remote::wire::STREAM_CHANNEL,
-            edges_hz: v.bandwidth(),
-        });
-        hits.push(
-            zw,
-            HitTarget::ZoomPlot {
-                x: zw.x,
-                cols: zw.width,
-            },
-        );
-    }
+    };
 
     // ── Audio waterfall ───────────────────────────────────────────────────
     let audio_block = Block::default()
@@ -291,13 +225,15 @@ fn render_voice_view(
     let ar = audio_block.inner(rows[2]);
     frame.render_widget(audio_block, rows[2]);
     if state.radio.has_audio() && !state.audio_history.is_empty() {
+        let a = plot(ar);
         crate::ui::waterfall::Waterfall {
             history: &state.audio_history,
             range: &state.audio_range,
             theme,
+            fit: true,
+            crop: None,
         }
-        .render(plot(ar), frame.buffer_mut());
-        let a = plot(ar);
+        .render(a, frame.buffer_mut());
         hits.overlays.push(crate::remote::wire::Overlay::Waterfall {
             rect: [a.x, a.y, a.width, a.height],
             center_hz: AUDIO_VIEW_HZ / 2.0,
@@ -328,6 +264,259 @@ fn render_voice_view(
     frame.render_widget(Paragraph::new(recording_lines(state, theme, rr)), rr);
 }
 
+/// The channel view's title row with the Voice notches (0.4.14): the
+/// span, the notch switch, and the selected notch (or how to add one).
+fn render_channel_title(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    hits: &mut HitMap,
+    title: String,
+    (notches, selected, focused): (&crate::vfo::types::voice::Notches, Option<usize>, bool),
+) {
+    let title = format!("{title} ");
+    let switch = if notches.on {
+        "[Notch:ON]"
+    } else {
+        "[Notch:OFF]"
+    };
+    let switch_style = if notches.on {
+        Style::default().fg(theme.accent)
+    } else {
+        theme.off_style()
+    };
+    let info = match selected.map(|i| (i, notches.list[i])) {
+        Some((i, n)) => format!(
+            " {}/{} {:+.0} Hz, {:.0} Hz wide ",
+            i + 1,
+            notches.list.len(),
+            n.offset_hz,
+            n.width_hz
+        ),
+        None if focused => " n: notch the strongest signal, or click the channel ".into(),
+        None => " ".into(),
+    };
+    let tw = title.chars().count() as u16;
+    let sw = switch.chars().count() as u16;
+    let line = Line::from(vec![
+        Span::styled(title, theme.border_style(false)),
+        Span::styled(switch, switch_style),
+        Span::styled(info, theme.dim_style()),
+    ]);
+    let r = Rect { height: 1, ..area };
+    frame.render_widget(Paragraph::new(line), r);
+    let sr = Rect::new(area.x + tw, area.y, sw, 1).intersection(r);
+    hits.push(sr, HitTarget::NotchSwitch);
+}
+
+/// The notches over the channel plot's columns (`span` around the channel
+/// centre, which is `center_offset` from the dial): `━` across each one's
+/// width and `▼` at its centre; the selected one highlighted while the
+/// view has the focus, all dim while switched off.
+#[allow(clippy::too_many_arguments)]
+fn draw_notch_marks(
+    frame: &mut Frame,
+    row: Rect,
+    theme: &Theme,
+    span: f64,
+    center_offset: f64,
+    notches: &crate::vfo::types::voice::Notches,
+    selected: Option<usize>,
+    focused: bool,
+) {
+    if row.is_empty() || span <= 0.0 {
+        return;
+    }
+    let cols = usize::from(row.width);
+    let col = |off: f64| crate::ui::spectrum::freq_to_col(off - center_offset, span, cols) as u16;
+    for (i, n) in notches.list.iter().enumerate() {
+        let lo = col(n.offset_hz - n.width_hz / 2.0);
+        let hi = col(n.offset_hz + n.width_hz / 2.0);
+        let mid = col(n.offset_hz);
+        let style = if Some(i) == selected && focused {
+            theme.field_style(true, false)
+        } else if !notches.on {
+            theme.dim_style()
+        } else {
+            Style::default().fg(theme.accent)
+        };
+        for c in lo..=hi {
+            if let Some(cell) = frame.buffer_mut().cell_mut((row.x + c, row.y)) {
+                cell.set_symbol(if c == mid { "▼" } else { "━" });
+                cell.set_style(style);
+            }
+        }
+    }
+}
+
+/// The zoomed channel (spectrum in `spec_area`, waterfall in `wf_area`) with
+/// the filter edges: the Voice and DRM views. With `notches` (Voice,
+/// 0.4.14) the title has the notch switch, a row above the waterfall marks
+/// the notches, and a click places or selects one; it does not tune (only
+/// the main spectrum and waterfall do).
+pub fn render_channel(
+    frame: &mut Frame,
+    spec_area: Rect,
+    wf_area: Rect,
+    state: &AppState,
+    theme: &Theme,
+    hits: &mut HitMap,
+    notches: bool,
+) {
+    let v = state.radio.active();
+    let running = state.run == crate::app::RunState::Running;
+    let idle = |frame: &mut Frame, r: Rect| {
+        let text = if running {
+            "(waiting for signal)"
+        } else {
+            "(stopped)"
+        };
+        note(frame, r, theme, text);
+    };
+    // ── Zoomed channel: spectrum ──────────────────────────────────────────
+    let center_offset = state.view.as_ref().map_or(0.0, |f| f.center_offset);
+    let channel_center = v.frequency_hz as f64 + center_offset;
+    let span = state.zoom_span_hz;
+    // Before the first frame: the span the zoom will have (3 x bandwidth).
+    let shown_span = if span > 0.0 {
+        span
+    } else {
+        2.0 * zoom_half_span(v.bandwidth(), 0.0)
+    };
+    let title = format!("Channel {}", span_label(shown_span));
+    let focused = state.nav.focus == crate::ui::nav::Focus::WorkArea;
+    let (list, selected) = (state.notches(), state.notch_selected());
+    let zoom_block = Block::default()
+        .borders(Borders::TOP)
+        .border_style(theme.border_style(false));
+    let zoom_block = if notches {
+        zoom_block
+    } else {
+        zoom_block.title(title.clone())
+    };
+    let zr = zoom_block.inner(spec_area);
+    frame.render_widget(zoom_block, spec_area);
+    if notches {
+        render_channel_title(
+            frame,
+            spec_area,
+            theme,
+            hits,
+            title,
+            (&list, selected, focused),
+        );
+    }
+    let plot_cols = crate::ui::spectrum::plot_columns(zr.width) as u16;
+    let plot = |r: Rect| Rect {
+        x: r.x + crate::ui::spectrum::PLOT_LEFT_COLS.min(r.width),
+        width: plot_cols.min(r.width),
+        ..r
+    };
+    if state.zoom_db.is_empty() || span <= 0.0 {
+        idle(frame, zr);
+    } else {
+        let view = crate::ui::spectrum::SpectrumView {
+            frame_db: &state.zoom_db,
+            center_hz: channel_center,
+            span_hz: span,
+            dc_hz: channel_center,
+            vfo_hz: v.frequency_hz as f64,
+            db_min: state.zoom_range.min,
+            db_max: state.zoom_range.max,
+            reserve: 0,
+            vfos: Vec::new(),
+            bookmarks: Vec::new(),
+        };
+        crate::ui::spectrum::render_spectrum(&view, zr, theme, frame.buffer_mut());
+        let p = plot(zr);
+        hits.overlays.push(crate::remote::wire::Overlay::Spectrum {
+            rect: [p.x, zr.y, p.width, zr.height.saturating_sub(1)],
+            center_hz: channel_center,
+            span_hz: span,
+            vfo_hz: v.frequency_hz as f64,
+            db_min: state.zoom_range.min,
+            db_max: state.zoom_range.max,
+            trace: crate::ui::render::rgb(crate::ui::spectrum::trace_color(theme)),
+            center: crate::ui::render::rgb(theme.dim),
+            marker: crate::ui::render::rgb(theme.field_selected),
+            stream: crate::remote::wire::STREAM_CHANNEL,
+            edges_hz: v.bandwidth(),
+            vfos: Vec::new(),
+            bookmarks: Vec::new(),
+        });
+        draw_filter_edges(
+            frame,
+            p,
+            span,
+            v.bandwidth(),
+            theme,
+            zr.height.saturating_sub(1),
+        );
+        hits.push(
+            p,
+            HitTarget::ZoomPlot {
+                x: p.x,
+                cols: p.width,
+            },
+        );
+    }
+
+    // ── Zoomed channel: waterfall (under the notch marks) ─────────────────
+    let mut zw = plot(wf_area);
+    if notches && zw.height >= 2 {
+        let marks = Rect { height: 1, ..zw };
+        draw_notch_marks(
+            frame,
+            marks,
+            theme,
+            shown_span,
+            center_offset,
+            &list,
+            selected,
+            focused,
+        );
+        if span > 0.0 {
+            hits.push(
+                marks,
+                HitTarget::ZoomPlot {
+                    x: marks.x,
+                    cols: marks.width,
+                },
+            );
+        }
+        zw.y += 1;
+        zw.height -= 1;
+    }
+    if !state.zoom_history.is_empty() {
+        crate::ui::waterfall::Waterfall {
+            history: &state.zoom_history,
+            range: &state.zoom_range,
+            theme,
+            fit: true,
+            crop: None,
+        }
+        .render(zw, frame.buffer_mut());
+        draw_filter_edges(frame, zw, span, v.bandwidth(), theme, zw.height);
+        hits.overlays.push(crate::remote::wire::Overlay::Waterfall {
+            rect: [zw.x, zw.y, zw.width, zw.height],
+            center_hz: channel_center,
+            span_hz: span,
+            db_min: state.zoom_range.min,
+            db_max: state.zoom_range.max,
+            gradient: theme.waterfall.iter().map(|&(r, g, b)| [r, g, b]).collect(),
+            stream: crate::remote::wire::STREAM_CHANNEL,
+            edges_hz: v.bandwidth(),
+        });
+        hits.push(
+            zw,
+            HitTarget::ZoomPlot {
+                x: zw.x,
+                cols: zw.width,
+            },
+        );
+    }
+}
+
 /// The meters line: level, SNR, AGC gain (dashes while nothing is known).
 pub fn meters_line(state: &AppState) -> String {
     let Some(f) = &state.view else {
@@ -347,7 +536,7 @@ pub fn meters_line(state: &AppState) -> String {
 
 /// The recordings list, newest first: the running one (accent), then this
 /// session's finished ones, as many as fit.
-fn recording_lines(state: &AppState, theme: &Theme, area: Rect) -> Vec<Line<'static>> {
+pub fn recording_lines(state: &AppState, theme: &Theme, area: Rect) -> Vec<Line<'static>> {
     let row = |r: &crate::app::RecView| {
         let t = r.seconds as u64;
         let mut s = format!(
@@ -421,6 +610,68 @@ mod tests {
             7_812.5,
             "AM: what the IF holds"
         );
+    }
+
+    #[test]
+    fn the_channel_view_shows_the_notches_and_their_switch() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut s = AppState::default();
+        s.radio.set_mode(crate::vfo::model::Mode::Am);
+        s.vfo_view_visible = true;
+        s.zoom_span_hz = 30_000.0;
+        s.zoom_db = vec![-80.0; 301];
+        s.notch_add(-2_000.0);
+        s.notch_add(3_000.0);
+        s.nav.set_work_area(true);
+        s.nav.focus = crate::ui::nav::Focus::WorkArea;
+        let mut hits = HitMap::default();
+        let mut term = Terminal::new(TestBackend::new(85, 40)).unwrap();
+        term.draw(|f| render_vfo_view(f, f.area(), &s, &s.theme(), &mut hits))
+            .unwrap();
+        let buf = term.backend().buffer().clone();
+        let rows: Vec<String> = (0..40)
+            .map(|y| (0..85).map(|x| buf[(x, y)].symbol().to_string()).collect())
+            .collect();
+        let title = rows
+            .iter()
+            .position(|r| r.contains("[Notch:ON]"))
+            .expect("the switch");
+        assert!(rows[title].contains("Channel 30.0 kHz"), "{}", rows[title]);
+        assert!(
+            rows[title].contains("2/2 +3000 Hz, 100 Hz wide"),
+            "{}",
+            rows[title]
+        );
+        let marks = rows
+            .iter()
+            .find(|r| r.contains('▼'))
+            .expect("the notch marks");
+        assert_eq!(marks.matches('▼').count(), 2, "{marks}");
+        // the marks sit where the offsets are: -2 kHz left of +3 kHz, both
+        // around the middle (the carrier) of a 30 kHz span
+        let cols: Vec<usize> = marks
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| *c == '▼')
+            .map(|(i, _)| i)
+            .collect();
+        let plot = 1 + usize::from(crate::ui::spectrum::PLOT_LEFT_COLS);
+        let w = crate::ui::spectrum::plot_columns(83) as f64;
+        let at = |off: f64| plot as f64 + (off / 30_000.0 + 0.5) * (w - 1.0);
+        assert!((cols[0] as f64 - at(-2_000.0)).abs() <= 1.0, "{cols:?}");
+        assert!((cols[1] as f64 - at(3_000.0)).abs() <= 1.0, "{cols:?}");
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.contains("Audio") && r.contains("Notch")),
+            "the audio waterfall has no notches"
+        );
+        let switch = hits
+            .regions()
+            .iter()
+            .find(|(_, t)| *t == HitTarget::NotchSwitch)
+            .expect("clickable switch");
+        assert_eq!(switch.0.y as usize, title);
     }
 
     #[test]

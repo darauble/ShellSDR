@@ -25,6 +25,8 @@ pub enum WorkOwner {
     Bookmarks,
     Schedule,
     Report,
+    /// The EiBi schedule (spec 54.4).
+    Stations,
 }
 
 impl WorkOwner {
@@ -35,6 +37,7 @@ impl WorkOwner {
             Focus::Bookmarks => Some(WorkOwner::Bookmarks),
             Focus::Schedule => Some(WorkOwner::Schedule),
             Focus::Report => Some(WorkOwner::Report),
+            Focus::Stations => Some(WorkOwner::Stations),
             _ => None,
         }
     }
@@ -46,6 +49,7 @@ impl WorkOwner {
             WorkOwner::Bookmarks => Some(Focus::Bookmarks),
             WorkOwner::Schedule => Some(Focus::Schedule),
             WorkOwner::Report => Some(Focus::Report),
+            WorkOwner::Stations => Some(Focus::Stations),
         }
     }
 
@@ -56,6 +60,7 @@ impl WorkOwner {
             WorkOwner::Bookmarks => "Bookmarks",
             WorkOwner::Schedule => "Schedule",
             WorkOwner::Report => "Report",
+            WorkOwner::Stations => "Stations",
         }
     }
 }
@@ -95,6 +100,11 @@ pub fn render_page(
         }
         WorkOwner::Report => {
             return crate::ui::report_page::render_report_page(frame, inner, state, theme, hits);
+        }
+        WorkOwner::Stations => {
+            return crate::ui::stations_page::render_stations_page(
+                frame, inner, state, theme, hits,
+            );
         }
         WorkOwner::Vfo => {}
     }

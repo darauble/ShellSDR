@@ -26,7 +26,7 @@ mod tests {
             .iter()
             .map(|f| row_text(f, f.value(&s)))
             .collect();
-        assert_eq!(rows, ["Mode: USB", "Bandwidth: 2800 Hz", "Snap: 100 Hz"]);
+        assert_eq!(rows, ["Mode: USB", "Bandwidth: 2800 Hz"]);
         let b: Field = serde_json::from_value(serde_json::json!(
             {"key": "x", "label": "Notch", "kind": "bool", "default": false}))
         .unwrap();

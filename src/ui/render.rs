@@ -21,51 +21,82 @@ use crate::ui::theme::Theme;
 use crate::vfo::radio::{RadioField, RadioModule};
 
 /// A bordered block whose title shows a collapse glyph, with border
-/// highlighted when focused.
+/// highlighted when focused. A folded module is its title line alone
+/// (0.4.16): `─[+] Bookmarks [General]─────`, no frame below.
 fn module_block<'a>(title: &str, focused: bool, collapsed: bool, theme: &Theme) -> Block<'a> {
-    let glyph = if collapsed { "[+]" } else { "[-]" };
+    let border = theme.border_style(focused);
+    if collapsed {
+        return Block::default()
+            .borders(Borders::TOP)
+            .border_style(border)
+            .title(Line::from(vec![
+                Span::styled("─", border),
+                Span::raw(format!("[+] {title}")),
+            ]));
+    }
     Block::default()
         .borders(Borders::ALL)
-        .border_style(theme.border_style(focused))
-        .title(format!("{glyph} {title}"))
+        .border_style(border)
+        .title(format!("[-] {title}"))
 }
 
-/// Left-panel module titles. A folded module adds a summary of its state:
-/// the source kind, the active VFO, the selected bookmark list, and whether
-/// the scheduler is on.
-fn module_titles(state: &AppState, collapsed: [bool; 5]) -> [String; 5] {
-    let folded = |c: bool, base: &str, extra: &str| {
-        if c {
-            format!("{base} [{extra}]")
-        } else {
-            base.to_string()
-        }
-    };
-    let source = match state.source.kind {
-        SourceKind::SoapySdr => "SoapySDR",
-        SourceKind::File => "File",
-        SourceKind::Network => "Network",
-    };
-    let list = state
-        .bookmarks
-        .current_list()
-        .map_or("-", |l| l.name.as_str());
-    let sched = if state.schedule.scheduler.enabled {
-        "On"
-    } else {
-        "Off"
-    };
-    [
-        folded(collapsed[0], "Source", source),
-        folded(collapsed[1], "Radio", &state.radio.active().name),
-        folded(collapsed[2], "Bookmarks", list),
-        folded(collapsed[3], "Schedule", sched),
-        folded(
-            collapsed[4],
-            "Report",
-            &crate::ui::report_view::folded_summary(state),
+/// Column of the `[x]` in the Bookmarks module's title (`[-] Bookmarks `
+/// from column 1).
+const BOOKMARKS_ENABLE_X: u16 = 15;
+/// The same for the Stations module (`[-] Stations `).
+const STATIONS_ENABLE_X: u16 = 14;
+
+/// A left-panel module's title. A folded module adds a summary of its
+/// state: the source kind, the active VFO, the selected bookmark list,
+/// whether the scheduler is on...
+fn module_title(state: &AppState, f: Focus, collapsed: bool) -> String {
+    let check = |on: bool| if on { "[x]" } else { "[ ]" };
+    let (base, extra) = match f {
+        Focus::Source => (
+            "Source".to_string(),
+            match state.source.kind {
+                SourceKind::SoapySdr => "SoapySDR",
+                SourceKind::File => "File",
+                SourceKind::Network => "Network",
+            }
+            .to_string(),
         ),
-    ]
+        Focus::Radio => ("Radio".to_string(), state.radio.active().name.clone()),
+        Focus::Bookmarks => (
+            format!("Bookmarks {}", check(state.bookmarks.enabled)),
+            state
+                .bookmarks
+                .current_list()
+                .map_or("-".to_string(), |l| l.name.clone()),
+        ),
+        Focus::Stations => (
+            format!("Stations {}", check(state.stations.cfg.on)),
+            crate::ui::stations_view::folded_summary(state),
+        ),
+        Focus::Schedule => (
+            "Schedule".to_string(),
+            (if state.schedule.scheduler.enabled {
+                "On"
+            } else {
+                "Off"
+            })
+            .to_string(),
+        ),
+        Focus::Report => (
+            "Report".to_string(),
+            crate::ui::report_view::folded_summary(state),
+        ),
+        Focus::Bandplan => (
+            "Bandplan".to_string(),
+            crate::ui::bandplan_view::folded_summary(state),
+        ),
+        Focus::Global | Focus::WorkArea => (String::new(), String::new()),
+    };
+    if collapsed {
+        format!("{base} [{extra}]")
+    } else {
+        base
+    }
 }
 
 /// Draw the whole application.
@@ -100,19 +131,9 @@ pub fn render_with_hits(frame: &mut Frame, state: &AppState) -> HitMap {
         }
     }
 
-    // ── Bookmarks strip ─────────────────────────────────────────────────
-    let items = state.strip_items();
-    let strip = crate::ui::bookmark_strip::StripView {
-        items: &items,
-        center_hz: state.center_hz() as f64,
-        span_hz: state.display_span_hz(),
-        rows: state.bookmarks.strip_rows,
-        title: strip_title(state),
-    };
-    for (rect, (l, i)) in
-        crate::ui::bookmark_strip::render_strip(&strip, r.bookmarks, &theme, frame.buffer_mut())
-    {
-        hits.push(rect, HitTarget::StripLabel(l, i));
+    // ── Bookmarks strip (none when bookmarks are off) ───────────────────
+    if !r.bookmarks.is_empty() {
+        render_bookmark_strip(frame, r.bookmarks, state, &theme, &mut hits);
     }
 
     // ── Spectrum ────────────────────────────────────────────────────────
@@ -140,6 +161,17 @@ pub fn render_with_hits(frame: &mut Frame, state: &AppState) -> HitMap {
         Span::styled(run_label, run_style),
         Span::raw(format!("  |  {mode_label}")),
     ];
+    // Several VFOs (1.0.0, spec 37.4): which one is heard and tuned, and
+    // how many more there are.
+    let n = state.radio.vfos().len();
+    if n > 1 {
+        status_spans.push(Span::raw(format!(
+            " on {}, +{} VFO{}",
+            state.radio.active().name,
+            n - 1,
+            if n > 2 { "s" } else { "" }
+        )));
+    }
     if state.run == RunState::Running {
         status_spans.push(Span::raw(format!(
             "  |  DSP {:.0}%",
@@ -153,17 +185,32 @@ pub fn render_with_hits(frame: &mut Frame, state: &AppState) -> HitMap {
             ));
         }
     }
-    if let Some(r) = &state.rec_view {
+    // Recording (spec 37.4): the file of the one VFO recording, `REC n`
+    // when several do.
+    let recording: Vec<&crate::vfo::model::Vfo> =
+        state.radio.vfos().iter().filter(|v| v.recording).collect();
+    let rec_text = match recording.as_slice() {
+        [] => None,
+        [v] => {
+            let view = if v.name == state.radio.active().name {
+                state.rec_view.as_ref()
+            } else {
+                state.parked.rec_view(&v.name)
+            };
+            view.map(|r| {
+                let who = if state.schedule.scheduler.current_job().is_some() {
+                    "SCHED "
+                } else {
+                    ""
+                };
+                format!("{who}REC {}", r.file)
+            })
+        }
+        many => Some(format!("REC {}", many.len())),
+    };
+    if let Some(t) = rec_text {
         status_spans.push(Span::raw("  |  "));
-        let who = if state.schedule.scheduler.current_job().is_some() {
-            "SCHED "
-        } else {
-            ""
-        };
-        status_spans.push(Span::styled(
-            format!("{who}REC {}", r.file),
-            Style::default().fg(theme.accent),
-        ));
+        status_spans.push(Span::styled(t, Style::default().fg(theme.accent)));
     }
     if let Some(l) = state
         .source
@@ -217,6 +264,22 @@ pub fn render_with_hits(frame: &mut Frame, state: &AppState) -> HitMap {
                 .add_modifier(ratatui::style::Modifier::BOLD),
         ));
     }
+    if let Some(a) = state.navtex.as_ref().and_then(|d| d.alert()) {
+        status_spans.push(Span::raw("  |  "));
+        status_spans.push(Span::styled(
+            a.summary.clone(),
+            Style::default()
+                .fg(ratatui::style::Color::White)
+                .bg(ratatui::style::Color::Red)
+                .add_modifier(ratatui::style::Modifier::BOLD),
+        ));
+    }
+    if state.arrange.is_some() {
+        status_spans = vec![Span::styled(
+            crate::arrange_app::HINT,
+            Style::default().fg(theme.accent),
+        )];
+    }
     let status = Paragraph::new(Line::from(status_spans)).style(theme.dim_style());
     frame.render_widget(status, r.status_bar);
 
@@ -233,8 +296,10 @@ pub fn render_with_hits(frame: &mut Frame, state: &AppState) -> HitMap {
         && !(state.page_shown() && state.work_owner == crate::ui::page::WorkOwner::Schedule)
     {
         let full = frame.area();
+        let span = state.sched_editor_span();
         crate::ui::schedule_view::render_sched_editor(
             ed,
+            &span,
             full,
             &theme,
             frame.buffer_mut(),
@@ -247,11 +312,15 @@ pub fn render_with_hits(frame: &mut Frame, state: &AppState) -> HitMap {
     }
     if let Some(p) = &state.prompt {
         let full = frame.area();
-        let ph = crate::ui::prompt::render_prompt(p, full, &theme, frame.buffer_mut());
+        let browse = state.prompt_target.is_some_and(|t| t.is_browsable());
+        let ph = crate::ui::prompt::render_prompt(p, browse, full, &theme, frame.buffer_mut());
         hits.push(ph.frame, HitTarget::PromptFrame);
         hits.push(ph.field, HitTarget::PromptField);
         hits.push(ph.ok, HitTarget::PromptOk);
         hits.push(ph.cancel, HitTarget::PromptCancel);
+        if browse {
+            hits.push(ph.browse, HitTarget::PromptBrowse);
+        }
     }
 
     // ── Modal selection popup (drawn last, over everything) ──────────────
@@ -452,6 +521,18 @@ fn render_global_bar(
     ]);
     line2.push((Span::styled("  ", theme.text_style()), None));
     line2.push((
+        Span::styled(
+            if state.arrange.is_some() {
+                "[Done]"
+            } else {
+                "[Arrange]"
+            },
+            gstyle(GlobalField::Arrange),
+        ),
+        g(GlobalField::Arrange),
+    ));
+    line2.push((Span::styled("  ", theme.text_style()), None));
+    line2.push((
         Span::styled("[?] Help", gstyle(GlobalField::Help)),
         g(GlobalField::Help),
     ));
@@ -535,7 +616,13 @@ fn render_spectrum_region(
     // visible, labeled control (no hidden shortcuts).
     let r = &state.db_range;
     let mode = if r.auto { "auto" } else { "man" };
-    let title = format!("Spectrum  [{:.0}..{:.0} dB {}]", r.min, r.max, mode);
+    let title = format!(
+        "Spectrum  [{:.0}..{:.0} dB {}]  Zoom: {}",
+        r.min,
+        r.max,
+        mode,
+        state.spectrum_zoom_label()
+    );
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.border_style(false))
@@ -560,24 +647,63 @@ fn render_spectrum_region(
         frame.render_widget(idle, inner);
         return;
     }
+    // The bandplan (spec 29) takes the row above the frequency ruler, when
+    // the plot keeps a few rows.
+    let plan = state.bandplan.shown().filter(|_| inner.height >= 6);
+    let band_rows = u16::from(plan.is_some());
+    let n = state.spectrum.len();
+    let win = state.spectrum_window(n);
     let view = crate::ui::spectrum::SpectrumView {
-        frame_db: &state.spectrum,
-        center_hz: state.center_hz() as f64,
-        span_hz: state.display_span_hz(),
+        frame_db: win.crop(&state.spectrum, n),
+        center_hz: win.center_hz,
+        span_hz: win.span_hz,
+        dc_hz: state.center_hz() as f64,
         vfo_hz: state.radio.active().frequency_hz as f64,
         db_min: r.min,
         db_max: r.max,
+        reserve: band_rows,
+        vfos: spectrum_vfos(state),
+        bookmarks: state.strip_items().iter().map(|b| b.hz).collect(),
     };
     crate::ui::spectrum::render_spectrum(&view, inner, theme, frame.buffer_mut());
-    // The plot (right of the dB labels, above the ruler) for a graphical
-    // viewer.
     use crate::ui::spectrum::{PLOT_LEFT_COLS, plot_columns};
+    // A click on a VFO's label makes it active (spec 37.4).
+    if inner.height >= 3 + band_rows {
+        let plot_x = inner.x + PLOT_LEFT_COLS.min(inner.width);
+        let plot_h = inner.height.saturating_sub(1 + band_rows);
+        let rows = crate::ui::spectrum::vfo_label_rows(plot_h);
+        for l in crate::ui::spectrum::vfo_labels(&view, plot_columns(inner.width), rows) {
+            let w = l.text.chars().count() as u16;
+            hits.push(
+                ratatui::layout::Rect::new(plot_x + l.col as u16, inner.y + l.row as u16, w, 1),
+                HitTarget::VfoBlock(l.index as u8),
+            );
+        }
+    }
+    if let Some(plan) = plan {
+        let row = ratatui::layout::Rect {
+            x: inner.x + PLOT_LEFT_COLS.min(inner.width),
+            y: inner.y + inner.height - 2,
+            width: plot_columns(inner.width) as u16,
+            height: 1,
+        };
+        crate::ui::bandplan_view::render_bandplan_row(
+            frame.buffer_mut(),
+            row,
+            plan,
+            view.center_hz,
+            view.span_hz,
+            &theme.bandplan,
+        );
+    }
+    // The plot (right of the dB labels, above the bandplan and the ruler)
+    // for a graphical viewer.
     hits.overlays.push(crate::remote::wire::Overlay::Spectrum {
         rect: [
             inner.x + PLOT_LEFT_COLS.min(inner.width),
             inner.y,
             plot_columns(inner.width) as u16,
-            inner.height.saturating_sub(1),
+            inner.height.saturating_sub(1 + band_rows),
         ],
         center_hz: view.center_hz,
         span_hz: view.span_hz,
@@ -589,7 +715,43 @@ fn render_spectrum_region(
         marker: rgb(theme.field_selected),
         stream: crate::remote::wire::STREAM_MAIN,
         edges_hz: 0.0,
+        vfos: overlay_vfos(state, &view.vfos),
+        bookmarks: view.bookmarks.clone(),
     });
+}
+
+/// The VFOs whose channels a graphical viewer shades on the spectrum: the
+/// spectrum's (with several VFOs), else the one VFO's with no name (0.4.40:
+/// how wide its filter is shows with Master alone too).
+fn overlay_vfos(
+    state: &AppState,
+    vfos: &[crate::ui::spectrum::SpecVfo],
+) -> Vec<crate::remote::wire::OverlayVfo> {
+    let r = &state.radio;
+    let one;
+    let vfos = if vfos.is_empty() && r.active().enabled {
+        one = [crate::ui::spectrum::SpecVfo {
+            index: r.active_index(),
+            hz: r.active().frequency_hz as f64,
+            name: String::new(),
+            active: true,
+        }];
+        &one[..]
+    } else {
+        vfos
+    };
+    vfos.iter()
+        .map(|sv| {
+            let (lo, hi) = r.vfos()[sv.index].channel_extent();
+            crate::remote::wire::OverlayVfo {
+                hz: sv.hz,
+                lo,
+                hi,
+                name: sv.name.clone(),
+                active: sv.active,
+            }
+        })
+        .collect()
 }
 
 /// Render the Waterfall region: a titled border, then `OFF` (disabled), an
@@ -602,12 +764,27 @@ fn render_waterfall_region(
     theme: &Theme,
     hits: &mut HitMap,
 ) {
+    // The title carries the waterfall colors chooser (spec 29): a click or
+    // `T` steps it.
+    let colors = format!("Colors:[{}]", state.themes.waterfall_label());
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.border_style(false))
-        .title("Waterfall");
+        .title(Line::from(vec![
+            Span::raw("Waterfall  "),
+            Span::styled(colors.clone(), theme.field_style(false, false)),
+        ]));
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    // ratatui draws the title from the second column.
+    let title_x = area.x + 1 + "Waterfall  ".len() as u16;
+    let title_w = (colors.chars().count() as u16).min(area.right().saturating_sub(title_x + 1));
+    if area.height > 0 && title_w > 0 {
+        hits.push(
+            ratatui::layout::Rect::new(title_x, area.y, title_w, 1),
+            HitTarget::WaterfallColors,
+        );
+    }
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -626,18 +803,24 @@ fn render_waterfall_region(
         frame.render_widget(idle, inner);
         return;
     }
+    let win = state.main_window();
+    let n = state.waterfall.iter().next().map_or(0, Vec::len);
+    let zoomed = win.b - win.a < n;
     let w = crate::ui::waterfall::Waterfall {
         history: &state.waterfall,
         range: &state.db_range,
         theme,
+        // Zoomed: the window's bins over the whole width.
+        fit: zoomed,
+        crop: zoomed.then(|| (win.a as f64 / n as f64, win.b as f64 / n as f64)),
     };
     // Drawn in the spectrum's plot columns (blank label gutter on the left)
     // so a signal sits under its trace, the VFO marker and its bookmark.
     w.render(plot, frame.buffer_mut());
     hits.overlays.push(crate::remote::wire::Overlay::Waterfall {
         rect: [plot.x, plot.y, plot.width, plot.height],
-        center_hz: state.center_hz() as f64,
-        span_hz: state.display_span_hz(),
+        center_hz: win.center_hz,
+        span_hz: win.span_hz,
         db_min: state.db_range.min,
         db_max: state.db_range.max,
         gradient: theme.waterfall.iter().map(|&(r, g, b)| [r, g, b]).collect(),
@@ -1128,48 +1311,190 @@ fn frequency_line(
 /// Render the Radio module body for the active VFO. Each field is drawn
 /// in its idle/selected/editing style; the frequency shows the digit cursor
 /// only while that field is being edited.
-fn render_radio_contents(
+/// The VFO blocks (1.0.0, spec 37.3), one under the other in `area`: the
+/// active one is live (its cursor, edits and click targets), the others are
+/// drawn from a copy and a click anywhere in them makes them active.
+fn render_vfo_blocks(
     buf: &mut Buffer,
     area: ratatui::layout::Rect,
     state: &AppState,
     theme: &Theme,
     hits: &mut HitMap,
 ) {
-    let radio: &RadioModule = &state.radio;
+    use ratatui::layout::Rect;
+    let r = &state.radio;
+    let a = r.active_index();
+    let focused = state.nav.focus == Focus::Radio;
+    let mut y = area.y;
+    for (i, h) in crate::ui::panel::vfo_block_heights(state)
+        .into_iter()
+        .enumerate()
+    {
+        let rect = Rect::new(area.x, y, area.width, h).intersection(area);
+        y += h;
+        if rect.height == 0 {
+            continue;
+        }
+        let v = &r.vfos()[i];
+        let (block, enable_x) = vfo_block(state, i, focused && i == a, theme, rect.width);
+        block.render(rect, buf);
+        let n = i as u8;
+        hits.push(rect, HitTarget::VfoBlock(n));
+        hits.push(
+            Rect::new(rect.x + 1, rect.y, 3, 1),
+            HitTarget::VfoCollapse(n),
+        );
+        if enable_x + 3 <= rect.width {
+            hits.push(
+                Rect::new(rect.x + enable_x, rect.y, 3, 1),
+                HitTarget::VfoEnable(n),
+            );
+        }
+        if v.collapsed {
+            continue;
+        }
+        if i == a {
+            render_radio_contents(buf, rect, state, r, true, theme, hits);
+        } else {
+            let shown = r.viewed_as(i);
+            let mut none = HitMap::default();
+            render_radio_contents(buf, rect, state, &shown, false, theme, &mut none);
+        }
+    }
+}
+
+/// VFO `i`'s frame and title: `[-] 2 DSC 8M ● [x]`, right-aligned its type
+/// (and the kHz when folded) and flags (`R` recording, `m` muted, `◂`/`▸`
+/// out of span). A disabled VFO's title is dim. Also the column of the
+/// `[x]` within the block.
+fn vfo_block<'a>(
+    state: &AppState,
+    i: usize,
+    focused: bool,
+    theme: &Theme,
+    width: u16,
+) -> (Block<'a>, u16) {
+    let r = &state.radio;
+    let v = &r.vfos()[i];
+    let border = theme.border_style(focused);
+    let text = if v.enabled {
+        Style::default().fg(theme.text)
+    } else {
+        theme.dim_style()
+    };
+    let glyph = if v.collapsed { "[+]" } else { "[-]" };
+    let active = if i == r.active_index() && r.vfos().len() > 1 {
+        " ●"
+    } else {
+        ""
+    };
+    let job = if v.job.is_some() { " (job)" } else { "" };
+    let name = format!("{} {}{job}{active} ", i + 1, v.name);
+    let check = if v.enabled { "[x]" } else { "[ ]" };
+    let mut right = v.vfo_type.clone();
+    if v.collapsed {
+        right = format!("{:.1} {right}", v.frequency_hz as f64 / 1000.0);
+    }
+    let mut flags = String::new();
+    if v.recording {
+        flags.push('R');
+    }
+    if v.muted {
+        flags.push('m');
+    }
+    if v.job.is_some() {
+        flags.push('J');
+    } else if state.schedule.scheduler.current_on(&v.name).is_some() {
+        flags.push('S');
+    }
+    let center = state.center_hz();
+    if !v.audible_in(center, state.display_span_hz()) {
+        flags.push(if v.frequency_hz < center {
+            '◂'
+        } else {
+            '▸'
+        });
+    }
+    if !flags.is_empty() {
+        right = format!("{right} {flags}");
+    }
+    // `─` or the corner, the glyph, a blank, the name, the checkbox.
+    let enable_x = 5 + name.chars().count() as u16;
+    let left_w = enable_x + 3;
+    let fits_right = left_w + 2 + (right.chars().count() as u16) < width;
+    let title = Line::from(vec![
+        Span::styled(if v.collapsed { "─" } else { "" }, border),
+        Span::styled(format!("{glyph} {name}"), text),
+        Span::styled(check, text),
+    ]);
+    let mut block = Block::default()
+        .borders(if v.collapsed {
+            Borders::TOP
+        } else {
+            Borders::ALL
+        })
+        .border_style(border)
+        .title(title);
+    if fits_right {
+        block = block.title(Line::from(Span::styled(right, text)).right_aligned());
+    }
+    (block, enable_x)
+}
+
+/// Render a VFO block's rows for `radio`'s active VFO. Each field is drawn
+/// in its idle/selected/editing style when `live` (the active VFO's block);
+/// the frequency shows the digit cursor only while that field is being
+/// edited.
+fn render_radio_contents(
+    buf: &mut Buffer,
+    area: ratatui::layout::Rect,
+    state: &AppState,
+    radio: &RadioModule,
+    live: bool,
+    theme: &Theme,
+    hits: &mut HitMap,
+) {
     let inner = Block::default().borders(Borders::ALL).inner(area);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
     let v = radio.active();
     let cur = radio.field();
-    let editing = radio.is_editing();
-    let fstyle = |f: RadioField| theme.field_style(cur == f, editing && cur == f);
+    let editing = live && radio.is_editing();
+    let fstyle = |f: RadioField| theme.field_style(live && cur == f, editing && cur == f);
+    let fields = radio.visible_fields();
+    let row_of = |f: RadioField| fields.iter().position(|x| *x == f).unwrap_or(0) as u16;
 
-    // Clickable rows: the "VFO:" header, then one row per visible field in
-    // `visible_fields()` order (the order drawn below).
-    for (i, f) in radio.visible_fields().into_iter().enumerate() {
-        let row = 1 + i as u16;
+    // Clickable rows: one per visible field in `visible_fields()` order
+    // (the order drawn below).
+    for (i, f) in fields.iter().enumerate() {
+        let row = i as u16;
         if row < inner.height {
             hits.push(
                 ratatui::layout::Rect::new(inner.x, inner.y + row, inner.width, 1),
-                HitTarget::Radio(f),
+                HitTarget::Radio(*f),
             );
         }
     }
 
     let mut lines: Vec<Line<'static>> = Vec::new();
-    lines.push(Line::from(Span::styled(
-        format!("VFO: {}", v.name),
-        Style::default().fg(theme.text),
-    )));
+    if fields.contains(&RadioField::Manage) {
+        let line = manage_line(radio, fstyle(RadioField::Manage), live, theme);
+        let y = row_of(RadioField::Manage);
+        if y < inner.height {
+            record_spans(hits, inner.x, inner.y + y, inner.width, &line);
+        }
+        lines.push(untag(&line));
+    }
     let freq_line = frequency_line(
         radio.freq(),
         fstyle(RadioField::Frequency),
         editing && cur == RadioField::Frequency,
         theme,
     );
-    if inner.height > 1 {
-        record_spans(hits, inner.x, inner.y + 1, inner.width, &freq_line);
+    let y = row_of(RadioField::Frequency);
+    if y < inner.height {
+        record_spans(hits, inner.x, inner.y + y, inner.width, &freq_line);
     }
     lines.push(untag(&freq_line));
     lines.push(Line::from(Span::styled(
@@ -1196,11 +1521,23 @@ fn render_radio_contents(
             fstyle(RadioField::Setting(i as u8)),
         )));
     }
+    let step = step_line(v.step_hz(), fstyle(RadioField::Step));
+    let y = row_of(RadioField::Step);
+    if y < inner.height {
+        record_spans(hits, inner.x, inner.y + y, inner.width, &step);
+    }
+    lines.push(untag(&step));
     if radio.has_audio() {
         lines.push(Line::from(Span::styled(
             format!("Audio: {}", audio_label(v)),
             fstyle(RadioField::Audio),
         )));
+        let vol = volume_line(v.volume, fstyle(RadioField::Volume));
+        let y = row_of(RadioField::Volume);
+        if y < inner.height {
+            record_spans(hits, inner.x, inner.y + y, inner.width, &vol);
+        }
+        lines.push(untag(&vol));
         lines.push(Line::from(Span::styled(
             if v.muted {
                 "[x] Mute VFO"
@@ -1241,17 +1578,180 @@ fn render_radio_contents(
     lines.push(Line::from(Span::styled(
         format!(
             "Dir: {}",
-            fit_start(state.active_rec_dir(), w.saturating_sub(5))
+            fit_start(state.rec_dir_of(&v.vfo_type), w.saturating_sub(5))
         ),
         fstyle(RadioField::RecDir),
     )));
     lines.push(record_button_line(
         state,
+        v,
+        live,
         fstyle(RadioField::Record),
         theme,
         w,
     ));
+    if fields.contains(&RadioField::AddVfo) {
+        let style = if radio.can_add() {
+            fstyle(RadioField::AddVfo)
+        } else {
+            theme.dim_style()
+        };
+        lines.push(Line::from(Span::styled("[Add VFO]", style)));
+    }
     Paragraph::new(lines).render(inner, buf);
+}
+
+/// The `Manage` row: `[x] On`, then `[Rename] [Remove]` but for Master;
+/// the button under the cursor is reversed while the row is selected.
+fn manage_line(radio: &RadioModule, style: Style, live: bool, theme: &Theme) -> Vec<Tagged> {
+    let on = if radio.active().enabled {
+        "[x] On"
+    } else {
+        "[ ] On"
+    };
+    let labels = [on, "[Rename]", "[Remove]"];
+    let selected = live && radio.field() == RadioField::Manage;
+    let mut spans = Vec::new();
+    for (b, &k) in radio.manage_kinds().iter().enumerate() {
+        let label = labels[k];
+        if b > 0 {
+            spans.push((Span::styled(" ", style), None));
+        }
+        let st = if selected && b == radio.manage_button() {
+            style.add_modifier(ratatui::style::Modifier::REVERSED)
+        } else if b == 0 {
+            style
+        } else {
+            Style::default().fg(theme.field_idle)
+        };
+        spans.push((
+            Span::styled(label.to_string(), st),
+            Some(HitTarget::VfoManage(b as u8)),
+        ));
+    }
+    spans
+}
+
+/// `Step: [◂ 1 kHz ▸]`, the arrows clickable.
+fn step_line(hz: u64, style: Style) -> Vec<Tagged> {
+    let field = Some(HitTarget::Radio(RadioField::Step));
+    vec![
+        (Span::styled("Step: [", style), field),
+        (
+            Span::styled("◂", style),
+            Some(HitTarget::VfoTuneStep(false)),
+        ),
+        (Span::styled(format!(" {} ", step_label(hz)), style), field),
+        (Span::styled("▸", style), Some(HitTarget::VfoTuneStep(true))),
+        (Span::styled("]", style), field),
+    ]
+}
+
+/// A step as `100 Hz`, `1 kHz`, `6.25 kHz`, `8.33 kHz`.
+pub fn step_label(hz: u64) -> String {
+    if hz < 1000 {
+        format!("{hz} Hz")
+    } else {
+        let s = format!("{:.3}", hz as f64 / 1e3);
+        format!("{} kHz", s.trim_end_matches('0').trim_end_matches('.'))
+    }
+}
+
+/// `Volume: [◂ 80% ▸]`, the arrows clickable.
+fn volume_line(volume: f32, style: Style) -> Vec<Tagged> {
+    let field = Some(HitTarget::Radio(RadioField::Volume));
+    vec![
+        (Span::styled("Volume: [", style), field),
+        (
+            Span::styled("◂", style),
+            Some(HitTarget::VfoVolumeStep(false)),
+        ),
+        (
+            Span::styled(format!(" {:>3}% ", (volume * 100.0).round() as u32), style),
+            field,
+        ),
+        (
+            Span::styled("▸", style),
+            Some(HitTarget::VfoVolumeStep(true)),
+        ),
+        (Span::styled("]", style), field),
+    ]
+}
+
+/// Every enabled VFO for the spectrum's markers and names, when there are
+/// several (1.0.0, spec 37.4).
+fn spectrum_vfos(state: &AppState) -> Vec<crate::ui::spectrum::SpecVfo> {
+    let r = &state.radio;
+    if r.vfos().len() < 2 {
+        return Vec::new();
+    }
+    r.vfos()
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.enabled)
+        .map(|(i, v)| crate::ui::spectrum::SpecVfo {
+            index: i,
+            hz: v.frequency_hz as f64,
+            name: v.name.clone(),
+            active: i == r.active_index(),
+        })
+        .collect()
+}
+
+/// The bookmark strip over the spectrum, with its `Rows:` stepper.
+fn render_bookmark_strip(
+    frame: &mut Frame,
+    area: ratatui::layout::Rect,
+    state: &AppState,
+    theme: &Theme,
+    hits: &mut HitMap,
+) {
+    let items = state.strip_items();
+    let win = state.main_window();
+    let strip = crate::ui::bookmark_strip::StripView {
+        items: &items,
+        center_hz: win.center_hz,
+        span_hz: win.span_hz,
+        rows: state.bookmarks.strip_rows,
+        title: strip_title(state),
+    };
+    for (rect, (l, i)) in
+        crate::ui::bookmark_strip::render_strip(&strip, area, theme, frame.buffer_mut())
+    {
+        hits.push(rect, HitTarget::StripLabel(l, i));
+    }
+    render_strip_rows(frame, area, state, theme, hits);
+}
+
+/// The strip's rows stepper in its top border after the title's time, as
+/// the Bookmarks page's "Strip rows": `◂` and `▸` step it, the wheel over
+/// it too.
+fn render_strip_rows(
+    frame: &mut Frame,
+    area: ratatui::layout::Rect,
+    state: &AppState,
+    theme: &Theme,
+    hits: &mut HitMap,
+) {
+    let label = "Rows:";
+    let value = format!("[◂ {} ▸]", state.bookmarks.strip_rows);
+    let w = (label.chars().count() + value.chars().count()) as u16;
+    let title_w = strip_title(state).chars().count() as u16;
+    // ratatui draws the title from the second column; two blanks after it.
+    if area.height == 0 || area.width < w + title_w + 4 {
+        return;
+    }
+    let x = area.x + 1 + title_w + 2;
+    let st = theme.field_style(false, false);
+    let buf = frame.buffer_mut();
+    buf.set_string(x, area.y, label, st);
+    let vx = x + label.chars().count() as u16;
+    buf.set_string(vx, area.y, &value, st);
+    let vw = value.chars().count() as u16;
+    let rect = |x, w| ratatui::layout::Rect::new(x, area.y, w, 1);
+    hits.push(rect(x, vx - x + 2), HitTarget::StripRows(-1));
+    hits.push(rect(vx + 2, vw - 4), HitTarget::StripRows(0));
+    hits.push(rect(vx + vw - 2, 2), HitTarget::StripRows(1));
 }
 
 /// The bookmark strip title: the UTC clock (on-air times are UTC) and the
@@ -1289,11 +1789,17 @@ fn fit_start(s: &str, w: usize) -> String {
 }
 
 /// The [Record]/[Stop] button and what the recorder is doing.
-fn record_button_line(state: &AppState, style: Style, theme: &Theme, w: usize) -> Line<'static> {
-    let v = state.radio.active();
+fn record_button_line(
+    state: &AppState,
+    v: &crate::vfo::model::Vfo,
+    live: bool,
+    style: Style,
+    theme: &Theme,
+    w: usize,
+) -> Line<'static> {
     if !v.recording {
         let mut spans = vec![Span::styled("[Record]".to_string(), style)];
-        if let Some(e) = &state.rec_error {
+        if live && let Some(e) = &state.rec_error {
             spans.push(Span::styled(
                 fit_end(&format!(" {e}"), w.saturating_sub(8)),
                 Style::default().fg(theme.accent),
@@ -1301,7 +1807,13 @@ fn record_button_line(state: &AppState, style: Style, theme: &Theme, w: usize) -
         }
         return Line::from(spans);
     }
-    let status = match &state.rec_view {
+    // A VFO that is not active shows its own (parked) status.
+    let view = if live {
+        state.rec_view.as_ref()
+    } else {
+        state.parked.rec_view(&v.name)
+    };
+    let status = match view {
         Some(r) => {
             let t = r.seconds as u64;
             let mut s = format!(
@@ -1316,6 +1828,7 @@ fn record_button_line(state: &AppState, style: Style, theme: &Theme, w: usize) -
             }
             s
         }
+        None if !live => " REC".to_string(),
         None if state.run == RunState::Running => " starting".to_string(),
         None => " waits for Start".to_string(),
     };
@@ -1388,26 +1901,45 @@ fn render_left_panel(
     let mut vbuf = Buffer::empty(virt);
 
     let focus = state.nav.focus;
-    let collapsed = [
-        state.nav.collapsed.source,
-        state.nav.collapsed.radio,
-        state.nav.collapsed.bookmarks,
-        state.nav.collapsed.schedule,
-        state.nav.collapsed.report,
-    ];
-    let titles = module_titles(state, collapsed);
-    let regions = [
-        Focus::Source,
-        Focus::Radio,
-        Focus::Bookmarks,
-        Focus::Schedule,
-        Focus::Report,
-    ];
+    let regions = state.nav.order;
+    let collapsed = regions.map(|f| crate::ui::panel::is_collapsed(state, f));
+    let titles: Vec<String> = regions
+        .iter()
+        .zip(collapsed)
+        .map(|(f, c)| module_title(state, *f, c))
+        .collect();
     let focused = regions.map(|r| focus == r);
     // Hit regions in virtual (content) coordinates; mapped on screen below.
     let mut vhits = HitMap::default();
     for i in 0..regions.len() {
         let rect = ratatui::layout::Rect::new(0, starts[i], content_w, heights[i]);
+        if state.arrange.is_some() {
+            // spec 55: a title line each, ▲ ▼ at its end
+            module_block(&titles[i], focused[i], true, theme).render(rect, &mut vbuf);
+            vhits.push(rect, HitTarget::ModuleHeader(regions[i]));
+            if content_w >= 8 {
+                let x = content_w - 6;
+                let style = if focused[i] {
+                    theme.field_style(true, false)
+                } else {
+                    theme.text_style()
+                };
+                vbuf.set_string(x, starts[i], " ▲ ▼ ", style);
+                vhits.push(
+                    ratatui::layout::Rect::new(x, starts[i], 2, 1),
+                    HitTarget::ArrangeMove(regions[i], true),
+                );
+                vhits.push(
+                    ratatui::layout::Rect::new(x + 2, starts[i], 2, 1),
+                    HitTarget::ArrangeMove(regions[i], false),
+                );
+            }
+            continue;
+        }
+        if regions[i] == Focus::Radio {
+            render_vfo_blocks(&mut vbuf, rect, state, theme, &mut vhits);
+            continue;
+        }
         module_block(&titles[i], focused[i], collapsed[i], theme).render(rect, &mut vbuf);
         // Whole module (focus), header row (focus), and the `[+]`/`[-]`
         // glyph drawn by `module_block` at the title start (collapse).
@@ -1420,9 +1952,23 @@ fn render_left_panel(
             ratatui::layout::Rect::new(1, starts[i], 3, 1),
             HitTarget::ModuleCollapse(regions[i]),
         );
+        if regions[i] == Focus::Bookmarks {
+            // after `[-] Bookmarks `
+            vhits.push(
+                ratatui::layout::Rect::new(BOOKMARKS_ENABLE_X, starts[i], 3, 1),
+                HitTarget::BookmarksEnable,
+            );
+        }
+        if regions[i] == Focus::Stations {
+            // after `[-] Stations `
+            vhits.push(
+                ratatui::layout::Rect::new(STATIONS_ENABLE_X, starts[i], 3, 1),
+                HitTarget::StationsEnable,
+            );
+        }
         if !collapsed[i] {
-            match i {
-                0 => render_source_contents(
+            match regions[i] {
+                Focus::Source => render_source_contents(
                     &mut vbuf,
                     rect,
                     &state.source,
@@ -1431,8 +1977,23 @@ fn render_left_panel(
                     theme,
                     &mut vhits,
                 ),
-                1 => render_radio_contents(&mut vbuf, rect, state, theme, &mut vhits),
-                4 => crate::ui::report_view::render_report_contents(
+                Focus::Stations => crate::ui::stations_view::render_stations_contents(
+                    &mut vbuf,
+                    rect,
+                    state,
+                    focus == Focus::Stations,
+                    theme,
+                    &mut vhits,
+                ),
+                Focus::Bandplan => crate::ui::bandplan_view::render_bandplan_contents(
+                    &mut vbuf,
+                    rect,
+                    state,
+                    focus == Focus::Bandplan,
+                    theme,
+                    &mut vhits,
+                ),
+                Focus::Report => crate::ui::report_view::render_report_contents(
                     &mut vbuf,
                     rect,
                     state,
@@ -1440,7 +2001,7 @@ fn render_left_panel(
                     theme,
                     &mut vhits,
                 ),
-                3 => crate::ui::schedule_view::render_schedule_contents(
+                Focus::Schedule => crate::ui::schedule_view::render_schedule_contents(
                     &mut vbuf,
                     rect,
                     state,
@@ -1448,7 +2009,7 @@ fn render_left_panel(
                     theme,
                     &mut vhits,
                 ),
-                _ => crate::ui::bookmark_view::render_bookmarks_contents(
+                Focus::Bookmarks => crate::ui::bookmark_view::render_bookmarks_contents(
                     &mut vbuf,
                     rect,
                     &state.bookmarks,
@@ -1457,6 +2018,8 @@ fn render_left_panel(
                     theme,
                     &mut vhits,
                 ),
+                // drawn above; not in the panel
+                Focus::Radio | Focus::Global | Focus::WorkArea => {}
             }
         }
     }
@@ -1536,7 +2099,10 @@ mod tests {
         let screen = render_to_string(&s);
         assert!(screen.contains("Start"), "start/stop control visible");
         assert!(screen.contains("Source"), "source module visible");
-        assert!(screen.contains("[-] Radio─"), "radio module visible");
+        assert!(
+            screen.contains("[-] 1 Master [x]"),
+            "the VFO's block visible"
+        );
         assert!(screen.contains("Bookmarks"), "bookmarks module visible");
         assert!(screen.contains("Center"), "center/free control visible");
     }
@@ -1544,17 +2110,20 @@ mod tests {
     #[test]
     fn folded_modules_summarize_their_state_in_the_title() {
         let mut s = AppState::default();
+        // folded, so Schedule below it fits the screen
+        s.nav.collapsed.stations = true;
         let screen = render_to_string(&s);
         for plain in [
             "[-] Source─",
-            "[-] Radio─",
-            "[-] Bookmarks─",
+            "[-] 1 Master [x]",
+            "[-] Bookmarks [x]─",
+            "[+] Stations [x]",
             "[-] Schedule─",
         ] {
             assert!(screen.contains(plain), "{plain:?} unfolded:\n{screen}");
         }
         s.nav.collapsed.source = true;
-        s.nav.collapsed.radio = true;
+        s.radio.set_collapsed(0, true);
         s.nav.collapsed.bookmarks = true;
         s.nav.collapsed.schedule = true;
         s.schedule.scheduler.enabled = false;
@@ -1569,8 +2138,8 @@ mod tests {
         let screen = render_to_string(&s);
         for folded in [
             "[+] Source [SoapySDR]",
-            "[+] Radio [Master]",
-            "[+] Bookmarks [Utility]",
+            "─[+] 1 Master [x]",
+            "[+] Bookmarks [x] [Utility]",
             "[+] Schedule [Off]",
         ] {
             assert!(screen.contains(folded), "{folded:?} folded:\n{screen}");
@@ -1770,6 +2339,170 @@ mod tests {
     }
 
     #[test]
+    fn a_window_shades_the_channel_of_master_alone_and_of_every_vfo() {
+        use crate::remote::wire::Overlay;
+        let bands = |s: &mut AppState| -> Vec<(String, f64, f64, bool)> {
+            crate::ui::screen::prepare(s, ratatui::layout::Rect::new(0, 0, 160, 50));
+            let (_, hits) = crate::ui::screen::render_offscreen(s, 160, 50);
+            hits.overlays
+                .iter()
+                .find_map(|o| match o {
+                    Overlay::Spectrum { vfos, .. } => Some(
+                        vfos.iter()
+                            .map(|v| (v.name.clone(), v.lo, v.hi, v.active))
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .expect("a spectrum overlay")
+        };
+        let mut s = AppState::with_mock_source();
+        s.spectrum = vec![-90.0; 1024];
+        let (lo, hi) = s.radio.active().channel_extent();
+        assert!(hi > lo);
+        // Master alone: its channel, no name (the terminal names none)
+        assert_eq!(bands(&mut s), vec![(String::new(), lo, hi, true)]);
+        // several: each with its name
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Ship", c, r).unwrap();
+        let names: Vec<String> = bands(&mut s).into_iter().map(|b| b.0).collect();
+        assert_eq!(names, ["Master", "Ship"]);
+    }
+
+    #[test]
+    fn every_vfo_has_its_block_and_the_active_one_is_marked() {
+        let mut s = AppState::default();
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Ship", c, r).unwrap();
+        s.radio.set_enabled(1, false);
+        s.radio.focus_vfo(0);
+        s.radio.set_collapsed(1, true);
+        let screen = render_to_string(&s);
+        assert!(screen.contains("[-] 1 Master ● [x]"), "{screen}");
+        assert!(screen.contains("[x] On"), "the Manage row: {screen}");
+        assert!(screen.contains("Volume: [◂ 100% ▸]"), "{screen}");
+        assert!(
+            screen.contains("─[+] 2 Ship [ ]"),
+            "folded, disabled: {screen}"
+        );
+        assert!(screen.contains("NFM"), "the type at the right: {screen}");
+        // [Add VFO] is the last VFO block's: unfold Ship, it moves there.
+        s.radio.set_collapsed(1, false);
+        s.radio.set_collapsed(0, true);
+        let screen = render_to_string(&s);
+        let rows: Vec<&str> = screen.lines().collect();
+        let at = |n: &str| rows.iter().position(|r| r.contains(n)).unwrap();
+        assert!(at("[Add VFO]") > at("2 Ship"), "{screen}");
+        assert!(screen.contains("[ ] On [Rename] [Remove]"), "{screen}");
+    }
+
+    #[test]
+    fn a_click_on_another_vfo_makes_it_active() {
+        let mut s = AppState::default();
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Ship", c, r).unwrap();
+        s.radio.focus_vfo(0);
+        s.radio.set_collapsed(0, true);
+        let backend = TestBackend::new(120, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut hits = HitMap::default();
+        terminal.draw(|f| hits = render_with_hits(f, &s)).unwrap();
+        let (x, y) = (0..40)
+            .flat_map(|y| (0..30).map(move |x| (x, y)))
+            .find(|&(x, y)| hits.hit(x, y) == Some(HitTarget::VfoBlock(1)))
+            .expect("Ship's block");
+        crate::ui::mouse::apply_mouse(
+            &mut s,
+            &hits,
+            crate::ui::mouse::MouseInput {
+                kind: crate::ui::mouse::MouseKind::LeftDown,
+                col: x,
+                row: y,
+                ctrl: false,
+            },
+        );
+        assert_eq!(s.radio.active().name, "Ship");
+        assert_eq!(s.nav.focus, Focus::Radio);
+    }
+
+    #[test]
+    fn the_status_bar_shows_the_one_recording_file_or_the_count() {
+        let mut s = AppState::default();
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Ship", c, r).unwrap();
+        s.sync_slots();
+        s.radio.toggle_recording();
+        s.rec_view = Some(crate::app::RecView {
+            file: "ship.wav".into(),
+            seconds: 1.0,
+            bytes: 10,
+            dropped: 0,
+        });
+        // Ship records, Master is active: Ship's file
+        s.radio.focus_vfo(0);
+        s.sync_slots();
+        let last = |s: &AppState| render_to_string(s).lines().last().unwrap().to_string();
+        assert!(last(&s).contains("REC ship.wav"), "{}", last(&s));
+        s.radio.toggle_recording();
+        let bar = last(&s);
+        assert!(bar.contains("REC 2") && !bar.contains("ship.wav"), "{bar}");
+    }
+
+    #[test]
+    fn a_click_on_a_vfo_name_in_the_spectrum_makes_it_active() {
+        let mut s = AppState::with_mock_source();
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Ship", c, r).unwrap();
+        s.radio.active_mut_freq(c + 300_000);
+        s.radio.focus_vfo(0);
+        s.spectrum = vec![-90.0; 256];
+        let backend = TestBackend::new(140, 45);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut hits = HitMap::default();
+        terminal.draw(|f| hits = render_with_hits(f, &s)).unwrap();
+        // the label in the spectrum (right of the left panel)
+        let (x, y) = (0..45)
+            .flat_map(|y| (45..140).map(move |x| (x, y)))
+            .find(|&(x, y)| hits.hit(x, y) == Some(HitTarget::VfoBlock(1)))
+            .unwrap_or_else(|| panic!("Ship's label\n{}", render_to_string(&s)));
+        crate::ui::mouse::apply_mouse(
+            &mut s,
+            &hits,
+            crate::ui::mouse::MouseInput {
+                kind: crate::ui::mouse::MouseKind::LeftDown,
+                col: x,
+                row: y,
+                ctrl: false,
+            },
+        );
+        assert_eq!(s.radio.active().name, "Ship");
+    }
+
+    #[test]
+    fn a_folded_module_is_one_line() {
+        let mut s = AppState::default();
+        s.nav.focus = Focus::Source;
+        s.on_nav(NavKey::Collapse);
+        s.nav.focus = Focus::Radio;
+        s.on_nav(NavKey::Collapse);
+        let screen = render_to_string(&s);
+        let rows: Vec<&str> = screen.lines().collect();
+        let at = |needle: &str| {
+            rows.iter()
+                .position(|r| r.contains(needle))
+                .unwrap_or_else(|| panic!("{needle}\n{screen}"))
+        };
+        let source = at("─[+] Source");
+        assert!(!rows[source].starts_with('┌'), "no frame: {}", rows[source]);
+        assert_eq!(
+            at("─[+] 1 Master"),
+            source + 1,
+            "the next module follows at once"
+        );
+        assert_eq!(at("┌[-] Bookmarks"), source + 2);
+    }
+
+    #[test]
     fn renders_without_panicking_on_small_area() {
         // Guard against layout math panics on tiny terminals.
         let s = AppState::default();
@@ -1828,6 +2561,49 @@ mod tests {
     }
 
     #[test]
+    fn the_dsc_status_box_has_a_row_for_every_dsc_vfo() {
+        let mut s = AppState::with_mock_source();
+        s.radio.set_type(crate::vfo::types::DSC);
+        s.radio.active_mut_freq(8_414_500);
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("DSC 6", c, r).unwrap();
+        s.radio.set_type(crate::vfo::types::DSC);
+        s.radio.active_mut_freq(6_312_000);
+        s.radio.add_vfo("Voice", c, r).unwrap();
+        s.radio.set_type(crate::vfo::types::VOICE);
+        s.radio.focus_vfo(0);
+        s.select_work_tab(crate::config::WorkAreaTab::Vfo);
+        s.vfo_view_visible = true;
+        s.dsc_ui.vfo_meters = vec![(
+            "DSC 6".into(),
+            crate::vfo::types::DecoderMeter {
+                level: 0.2,
+                decoding: true,
+            },
+        )];
+        let rows = crate::dsc_app::dsc_channels(&s);
+        assert_eq!(
+            rows.iter()
+                .map(|c| (c.name.as_str(), c.active))
+                .collect::<Vec<_>>(),
+            vec![("Master", true), ("DSC 6", false)],
+            "the Voice VFO has no row"
+        );
+        let screen = render_to_string(&s);
+        assert!(screen.contains("8414.5 kHz"), "{screen}");
+        assert!(screen.contains("6312.0 kHz"), "{screen}");
+        assert!(screen.contains("DSC 6: No source"), "rows name their VFO");
+        assert!(screen.contains("Master: No source"));
+        assert!(!screen.contains("DECODING"), "stopped: idle");
+        s.run = RunState::Running;
+        assert!(render_to_string(&s).contains("DECODING"));
+        // one DSC VFO: the row as before, no name
+        s.radio.set_enabled(1, false);
+        assert_eq!(crate::dsc_app::dsc_channels(&s).len(), 1);
+        assert!(!render_to_string(&s).contains("Master: No source"));
+    }
+
+    #[test]
     fn the_dsc_view_shows_status_messages_detail_alert_and_function_keys() {
         use crate::dsc::enrich::samples;
         use crate::vfo::types::DataItem;
@@ -1874,6 +2650,50 @@ mod tests {
         assert!(screen.contains("Off"));
         s.dsc = None;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_drm_view_shows_the_receiver_services_and_texts() {
+        use crate::vfo::types::{Availability, DRM, DataItem, registry};
+        if registry()
+            .iter()
+            .find(|t| t.id() == DRM)
+            .map(|t| t.availability())
+            != Some(Availability::Ok)
+        {
+            eprintln!("libdbldrm.so.1 not found: skipped");
+            return;
+        }
+        let mut s = AppState::with_mock_source();
+        s.radio.set_type(DRM);
+        s.radio.active_mut_freq(15_785_000);
+        s.select_work_tab(crate::config::WorkAreaTab::Vfo);
+        s.vfo_view_visible = true;
+        s.run = crate::app::RunState::Running;
+        let info = crate::drm::DrmInfo {
+            locked: true,
+            snr_db: Some(17.0),
+            mode: Some('B'),
+            bandwidth_khz: Some(10.0),
+            msc_qam: 16,
+            services: vec![crate::drm::DrmService {
+                index: 0,
+                label: "KTWR  Japanese".into(),
+                audio: true,
+            }],
+            label: "KTWR  Japanese".into(),
+            codec: "AAC".into(),
+            codec_supported: true,
+            text: "Thank you for listening".into(),
+            counts: [10, 10, 4, 4, 50, 49],
+            ..Default::default()
+        };
+        s.drm_receive(vec![DataItem::DrmStatus(Box::new(info))], 1_795_600_689.0);
+        let screen = render_to_string(&s);
+        assert!(screen.contains("SNR 17.0 dB"), "{screen}");
+        assert!(screen.contains("[1 KTWR  Japanese]"), "{screen}");
+        assert!(screen.contains("Thank you for listening"), "{screen}");
+        assert!(screen.contains("audio 49/50"), "{screen}");
     }
 
     #[test]
@@ -1932,6 +2752,60 @@ mod tests {
         let screen = render_to_string(&s);
         assert!(screen.contains("Emergency keywords"), "{screen}");
         s.hfdl = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_navtex_view_shows_live_text_messages_detail_and_alert() {
+        use crate::vfo::types::DataItem;
+        let dir = std::env::temp_dir().join(format!("shellsdr-navtexview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = AppState::with_mock_source();
+        s.radio.set_type(crate::vfo::types::NAVTEX);
+        let mut st = s.radio.active().type_settings();
+        st.insert(
+            "message_dir".into(),
+            dir.to_string_lossy().into_owned().into(),
+        );
+        st.insert("notifications".into(), false.into());
+        s.radio.set_active_type_settings(&st);
+        s.radio.active_mut_freq(518_000);
+        s.select_work_tab(crate::config::WorkAreaTab::Vfo);
+        s.vfo_view_visible = true;
+        s.location = Some((54.687, 25.28));
+        s.sync_navtex(1_795_600_689, false);
+        let text = |t: &str| DataItem::NavtexText {
+            text: t.into(),
+            age_s: 0.0,
+            afc_hz: 3.0,
+            sync: true,
+        };
+        s.navtex_receive(
+            vec![
+                text("ZCZC UA12\nTALLINN NAV WARNING 12\nWRECK IN POSITION\nNNNN\n"),
+                text("ZCZC UD13\nMAN OVERBOARD\nNNNN\n"),
+                text("ZCZC UE14\nGALE"),
+            ],
+            1_795_600_689.0,
+        );
+        s.navtex_fkey(6);
+        let screen = render_to_string(&s);
+        assert!(screen.contains("AFC +3 Hz"), "{screen}");
+        assert!(screen.contains("receiving ZCZC UE14"), "{screen}");
+        assert!(screen.contains("Messages: 2 of 2"), "{screen}");
+        assert!(screen.contains("Tallinn"), "{screen}");
+        assert!(screen.contains("Search and rescue"), "{screen}");
+        assert!(
+            screen.contains("MAN OVERBOARD"),
+            "detail and banner\n{screen}"
+        );
+        assert!(screen.contains("[a: acknowledge]"), "{screen}");
+        assert!(screen.contains("3Live"), "{screen}");
+        s.navtex_fkey(9);
+        s.navtex_ui.menu = Some((2, 0));
+        let screen = render_to_string(&s);
+        assert!(screen.contains("Add NAVTEX bookmarks"), "{screen}");
+        s.navtex = None;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2155,13 +3029,57 @@ mod tests {
     }
 
     #[test]
+    fn the_spectrum_draws_a_dotted_line_at_each_strip_bookmark() {
+        use crate::bookmarks::model::{Bookmark, BookmarkList, BookmarkStore};
+        let mut s = AppState::with_mock_source();
+        s.spectrum = vec![-120.0; 1024];
+        let c = s.center_hz();
+        let mut list = BookmarkList::new("L");
+        list.bookmarks = vec![Bookmark {
+            name: "Up".into(),
+            frequency_hz: c + (s.display_span_hz() / 4.0) as u64,
+            ..Bookmark::default()
+        }];
+        s.bookmarks = crate::bookmarks::manager::BookmarkManager::new(BookmarkStore {
+            lists: vec![list],
+            ..BookmarkStore::default()
+        });
+        let screen = render_to_string(&s);
+        let rows: Vec<&str> = screen.lines().collect();
+        let dotted = rows.iter().filter(|r| r.contains('┊')).count();
+        assert!(dotted >= 3, "a line down the plot: {screen}");
+        // A window draws its own plot over the cells: the line goes with it.
+        let marks = |s: &mut AppState| -> Vec<f64> {
+            crate::ui::screen::prepare(s, ratatui::layout::Rect::new(0, 0, 160, 50));
+            let (_, hits) = crate::ui::screen::render_offscreen(s, 160, 50);
+            hits.overlays
+                .iter()
+                .find_map(|o| match o {
+                    crate::remote::wire::Overlay::Spectrum { bookmarks, .. } => {
+                        Some(bookmarks.clone())
+                    }
+                    _ => None,
+                })
+                .expect("a spectrum overlay")
+        };
+        assert_eq!(
+            marks(&mut s),
+            vec![(c + (s.display_span_hz() / 4.0) as u64) as f64]
+        );
+        // Hidden from the strip: no line.
+        s.bookmarks.toggle_visibility();
+        assert!(!render_to_string(&s).contains('┊'));
+        assert!(marks(&mut s).is_empty());
+    }
+
+    #[test]
     fn radio_module_shows_master_vfo_controls() {
         let s = AppState::with_mock_source();
         let screen = render_to_string(&s);
         assert!(screen.contains("Master"), "Master VFO name visible");
         assert!(screen.contains("Mode: NFM"), "mode control visible");
         assert!(screen.contains("Bandwidth"), "bandwidth visible");
-        assert!(screen.contains("Snap"), "snap visible");
+        assert!(screen.contains("Step: [◂ 2.5 kHz ▸]"), "step visible");
         assert!(screen.contains("Audio"), "audio device line visible");
         assert!(screen.contains("Hz"), "frequency displayed");
     }
@@ -2218,7 +3136,7 @@ mod tests {
         let full = ratatui::layout::Rect::new(0, 0, w, h);
         let regions = crate::ui::layout::compute_layout(
             full,
-            state.bookmarks.strip_rows,
+            state.strip_rows_shown(),
             state.left_panel_width,
         );
         state.reconcile_left_scroll(regions.left_panel.height);
@@ -2244,15 +3162,15 @@ mod tests {
         use crate::ui::nav::Focus;
         let mut s = AppState::with_mock_source();
         s.nav.focus = Focus::Radio;
-        // Move to the last visible field ([Record]).
+        // Move to the last visible field ([Add VFO]).
         let n = s.radio.visible_fields().len();
         for _ in 0..(n - 1) {
             s.radio.field_next();
         }
-        assert_eq!(s.radio.field(), crate::vfo::radio::RadioField::Record);
+        assert_eq!(s.radio.field(), crate::vfo::radio::RadioField::AddVfo);
         let screen = render_scrolled(&mut s, 80, 14);
         assert!(
-            screen.contains("[Record]"),
+            screen.contains("[Add VFO]"),
             "focused last field scrolled into view on a short terminal"
         );
     }
@@ -2432,7 +3350,7 @@ mod tests {
             "Type: Voice",
             "Mode: CW",
             "Bandwidth: 200 Hz",
-            "Snap: 10 Hz",
+            "Step: [◂ 10 Hz ▸]",
             "CW tone: 800 Hz",
         ] {
             assert!(screen.contains(t), "{t} drawn");

@@ -125,18 +125,21 @@ pub fn peak_decimate(frame_db: &[f32], cols: usize) -> Vec<(f64, f64)> {
     if cols == 0 || frame_db.is_empty() {
         return Vec::new();
     }
-    let chunk = frame_db.len() / cols;
-    if chunk == 0 {
+    let n = frame_db.len();
+    if n < cols {
         return frame_db
             .iter()
             .enumerate()
             .map(|(i, &v)| (i as f64, v as f64))
             .collect();
     }
+    // Each column its share of the bins, all bins used (0.4.14: whole
+    // chunks from the left left the last bins out, so the plot did not
+    // reach the span's upper edge).
     (0..cols)
         .map(|i| {
-            let lo = i * chunk;
-            let hi = (lo + chunk).min(frame_db.len());
+            let lo = i * n / cols;
+            let hi = ((i + 1) * n / cols).max(lo + 1);
             let peak = frame_db[lo..hi]
                 .iter()
                 .copied()
@@ -199,13 +202,146 @@ pub struct SpectrumView<'a> {
     pub frame_db: &'a [f32],
     /// Source center frequency (Hz).
     pub center_hz: f64,
-    /// Visible span = source sample rate (Hz).
+    /// Visible span = source sample rate (Hz); a part of it when zoomed.
     pub span_hz: f64,
+    /// The source center (Hz): the DC line. The view's center but when
+    /// zoomed.
+    pub dc_hz: f64,
     /// Active VFO absolute frequency (Hz), for the marker.
     pub vfo_hz: f64,
     /// dB display range.
     pub db_min: f64,
     pub db_max: f64,
+    /// Rows left blank between the plot and the ruler (the bandplan's).
+    pub reserve: u16,
+    /// With several VFOs (1.0.0, spec 37.4): every enabled VFO's frequency
+    /// and name, the active one flagged. Empty with one VFO.
+    pub vfos: Vec<SpecVfo>,
+    /// The strip's bookmarks (Hz): a dark grey dotted line each, under the
+    /// VFO markers (0.4.34-b).
+    pub bookmarks: Vec<f64>,
+}
+
+/// A VFO as the spectrum marks it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpecVfo {
+    /// Its place in the panel (0 = Master): `2` in `◂2` is index 1.
+    pub index: usize,
+    pub hz: f64,
+    pub name: String,
+    pub active: bool,
+}
+
+/// A VFO's label over the plot: in label row `row` (0 = the plot's top
+/// row), from `col` (plot columns), its text, the VFO's panel index,
+/// whether it is the active one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VfoLabel {
+    pub row: usize,
+    pub col: usize,
+    pub text: String,
+    pub index: usize,
+    pub active: bool,
+}
+
+/// Most rows the VFO labels take at the plot's top.
+pub const MAX_VFO_LABEL_ROWS: usize = 4;
+
+/// Label rows a plot of `plot_h` rows gives the VFO names: up to
+/// `MAX_VFO_LABEL_ROWS`, keeping two rows of trace below.
+pub fn vfo_label_rows(plot_h: u16) -> usize {
+    (plot_h as usize)
+        .saturating_sub(2)
+        .clamp(1, MAX_VFO_LABEL_ROWS)
+}
+
+/// The VFO labels (spec 37.4): each in-span VFO's name at its marker, in
+/// the first of up to `rows` rows where it fits (left to right, one blank
+/// between, so only as many rows as the overlaps need); the VFO's number
+/// when the name fits in no row, left out when neither does; an
+/// out-of-span VFO as `◂2` at the left edge or `3▸` at the right of the
+/// top row.
+pub fn vfo_labels(view: &SpectrumView, plot_cols: usize, rows: usize) -> Vec<VfoLabel> {
+    let rows = rows.max(1);
+    let half = view.span_hz / 2.0;
+    let mut out = Vec::new();
+    let mut left: Vec<&SpecVfo> = Vec::new();
+    let mut right: Vec<&SpecVfo> = Vec::new();
+    let mut marks: Vec<(usize, &SpecVfo)> = Vec::new();
+    for v in &view.vfos {
+        let off = v.hz - view.center_hz;
+        if off < -half {
+            left.push(v);
+        } else if off > half {
+            right.push(v);
+        } else {
+            marks.push((freq_to_col(off, view.span_hz, plot_cols), v));
+        }
+    }
+    // the edge marks first, in the top row: the names pack around them
+    let mut free_from = vec![0usize; rows];
+    for v in left {
+        let text = format!("◂{}", v.index + 1);
+        let w = text.chars().count();
+        if free_from[0] + w > plot_cols {
+            break;
+        }
+        out.push(VfoLabel {
+            row: 0,
+            col: free_from[0],
+            text,
+            index: v.index,
+            active: v.active,
+        });
+        free_from[0] += w + 1;
+    }
+    let mut end = vec![plot_cols; rows];
+    let mut rights = Vec::new();
+    for v in right.iter().rev() {
+        let text = format!("{}▸", v.index + 1);
+        let w = text.chars().count();
+        if end[0] < free_from[0] + w {
+            break;
+        }
+        end[0] -= w;
+        rights.push(VfoLabel {
+            row: 0,
+            col: end[0],
+            text,
+            index: v.index,
+            active: v.active,
+        });
+        end[0] = end[0].saturating_sub(1);
+    }
+    marks.sort_by_key(|(c, _)| *c);
+    for (col, v) in marks {
+        // the first row where `t` starts within two columns of the marker
+        let fits = |t: &str| {
+            let w = t.chars().count();
+            (0..rows).find_map(|r| {
+                let start = col.max(free_from[r]);
+                (start + w <= end[r] && start <= col + 2).then_some((r, start))
+            })
+        };
+        let number = (v.index + 1).to_string();
+        let Some((row, start, text)) = fits(&v.name)
+            .map(|(r, st)| (r, st, v.name.clone()))
+            .or_else(|| fits(&number).map(|(r, st)| (r, st, number)))
+        else {
+            continue;
+        };
+        free_from[row] = start + text.chars().count() + 1;
+        out.push(VfoLabel {
+            row,
+            col: start,
+            text,
+            index: v.index,
+            active: v.active,
+        });
+    }
+    rights.reverse();
+    out.extend(rights);
+    out
 }
 
 /// Render the spectrum into `area`. Draws the Braille dB trace via a ratatui
@@ -217,12 +353,13 @@ pub fn render_spectrum(
     theme: &Theme,
     buf: &mut ratatui::buffer::Buffer,
 ) {
-    if area.width < 3 || area.height < 3 {
+    if area.width < 3 || area.height < 3 + view.reserve {
         return;
     }
-    // Reserve the bottom row for the frequency ruler.
+    // Reserve the bottom row for the frequency ruler, and the rows above it
+    // asked for.
     let body = Rect {
-        height: area.height.saturating_sub(1),
+        height: area.height.saturating_sub(1 + view.reserve),
         ..area
     };
     let ruler = Rect {
@@ -234,7 +371,12 @@ pub fn render_spectrum(
 
     // A small Y-axis label gutter (e.g. "-70") plus the axis column.
     let plot_cols = plot_columns(body.width);
-    let points = peak_decimate(view.frame_db, plot_cols);
+    // Zoomed in to fewer bins than columns: each bin over its columns.
+    let points = if view.frame_db.len() < plot_cols {
+        crate::ui::waterfall::fit_decimate(view.frame_db, plot_cols)
+    } else {
+        peak_decimate(view.frame_db, plot_cols)
+    };
     let x_max = if points.len() > 1 {
         (points.len() - 1) as f64
     } else {
@@ -271,16 +413,35 @@ pub fn render_spectrum(
     let plot_x = body.x + PLOT_LEFT_COLS;
     let plot_h = body.height;
 
-    // Center line (DC) at the middle column.
-    let center_col = freq_to_col(0.0, view.span_hz, plot_cols);
-    overlay_vline(
-        buf,
-        plot_x + center_col as u16,
-        body.y,
-        plot_h,
-        "│",
-        theme.dim,
-    );
+    // The bookmarks' lines first: the DC line and the VFOs' go over them.
+    for hz in &view.bookmarks {
+        let off = hz - view.center_hz;
+        if off.abs() <= view.span_hz / 2.0 {
+            let col = freq_to_col(off, view.span_hz, plot_cols);
+            overlay_vline(
+                buf,
+                plot_x + col as u16,
+                body.y,
+                plot_h,
+                "┊",
+                crate::ui::bookmark_strip::BOOKMARK_GREY,
+            );
+        }
+    }
+
+    // Center line (DC): the middle column but when zoomed.
+    let dc_off = view.dc_hz - view.center_hz;
+    if dc_off.abs() <= view.span_hz / 2.0 {
+        let center_col = freq_to_col(dc_off, view.span_hz, plot_cols);
+        overlay_vline(
+            buf,
+            plot_x + center_col as u16,
+            body.y,
+            plot_h,
+            "│",
+            theme.dim,
+        );
+    }
 
     // Active VFO marker.
     let vfo_off = view.vfo_hz - view.center_hz;
@@ -296,16 +457,38 @@ pub fn render_spectrum(
         );
     }
 
+    // The other VFOs' markers, and the VFOs' labels in the top row.
+    for v in view.vfos.iter().filter(|v| !v.active) {
+        let off = v.hz - view.center_hz;
+        if off.abs() <= view.span_hz / 2.0 {
+            let col = freq_to_col(off, view.span_hz, plot_cols);
+            overlay_vline(buf, plot_x + col as u16, body.y, plot_h, "┆", theme.text);
+        }
+    }
+    for l in vfo_labels(view, plot_cols, vfo_label_rows(plot_h)) {
+        let style = if l.active {
+            Style::default()
+                .fg(theme.field_selected)
+                .add_modifier(ratatui::style::Modifier::REVERSED)
+        } else {
+            Style::default().fg(theme.text)
+        };
+        for (k, ch) in l.text.chars().enumerate() {
+            if let Some(cell) = buf.cell_mut((plot_x + (l.col + k) as u16, body.y + l.row as u16)) {
+                cell.set_char(ch).set_style(style);
+            }
+        }
+    }
+
     // Frequency ruler along the bottom.
-    render_ruler(
-        buf,
-        ruler,
-        plot_x,
-        plot_cols,
-        view.center_hz,
-        view.span_hz,
-        theme,
-    );
+    // Zoomed, the view's center is no round frequency: the ticks go on
+    // round frequencies instead.
+    let ticks = if view.center_hz == view.dc_hz {
+        ruler_labels(view.center_hz, view.span_hz, plot_cols)
+    } else {
+        ruler_grid_labels(view.center_hz, view.span_hz, plot_cols)
+    };
+    render_ruler(buf, ruler, plot_x, plot_cols, ticks, theme);
 }
 
 /// A Y-axis dB label exactly `PLOT_LEFT_COLS - 1` characters wide
@@ -339,17 +522,15 @@ fn render_ruler(
     row: Rect,
     plot_x: u16,
     plot_cols: usize,
-    center_hz: f64,
-    span_hz: f64,
+    ticks: Vec<(usize, String)>,
     theme: &Theme,
 ) {
-    if plot_cols == 0 || span_hz <= 0.0 {
+    if plot_cols == 0 {
         return;
     }
     let mut chars: Vec<char> = vec![' '; plot_cols];
-    // Draw the center label first so it always wins the middle; then the side
-    // ticks fill in where there is room.
-    let ticks = ruler_labels(center_hz, span_hz, plot_cols);
+    // The first tick (the center's) is drawn first so it always wins; then
+    // the others fill in where there is room.
     for (col, label) in ticks {
         let half = label.chars().count() / 2;
         let start = col.saturating_sub(half);
@@ -475,9 +656,48 @@ pub fn ruler_labels(center_hz: f64, span_hz: f64, plot_cols: usize) -> Vec<(usiz
     ticks
 }
 
+/// Ruler ticks on round frequencies (multiples of the step) across the
+/// view, nearest the middle first: the zoomed spectrum's (0.4.34-b).
+pub fn ruler_grid_labels(center_hz: f64, span_hz: f64, plot_cols: usize) -> Vec<(usize, String)> {
+    if plot_cols == 0 || span_hz <= 0.0 {
+        return Vec::new();
+    }
+    let step = nice_step(span_hz / 4.0);
+    let half = span_hz / 2.0;
+    let first = ((center_hz - half) / step).ceil() as i64;
+    let last = ((center_hz + half) / step).floor() as i64;
+    let mut ticks: Vec<(f64, usize, String)> = (first..=last)
+        .map(|k| {
+            let hz = k as f64 * step;
+            let off = hz - center_hz;
+            (
+                off.abs(),
+                freq_to_col(off, span_hz, plot_cols),
+                format_freq_stepped(hz, step),
+            )
+        })
+        .collect();
+    ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    ticks.into_iter().map(|(_, c, l)| (c, l)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoomed_ruler_ticks_sit_on_round_frequencies() {
+        // 100.23 MHz +/- 466.8 kHz over 97 columns: 200 kHz steps.
+        let t = ruler_grid_labels(100_230_000.0, 933_600.0, 97);
+        let labels: Vec<&str> = t.iter().map(|(_, l)| l.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["100.2 MHz", "100.4 MHz", "100 MHz", "100.6 MHz", "99.8 MHz"]
+        );
+        let col = |hz: f64| freq_to_col(hz - 100_230_000.0, 933_600.0, 97);
+        assert_eq!(t[0].0, col(100_200_000.0));
+        assert_eq!(t[2].0, col(100_000_000.0));
+    }
 
     #[test]
     fn db_range_auto_follows_frame_min_max_with_headroom() {
@@ -516,6 +736,98 @@ mod tests {
             r.max - r.min >= MIN_DB_SPAN - 1e-9,
             "span widened to the floor"
         );
+    }
+
+    #[test]
+    fn vfo_labels_pack_fall_back_to_the_number_and_mark_the_edges() {
+        let v = |index, hz: f64, name: &str| SpecVfo {
+            index,
+            hz,
+            name: name.into(),
+            active: index == 0,
+        };
+        let mut view = SpectrumView {
+            frame_db: &[],
+            center_hz: 0.0,
+            span_hz: 100.0,
+            dc_hz: 0.0,
+            vfo_hz: 0.0,
+            db_min: -100.0,
+            db_max: 0.0,
+            reserve: 0,
+            vfos: vec![
+                v(0, 0.0, "Master"),
+                v(1, 1.0, "Ship"),
+                v(2, -80.0, "Far"),
+                v(3, 70.0, "Up"),
+            ],
+            bookmarks: Vec::new(),
+        };
+        let got = vfo_labels(&view, 40, 1);
+        let texts: Vec<(usize, &str)> = got.iter().map(|l| (l.col, l.text.as_str())).collect();
+        // Master at its column 20, Ship right next to it: its name does not
+        // fit within two columns of its marker, its number does not either
+        assert_eq!(
+            texts,
+            vec![(0, "◂3"), (20, "Master"), (38, "4▸")],
+            "{texts:?}"
+        );
+        // Ship near the right marks: its number fits where its name does not
+        view.vfos[1].hz = 40.0;
+        let texts: Vec<String> = vfo_labels(&view, 40, 1)
+            .into_iter()
+            .map(|l| l.text)
+            .collect();
+        assert_eq!(texts, ["◂3", "Master", "2", "4▸"]);
+        // and with room, its name
+        view.vfos[1].hz = 30.0;
+        let got = vfo_labels(&view, 40, 1);
+        assert_eq!(got[2].text, "Ship");
+        assert_eq!(got[2].index, 1);
+    }
+
+    #[test]
+    fn vfo_labels_take_further_rows_only_where_they_overlap() {
+        let v = |index, hz: f64, name: &str| SpecVfo {
+            index,
+            hz,
+            name: name.into(),
+            active: index == 0,
+        };
+        let mut view = SpectrumView {
+            frame_db: &[],
+            center_hz: 0.0,
+            span_hz: 100.0,
+            dc_hz: 0.0,
+            vfo_hz: 0.0,
+            db_min: -100.0,
+            db_max: 0.0,
+            reserve: 0,
+            vfos: vec![v(0, 0.0, "Master"), v(1, 1.0, "Ship"), v(2, 30.0, "Third")],
+            bookmarks: Vec::new(),
+        };
+        let rows = |view: &SpectrumView, n| -> Vec<(String, usize)> {
+            vfo_labels(view, 40, n)
+                .into_iter()
+                .map(|l| (l.text, l.row))
+                .collect()
+        };
+        // Ship under Master; Third has room in the top row
+        let want = |a: &[(&str, usize)]| -> Vec<(String, usize)> {
+            a.iter().map(|(t, r)| (t.to_string(), *r)).collect()
+        };
+        assert_eq!(
+            rows(&view, 4),
+            want(&[("Master", 0), ("Ship", 1), ("Third", 0)])
+        );
+        // five VFOs at one spot: four rows, the fifth left out
+        view.vfos = (0..5).map(|i| v(i, 0.0, "Name")).collect();
+        assert_eq!(
+            rows(&view, 4),
+            want(&[("Name", 0), ("Name", 1), ("Name", 2), ("Name", 3)])
+        );
+        assert_eq!(vfo_label_rows(30), MAX_VFO_LABEL_ROWS);
+        assert_eq!(vfo_label_rows(3), 1);
     }
 
     #[test]
@@ -600,9 +912,13 @@ mod tests {
                 frame_db: &[-50.0; 64],
                 center_hz: 100e6,
                 span_hz: 2e6,
+                dc_hz: 100e6,
                 vfo_hz: 100e6,
                 db_min: min,
                 db_max: max,
+                reserve: 0,
+                vfos: Vec::new(),
+                bookmarks: Vec::new(),
             };
             render_spectrum(&view, area, &Theme::builtin_default(), &mut buf);
             let axis = PLOT_LEFT_COLS - 1;

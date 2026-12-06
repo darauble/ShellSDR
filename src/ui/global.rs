@@ -22,11 +22,13 @@ pub enum GlobalField {
     CenterFree,
     Theme,
     Panel,
+    /// `[Arrange]`: arrange the left-panel modules (spec 55).
+    Arrange,
     Help,
 }
 
 impl GlobalField {
-    pub const ORDER: [GlobalField; 11] = [
+    pub const ORDER: [GlobalField; 12] = [
         GlobalField::StartStop,
         GlobalField::Volume,
         GlobalField::Mute,
@@ -37,6 +39,7 @@ impl GlobalField {
         GlobalField::CenterFree,
         GlobalField::Theme,
         GlobalField::Panel,
+        GlobalField::Arrange,
         GlobalField::Help,
     ];
 
@@ -70,7 +73,8 @@ mod tests {
         assert_eq!(GlobalField::StartStop.next().prev(), GlobalField::StartStop);
         assert_eq!(GlobalField::Volume.next(), GlobalField::Mute);
         assert_eq!(GlobalField::Theme.next(), GlobalField::Panel);
-        assert_eq!(GlobalField::Panel.next(), GlobalField::Help);
+        assert_eq!(GlobalField::Panel.next(), GlobalField::Arrange);
+        assert_eq!(GlobalField::Arrange.next(), GlobalField::Help);
         assert_eq!(GlobalField::Help.next(), GlobalField::StartStop);
         assert_eq!(GlobalField::StartStop.prev(), GlobalField::Help);
     }

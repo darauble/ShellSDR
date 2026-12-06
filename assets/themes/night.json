@@ -1,0 +1,13 @@
+{
+  "name": "Night",
+  "text": "#D02010",
+  "dim": "#701008",
+  "accent": "#FF3820",
+  "border": "#701008",
+  "border_focused": "#D02010",
+  "field_idle": "#701008",
+  "field_selected": "#D02010",
+  "editing_fg": "#000000",
+  "editing_bg": "#FF3820",
+  "off_note": "#701008"
+}

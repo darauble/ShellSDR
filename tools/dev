@@ -2,51 +2,98 @@
 # Builds shellsdr in a container (docker/Dockerfile.build) and packs it into dist/.
 # Compile only: the cross-built binary is not run.
 #
-#   tools/dev build [release|debug] [x64|arm64|all]   build and pack (default: release x64)
+#   tools/dev build [release|debug] [x64|arm64|win64|all]   build and pack (default: release x64)
+#   tools/dev deb [x64|arm64|all]                     build a release .deb (default: x64)
 #   tools/dev image [x64|arm64|all]                   (re)build the build image(s)
 #   tools/dev shell [x64|arm64]                       interactive shell in the build container
 #   tools/dev libfax [x64|arm64|all]                  build libfax.so.1 only (into assets/lib/<arch>/)
+#   tools/dev libdbldrm [x64|arm64|all]               build libdbldrm.so.1 only (into assets/lib/<arch>/)
 #
 #   x64     Ubuntu 24.04 and newer (also Debian 13), x86_64
 #   arm64   Debian 13 Trixie / Raspberry Pi OS 13 64-bit and newer
+#   win64   Windows 10 / 11 x64: the network client only (spec 56), cross-built with MinGW
+#           (docker/Dockerfile.win): dist/ShellSDR-Client-<version>-win64-setup.exe (NSIS,
+#           per-user, with an uninstaller) and dist/ShellSDR-Client-<version>-win64.zip
+#           (portable), both with opus.dll; nothing else to install.
+#   all     x64 arm64 win64
 #
-# Both packages have the egui window (`shellsdr --gui`, cargo feature gui), loading its
-# display libraries only when it opens.
+# Both Linux packages have the egui window (`shellsdr --gui`, cargo feature gui), loading its
+# display libraries only when it opens, and the network client bin/shellsdr-client.
 # Output: dist/shellsdr-<version>-<arch>[-debug].tar.gz with bin/shellsdr,
-# share/shellsdr/themes/*.json, share/doc/shellsdr/ (licence notices), the icon and menu
-# entries (share/icons/hicolor/scalable/apps/shellsdr.svg, share/applications/) and lib/shellsdr/
+# share/shellsdr/themes/*.json, share/shellsdr/bandplans/*.json,
+# share/doc/shellsdr/ (licence notices), the icon and menu entries
+# (share/icons/hicolor/scalable/apps/shellsdr.svg, share/applications/) and lib/shellsdr/
 # (VFO-type libraries, loaded at runtime: assets/lib/<arch>/*.so*). libfax.so.1 (the FAX
-# type) is built first from the FAX source in $FAX_DIR (default ../FAX);
-# without it the package has no libfax and the FAX type is shown as unavailable.
+# type) is built first from the FAX source in $FAX_DIR (default ../FAX), and
+# libdbldrm.so.1 (the DRM type) from the DBL-DRM source in $DRM_DIR (default ../DBL-DRM);
+# without one the package lacks it and that type is shown as unavailable.
 # install with: sudo tar -C /usr/local -xzf <file>
 # Runtime packages on the target: libsoapysdr0.8 (+ the SoapySDR module for your device),
 # libasound2t64 (same names on Ubuntu 24.04 and Debian 13). See README.md.
+# deb: dist/shellsdr_<version>-1_<amd64|arm64>.deb (a beta 0.4.36-b is 0.4.36~b-1, so the
+# release sorts after it), the same tree under /usr, libfax and libdbldrm included when built
+# or in assets/lib/<arch>/. Depends from dpkg-shlibdeps (tools/mkdeb); Recommends the
+# SoapySDR modules, Opus and the window's display libraries. Install with its dependencies:
+# sudo apt install ./dist/shellsdr_<version>-1_<arch>.deb
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-usage() { sed -n '2,18p' "$0"; exit 2; }
+usage() { sed -n '2,25p' "$0"; exit 2; }
 FAX_DIR=${FAX_DIR:-$HERE/../FAX}
+DRM_DIR=${DRM_DIR:-$HERE/../DBL-DRM}
 
 CMD=${1:-}; [ $# -gt 0 ] && shift
 PROFILE=release; ARCHES=x64
 for a in "$@"; do
     case $a in
         release|debug) PROFILE=$a ;;
-        x64|arm64) ARCHES=$a ;;
-        all) ARCHES="x64 arm64" ;;
+        x64|arm64|win64) ARCHES=$a ;;
+        all) ARCHES="x64 arm64 win64" ;;
         *) usage ;;
     esac
 done
 
-image_name() { echo "shellsdr-build:$1"; }
-build_image() {
+# Two images per arch: the shared radio-build-base:<arch>-<hash> (docker/Dockerfile.base, the
+# same file in DSQrust, so both projects use one base image on a machine) and this project's
+# shellsdr-build:<arch> on top of it. Each carries the hash of the files it was built from
+# (label radio.recipe) and is rebuilt when they change.
+PROJECT=shellsdr
+image_name() { echo "$PROJECT-build:$1"; }
+base_hash() { sha256sum "$HERE/docker/Dockerfile.base" | cut -c1-12; }
+base_name() { echo "radio-build-base:$1-$(base_hash)"; }
+recipe() {
+    if [ "${1:-}" = win64 ]; then sha256sum "$HERE/docker/Dockerfile.win" | cut -c1-12
+    else cat "$HERE/docker/Dockerfile.base" "$HERE/docker/Dockerfile.build" | sha256sum | cut -c1-12; fi
+}
+image_recipe() { docker image inspect -f '{{index .Config.Labels "radio.recipe"}}' "$1" 2> /dev/null || true; }
+build_base() {
     local base
     case $1 in x64) base=ubuntu:24.04 ;; arm64) base=debian:trixie ;; esac
-    docker build -t "$(image_name "$1")" --build-arg ARCH="$1" --build-arg BASE="$base" \
-        -f "$HERE/docker/Dockerfile.build" "$HERE/docker"
+    docker build -t "$(base_name "$1")" --build-arg ARCH="$1" --build-arg BASE="$base" \
+        --label radio.recipe="$(base_hash)" -f "$HERE/docker/Dockerfile.base" "$HERE/docker"
+}
+build_image() {
+    if [ "$1" = win64 ]; then
+        # the Windows client's image stands alone (no shared base)
+        docker build -t "$(image_name win64)" --label radio.recipe="$(recipe win64)" \
+            -f "$HERE/docker/Dockerfile.win" "$HERE/docker"
+        return
+    fi
+    [ "$(image_recipe "$(base_name "$1")")" = "$(base_hash)" ] || build_base "$1"
+    docker build -t "$(image_name "$1")" --build-arg ARCH="$1" --build-arg BASE_IMAGE="$(base_name "$1")" \
+        --label radio.recipe="$(recipe "$1")" -f "$HERE/docker/Dockerfile.build" "$HERE/docker"
 }
 ensure_image() {
-    if ! docker image inspect "$(image_name "$1")" > /dev/null 2>&1; then build_image "$1"; fi
+    [ "$(image_recipe "$(image_name "$1")")" = "$(recipe "$1")" ] || build_image "$1"
+}
+
+# A container's name says what it is doing: <project>-<task>-<arch> (shellsdr-build-arm64),
+# with this script's PID added when one of that name already exists (two runs at once).
+TASK=run
+cname() {
+    local n="$PROJECT-$1-$2"
+    docker container inspect "$n" > /dev/null 2>&1 && n="$n-$$"
+    echo "$n"
 }
 
 # Separate target dir per arch, so the container's build scripts (linked against the image's
@@ -54,7 +101,7 @@ ensure_image() {
 run() {
     local arch=$1; shift
     local tty=(); [ -t 0 ] && [ -t 1 ] && tty=(-it)
-    docker run --rm --init "${tty[@]}" --user "$(id -u):$(id -g)" -e HOME=/tmp -e TERM \
+    docker run --rm --init --name "$(cname "$TASK" "$arch")" "${tty[@]}" --user "$(id -u):$(id -g)" -e HOME=/tmp -e TERM "${RUN_ENV[@]}" \
         -e CARGO_HOME=/work/shellsdr/target/docker/cargo-home \
         -e CARGO_TARGET_DIR=/work/shellsdr/target/docker/$arch \
         -v "$HERE:/work/shellsdr" -w /work/shellsdr "$(image_name "$arch")" "$@"
@@ -75,7 +122,7 @@ build_libfax() {
     local strip=strip; [ "$arch" = arm64 ] && strip=aarch64-linux-gnu-strip
     echo "=== libfax.so.1 ($arch) from $FAX_DIR"
     local tty=(); [ -t 0 ] && [ -t 1 ] && tty=(-it)
-    docker run --rm --init "${tty[@]}" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    docker run --rm --init --name "$(cname libfax "$arch")" "${tty[@]}" --user "$(id -u):$(id -g)" -e HOME=/tmp \
         -v "$HERE:/work/shellsdr" -v "$(cd "$FAX_DIR" && pwd):/work/fax:ro" -w /work/shellsdr \
         "$(image_name "$arch")" bash -euo pipefail -c "
             B=target/docker/$arch/libfax
@@ -92,20 +139,120 @@ build_libfax() {
         "
 }
 
+# libdbldrm.so.1 (Dream + faad2, the DRM type) from the DBL-DRM source, into
+# assets/lib/<arch>/. The source is mounted read-only; the build goes to target/docker/<arch>/libdbldrm.
+build_libdbldrm() {
+    local arch=$1
+    if [ ! -f "$DRM_DIR/include/dbldrm.h" ]; then
+        echo "libdbldrm: no DBL-DRM source in $DRM_DIR (set DRM_DIR); using assets/lib/$arch as is"
+        return 0
+    fi
+    local cross=""
+    [ "$arch" = arm64 ] && cross="-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+        -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++"
+    local strip=strip; [ "$arch" = arm64 ] && strip=aarch64-linux-gnu-strip
+    echo "=== libdbldrm.so.1 ($arch) from $DRM_DIR"
+    local tty=(); [ -t 0 ] && [ -t 1 ] && tty=(-it)
+    docker run --rm --init --name "$(cname libdbldrm "$arch")" "${tty[@]}" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+        -v "$HERE:/work/shellsdr" -v "$(cd "$DRM_DIR" && pwd):/work/dbldrm:ro" -w /work/shellsdr \
+        "$(image_name "$arch")" bash -euo pipefail -c "
+            B=target/docker/$arch/libdbldrm
+            cmake -S /work/dbldrm -B \$B -DCMAKE_BUILD_TYPE=Release \
+                -DDBLDRM_BUILD_TOOLS=OFF -DDBLDRM_BUILD_TESTS=OFF $cross > /dev/null
+            cmake --build \$B -j\$(nproc) --target dbldrm > /dev/null
+            mkdir -p assets/lib/$arch
+            cp -L \$B/libdbldrm.so.1 assets/lib/$arch/libdbldrm.so.1
+            $strip --strip-unneeded assets/lib/$arch/libdbldrm.so.1
+            file assets/lib/$arch/libdbldrm.so.1 | sed 's/^.*: //; s/, BuildID[^,]*//'
+            echo -n 'libdbldrm needs: '; objdump -p assets/lib/$arch/libdbldrm.so.1 | awk '/NEEDED/{printf \"%s \", \$2}'; echo
+            echo -n 'libdbldrm max glibc: '; objdump -T assets/lib/$arch/libdbldrm.so.1 | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+            echo -n 'libdbldrm max GLIBCXX: '; objdump -T assets/lib/$arch/libdbldrm.so.1 | grep -o 'GLIBCXX_[0-9.]*' | sort -uV | tail -1
+        "
+}
+
 VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$HERE/Cargo.toml" | head -1)
+RUN_ENV=()
+
+# The Windows network client (spec 56): shellsdr-client.exe (MinGW, no SoapySDR), opus.dll
+# from the image, the licences; packed as the NSIS installer and a portable zip in dist/.
+build_win64() {
+    local triple=x86_64-pc-windows-gnu flag=--release out=release
+    local name=ShellSDR-Client-$VERSION-win64
+    [ "$PROFILE" = debug ] && { name=$name-debug; flag=; out=debug; }
+    # 0.5.0-b -> 0.5.0.0 (Windows' four numbers)
+    local num; num=$(echo "$VERSION" | sed 's/-.*//; s/$/.0/')
+    ensure_image win64
+    echo "=== $name"
+    run win64 bash -euo pipefail -c "
+        cargo build --locked $flag --target $triple --no-default-features --features gui --bin shellsdr-client
+        STAGE=\$CARGO_TARGET_DIR/stage
+        rm -rf \$STAGE
+        mkdir -p \$STAGE/licenses
+        cp \$CARGO_TARGET_DIR/$triple/$out/shellsdr-client.exe \$STAGE/
+        [ '$PROFILE' = release ] && x86_64-w64-mingw32-strip \$STAGE/shellsdr-client.exe
+        cp /opt/win64/opus.dll assets/windows/shellsdr.ico \$STAGE/
+        # Windows text: CRLF
+        sed 's/\$/\r/' assets/windows/README.txt > \$STAGE/README.txt
+        sed 's/\$/\r/' COPYING > \$STAGE/COPYING.txt
+        sed 's/\$/\r/' /opt/win64/opus-COPYING > \$STAGE/licenses/opus-COPYING.txt
+        sed 's/\$/\r/' assets/fonts/DejaVu-LICENSE > \$STAGE/licenses/DejaVu-fonts-LICENSE.txt
+        file \$STAGE/shellsdr-client.exe | sed 's/^.*: //'
+        echo -n 'needs: '; x86_64-w64-mingw32-objdump -p \$STAGE/shellsdr-client.exe | awk '/DLL Name/{printf \"%s \", \$3}'; echo
+        echo -n 'opus.dll needs: '; x86_64-w64-mingw32-objdump -p \$STAGE/opus.dll | awk '/DLL Name/{printf \"%s \", \$3}'; echo
+        makensis -V2 -DVERSION=$VERSION -DVERSION_NUM=$num -DSTAGE=\$STAGE \
+            -DOUTFILE=/work/shellsdr/dist/$name-setup.exe assets/windows/shellsdr-client.nsi
+        rm -rf \$CARGO_TARGET_DIR/zip && mkdir -p \$CARGO_TARGET_DIR/zip
+        cp -r \$STAGE \"\$CARGO_TARGET_DIR/zip/ShellSDR Client\"
+        rm -f dist/$name.zip
+        (cd \$CARGO_TARGET_DIR/zip && zip -qr9 /work/shellsdr/dist/$name.zip 'ShellSDR Client')
+    "
+    ls -l "$HERE/dist/$name-setup.exe" "$HERE/dist/$name.zip" | awk '{print $5, $NF}'
+}
+
+# What tools/mkdeb needs besides the tree (`deb`).
+deb_env() {
+    local arch=$1
+    local deb_arch=amd64; [ "$arch" = arm64 ] && deb_arch=arm64
+    DEB_FILE=shellsdr_${VERSION//-/\~}-1_$deb_arch.deb
+    RUN_ENV=(
+        -e PACKAGE=shellsdr -e "VERSION=${VERSION//-/\~}-1" -e DEB_ARCH=$deb_arch
+        -e "SUMMARY=terminal SDR receiver and recorder (SoapySDR)"
+        -e "DESCRIPTION=A terminal (TUI) SDR receiver and recorder, optimized for Raspberry Pi:
+SoapySDR devices, voice, FAX (libfax), DRM (libdbldrm), RTTY and more, with
+bookmarks, schedules and band plans, and an optional window (shellsdr --gui).
+
+The FAX and DRM types are loaded from /usr/lib/shellsdr when the package has
+them."
+        -e COPYRIGHT=COPYING -e OUT=dist/$DEB_FILE
+        # loaded at run time (dlopen): the window's display libraries, Opus
+        -e "RECOMMENDS=soapysdr0.8-module-all, libopus0, libx11-6, libxkbcommon-x11-0, libwayland-client0, libegl1"
+        -e "SUGGESTS=libfdk-aac2"
+    )
+    [ -n "${DEB_MAINTAINER:-}" ] && RUN_ENV+=(-e "MAINTAINER=$DEB_MAINTAINER")
+    return 0
+}
 
 case "$CMD" in
     image)
         for ARCH in $ARCHES; do build_image "$ARCH"; done ;;
     shell)
-        ensure_image "$ARCHES"; run "$ARCHES" bash ;;
+        TASK=shell; ensure_image "$ARCHES"; run "$ARCHES" bash ;;
     libfax)
-        for ARCH in $ARCHES; do ensure_image "$ARCH"; build_libfax "$ARCH"; done ;;
-    build)
+        for ARCH in ${ARCHES/win64/}; do ensure_image "$ARCH"; build_libfax "$ARCH"; done ;;
+    libdbldrm)
+        for ARCH in ${ARCHES/win64/}; do ensure_image "$ARCH"; build_libdbldrm "$ARCH"; done ;;
+    build|deb)
+        TASK=$CMD; [ "$CMD" = deb ] && PROFILE=release
         mkdir -p "$HERE/dist"
         for ARCH in $ARCHES; do
+            if [ "$ARCH" = win64 ]; then
+                if [ "$CMD" = deb ]; then echo "deb: no Windows package (use build win64)"; continue; fi
+                build_win64; continue
+            fi
+            RUN_ENV=(); [ "$CMD" = deb ] && deb_env "$ARCH"
             ensure_image "$ARCH"
             build_libfax "$ARCH"
+            build_libdbldrm "$ARCH"
             # both have the egui window (--gui); it loads X11/Wayland and GL only when opened
             case $ARCH in
                 x64)   TRIPLE=x86_64-unknown-linux-gnu;  STRIP=strip; FEATURES="--features gui" ;;
@@ -115,31 +262,41 @@ case "$CMD" in
             [ "$PROFILE" = debug ] && { NAME=$NAME-debug; FLAG=; OUT=debug; }
             echo "=== $NAME"
             run "$ARCH" bash -euo pipefail -c "
-                cargo build --locked $FLAG $FEATURES --target $TRIPLE --bin shellsdr
+                cargo build --locked $FLAG $FEATURES --target $TRIPLE --bin shellsdr --bin shellsdr-client
                 STAGE=\$CARGO_TARGET_DIR/stage
                 rm -rf \$STAGE
-                mkdir -p \$STAGE/bin \$STAGE/share/shellsdr/themes \$STAGE/lib/shellsdr \$STAGE/share/doc/shellsdr
-                cp \$CARGO_TARGET_DIR/$TRIPLE/$OUT/shellsdr \$STAGE/bin/
+                mkdir -p \$STAGE/bin \$STAGE/share/shellsdr/themes \$STAGE/share/shellsdr/bandplans \$STAGE/lib/shellsdr \$STAGE/share/doc/shellsdr
+                cp \$CARGO_TARGET_DIR/$TRIPLE/$OUT/shellsdr \$CARGO_TARGET_DIR/$TRIPLE/$OUT/shellsdr-client \$STAGE/bin/
                 cp assets/themes/*.json \$STAGE/share/shellsdr/themes/
+                cp assets/bandplans/*.json \$STAGE/share/shellsdr/bandplans/
                 # the icon and the menu entries (the window's only with the GUI)
                 mkdir -p \$STAGE/share/icons/hicolor/scalable/apps \$STAGE/share/applications
                 cp assets/icon/shell-sdr-icon.svg \$STAGE/share/icons/hicolor/scalable/apps/shellsdr.svg
                 cp assets/desktop/shellsdr-terminal.desktop \$STAGE/share/applications/
-                case '$FEATURES' in *gui*) cp assets/desktop/shellsdr.desktop \$STAGE/share/applications/ ;; esac
+                case '$FEATURES' in *gui*) cp assets/desktop/shellsdr.desktop assets/desktop/shellsdr-client.desktop \$STAGE/share/applications/ ;; esac
                 if compgen -G 'assets/lib/$ARCH/*.so*' > /dev/null; then
                     cp assets/lib/$ARCH/*.so* \$STAGE/lib/shellsdr/
                 fi
                 if [ -f \$STAGE/lib/shellsdr/libfax.so.1 ]; then
                     cp assets/licenses/libfax-NOTICE assets/licenses/GPL-3 \$STAGE/share/doc/shellsdr/
                 fi
-                [ '$PROFILE' = release ] && $STRIP \$STAGE/bin/shellsdr
+                if [ -f \$STAGE/lib/shellsdr/libdbldrm.so.1 ]; then
+                    cp assets/licenses/libdbldrm-NOTICE assets/licenses/GPL-3 assets/licenses/GPL-2 \
+                        assets/licenses/FDK-AAC-NOTICE \$STAGE/share/doc/shellsdr/
+                fi
+                [ '$PROFILE' = release ] && $STRIP \$STAGE/bin/shellsdr \$STAGE/bin/shellsdr-client
                 file \$STAGE/bin/shellsdr | sed 's/^.*: //; s/, BuildID[^,]*//'
                 echo -n 'needs: '; objdump -p \$STAGE/bin/shellsdr | awk '/NEEDED/{printf \"%s \", \$2}'; echo
                 echo -n 'max glibc: '; objdump -T \$STAGE/bin/shellsdr | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
                 echo -n 'type libraries: '; ls \$STAGE/lib/shellsdr | tr '\\n' ' '; echo
-                tar -C \$STAGE -czf dist/$NAME.tar.gz --owner=0 --group=0 bin share lib
+                if [ '$CMD' = deb ]; then
+                    STAGE=\$STAGE tools/mkdeb
+                else
+                    tar -C \$STAGE -czf dist/$NAME.tar.gz --owner=0 --group=0 bin share lib
+                fi
             "
-            ls -l "$HERE/dist/$NAME.tar.gz" | awk '{print $5, $NF}'
+            if [ "$CMD" = deb ]; then OUTF=$DEB_FILE; else OUTF=$NAME.tar.gz; fi
+            ls -l "$HERE/dist/$OUTF" | awk '{print $5, $NF}'
         done ;;
     *) usage ;;
 esac

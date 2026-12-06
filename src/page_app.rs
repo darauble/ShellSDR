@@ -24,6 +24,9 @@ impl AppState {
         if owner == WorkOwner::Vfo {
             return self.close_page();
         }
+        if owner == WorkOwner::Stations {
+            self.stations.page_follow(self.utc, true);
+        }
         self.work_owner = owner;
         self.select_work_tab(crate::config::WorkAreaTab::Vfo);
         // With the page tab selected the slot is on screen in both layouts.
@@ -62,6 +65,7 @@ impl AppState {
             WorkOwner::Bookmarks => self.bookmark_page_key(action),
             WorkOwner::Schedule => self.schedule_page_key(action),
             WorkOwner::Report => self.report_page_key(action),
+            WorkOwner::Stations => self.stations_page_key(action),
             WorkOwner::Vfo => false,
         }
     }
@@ -139,6 +143,7 @@ impl AppState {
             WorkOwner::Bookmarks => self.bookmark_page_fkey(n),
             WorkOwner::Schedule => self.schedule_page_fkey(n),
             WorkOwner::Report => self.report_page_fkey(n),
+            WorkOwner::Stations => self.stations_page_fkey(n),
             WorkOwner::Vfo => {}
         }
     }
@@ -186,6 +191,19 @@ impl AppState {
                 return;
             }
             8 => bm.remove_request(),
+            9 => {
+                if let Request::Tune(l, i) = bm.tune_request() {
+                    self.open_bookmark_menu(l, i);
+                }
+                return;
+            }
+            // Shift+F6
+            18 => {
+                if let Request::Tune(l, i) = bm.tune_request() {
+                    self.tune_bookmark_in_new_vfo(l, i);
+                }
+                return;
+            }
             _ => return,
         };
         self.bookmark_request(req);

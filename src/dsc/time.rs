@@ -44,17 +44,23 @@ pub fn offset_at(tz: &TimeZone, utc: i64) -> i32 {
 }
 
 /// A recording's start time from its file name (§4.1): (UTC epoch,
-/// offset), the name's time read as local time in `tz`.
+/// offset), the name's time read as local time in `tz`; a `Z` right after
+/// the seconds (`20261130T095330Z_...`, `20261130-095330Z-...`) makes it UTC.
 pub fn base_time_from_name(name: &str, tz: &TimeZone) -> Option<(i64, i32)> {
     let b = name.as_bytes();
     (0..b.len())
         .filter(|&i| b[i].is_ascii_digit())
         .find_map(|start| date_time_at(b, start))
-        .map(|(y, mo, d, h, mi, se)| local_to_utc(epoch_of(y, mo, d, h, mi, se), tz))
+        .map(|((y, mo, d, h, mi, se), utc)| {
+            let t = epoch_of(y, mo, d, h, mi, se);
+            if utc { (t, 0) } else { local_to_utc(t, tz) }
+        })
 }
 
-/// `YYYY MM DD`, up to 3 separators, `HH MM SS` starting at `start`.
-fn date_time_at(b: &[u8], start: usize) -> Option<(i64, i64, i64, i64, i64, i64)> {
+/// `YYYY MM DD`, up to 3 separators, `HH MM SS` starting at `start`, and
+/// whether a `Z` (not starting a word) follows: UTC.
+type DateTime = (i64, i64, i64, i64, i64, i64);
+fn date_time_at(b: &[u8], start: usize) -> Option<(DateTime, bool)> {
     let mut i = start;
     let y = take(b, &mut i, 4)?;
     let mo = take(b, &mut i, 2)?;
@@ -76,7 +82,8 @@ fn date_time_at(b: &[u8], start: usize) -> Option<(i64, i64, i64, i64, i64, i64)
     let h = take(b, &mut i, 2)?;
     let mi = take(b, &mut i, 2)?;
     let se = take(b, &mut i, 2)?;
-    (h < 24 && mi < 60 && se < 60).then_some((y, mo, d, h, mi, se))
+    let utc = b.get(i) == Some(&b'Z') && !b.get(i + 1).is_some_and(u8::is_ascii_alphabetic);
+    (h < 24 && mi < 60 && se < 60).then_some(((y, mo, d, h, mi, se), utc))
 }
 
 /// `n` digits as a number: one delimiter may precede the group, and one
@@ -215,6 +222,31 @@ mod tests {
             minute: mi,
             second: s,
         }
+    }
+
+    #[test]
+    fn a_z_after_the_seconds_makes_a_name_utc() {
+        let tz = TimeZone::get("Europe/Vilnius").unwrap();
+        // 2026-11-30T09:53:30Z
+        let utc = 1_796_032_410;
+        assert_eq!(
+            base_time_from_name("20261130-095330Z_baseband_7646000Hz.wav", &tz),
+            Some((utc, 0))
+        );
+        assert_eq!(
+            base_time_from_name("20261130T095330Z.wav", &tz),
+            Some((utc, 0))
+        );
+        // without it: local time, 2 h east of UTC in winter
+        assert_eq!(
+            base_time_from_name("20261130-095330_baseband.wav", &tz),
+            Some((utc - 7200, 7200))
+        );
+        // a word starting with Z is not the zone
+        assert_eq!(
+            base_time_from_name("20261130-095330Zulu.wav", &tz),
+            Some((utc - 7200, 7200))
+        );
     }
 
     #[test]

@@ -40,8 +40,20 @@ struct Lib {
 }
 
 fn load() -> Result<Lib, String> {
-    let names = ["libopus.so.0", "libopus.so", "libopus.0.dylib"];
-    let mut last = String::new();
+    // Windows: the opus.dll installed beside the program (by its full
+    // path, never one from the current folder)
+    #[cfg(windows)]
+    let names: Vec<std::ffi::OsString> = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("opus.dll").into_os_string()))
+        .into_iter()
+        .collect();
+    #[cfg(not(windows))]
+    let names: Vec<std::ffi::OsString> = ["libopus.so.0", "libopus.so", "libopus.0.dylib"]
+        .iter()
+        .map(Into::into)
+        .collect();
+    let mut last = String::from("opus.dll is not beside the program");
     for name in names {
         // SAFETY: loading a system library whose initializers are benign.
         match unsafe { libloading::Library::new(name) } {

@@ -14,6 +14,8 @@
 //! Colors are theme roles: on-air bookmarks use `text`, off-air (outside the
 //! UTC window or weekday) use `dim`; the selected bookmark is drawn reversed
 //! and bold in its on/off-air color, so selection never hides the state.
+//! With the lists' colors on (0.4.34-b, as SDR++'s Bookmark Manager), an
+//! on-air bookmark takes its list's color and an off-air one is dark grey.
 //!
 //! Columns use the spectrum's plot geometry (`PLOT_LEFT_COLS`,
 //! `plot_columns`, `freq_to_col`) so a label sits exactly over its trace
@@ -21,14 +23,18 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Borders, Widget};
 
 use crate::ui::spectrum::{PLOT_LEFT_COLS, freq_to_col, plot_columns};
 use crate::ui::theme::Theme;
 
+/// Off-air bookmarks with the lists' colors on, and the bookmarks' lines in
+/// the spectrum: dark grey.
+pub const BOOKMARK_GREY: Color = Color::Rgb(0x60, 0x60, 0x60);
+
 /// Longest label drawn (longer names are cut with an ellipsis).
-pub const MAX_LABEL_CHARS: usize = 20;
+pub const MAX_LABEL_CHARS: usize = 64;
 
 /// A bookmark to draw: `key` is (list index, bookmark index).
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +44,8 @@ pub struct StripItem {
     pub label: String,
     pub online: bool,
     pub selected: bool,
+    /// Its own color (its list's, or dark grey off-air); None: the theme's.
+    pub color: Option<Color>,
 }
 
 /// A label placed on the strip, in plot-column coordinates.
@@ -50,6 +58,7 @@ pub struct Placed {
     pub text: String,
     pub online: bool,
     pub selected: bool,
+    pub color: Option<Color>,
 }
 
 /// A bookmark's tick column.
@@ -58,6 +67,7 @@ pub struct Tick {
     pub col: usize,
     pub online: bool,
     pub selected: bool,
+    pub color: Option<Color>,
 }
 
 /// Cut `s` to `max` characters, ending with `…` when cut.
@@ -102,6 +112,7 @@ pub fn place_labels(
             col,
             online: it.online,
             selected: it.selected,
+            color: it.color,
         });
         let text = truncate_label(&it.label, MAX_LABEL_CHARS.min(plot_cols));
         let w = text.chars().count();
@@ -122,6 +133,7 @@ pub fn place_labels(
                 text,
                 online: it.online,
                 selected: it.selected,
+                color: it.color,
             });
         }
     }
@@ -137,8 +149,8 @@ pub struct StripView<'a> {
     pub title: String,
 }
 
-fn label_style(theme: &Theme, online: bool, selected: bool) -> Style {
-    let s = Style::default().fg(if online { theme.text } else { theme.dim });
+fn label_style(theme: &Theme, online: bool, selected: bool, color: Option<Color>) -> Style {
+    let s = Style::default().fg(color.unwrap_or(if online { theme.text } else { theme.dim }));
     if selected {
         s.add_modifier(Modifier::REVERSED | Modifier::BOLD)
     } else {
@@ -172,14 +184,19 @@ pub fn render_strip(
     for t in ticks {
         if let Some(cell) = buf.cell_mut((plot_x + t.col as u16, bottom)) {
             cell.set_symbol("┬")
-                .set_style(label_style(theme, t.online, false));
+                .set_style(label_style(theme, t.online, false, t.color));
         }
     }
     for p in placed {
         let x = plot_x + p.start as u16;
         let y = inner.y + p.row;
         let w = p.text.chars().count() as u16;
-        buf.set_string(x, y, &p.text, label_style(theme, p.online, p.selected));
+        buf.set_string(
+            x,
+            y,
+            &p.text,
+            label_style(theme, p.online, p.selected, p.color),
+        );
         hits.push((Rect::new(x, y, w, 1), p.key));
     }
     hits
@@ -196,6 +213,7 @@ mod tests {
             label: label.into(),
             online: true,
             selected: false,
+            color: None,
         }
     }
 

@@ -28,6 +28,8 @@ pub struct ScreenLocal {
     fax_blocks: Option<((u64, i32, i32, usize, usize, i32, i32, u64), Vec<u8>)>,
     digital_back_max: usize,
     digital_rows: usize,
+    rtty_back_max: usize,
+    rtty_rows: usize,
     pixel_pictures: bool,
 }
 
@@ -63,6 +65,12 @@ impl ScreenLocal {
         let r = s.digital_ui.rows.get();
         s.digital_ui.rows.set(self.digital_rows);
         self.digital_rows = r;
+        let b = s.rtty_ui.back_max.get();
+        s.rtty_ui.back_max.set(self.rtty_back_max);
+        self.rtty_back_max = b;
+        let r = s.rtty_ui.rows.get();
+        s.rtty_ui.rows.set(self.rtty_rows);
+        self.rtty_rows = r;
     }
 
     /// What this screen shows of the spectrum and the VFO view (with the
@@ -107,6 +115,13 @@ pub fn prepare(state: &mut AppState, full: Rect) {
             crate::ui::hfdl_view::detail_lines(state, l.detail.width.saturating_sub(2) as usize)
                 .len();
         state.reconcile_hfdl(l.list_rows(), l.detail_rows(), lines);
+    }
+    if state.navtex_view_shown() {
+        let l = crate::ui::navtex_view::layout_for(inner, state);
+        let lines =
+            crate::ui::navtex_view::detail_lines(state, l.detail.width.saturating_sub(2) as usize)
+                .len();
+        state.reconcile_navtex(l.list_rows(), l.detail_rows(), lines);
     }
     // The FAX view: picture lines on screen (for scrolling), and whether a
     // real picture may be placed (nothing drawn over it).

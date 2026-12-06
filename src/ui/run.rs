@@ -38,6 +38,8 @@ pub enum Action {
     /// `?`: open/close the key-binding help popup.
     Help,
     CycleTheme,
+    /// `T`: the next waterfall colors (0.4.9).
+    CycleWaterfall,
     /// `w`: switch the Work Area tab (Spectrum / VFO).
     SwitchTab,
     /// `l`: Work Area layout Tabs / Split.
@@ -50,6 +52,18 @@ pub enum Action {
     Right,
     Up,
     Down,
+    /// Shift+Left/Right and Alt+Left/Right: the Voice view's notches
+    /// (0.4.14); plain Left/Right everywhere else.
+    ShiftLeft,
+    ShiftRight,
+    AltLeft,
+    AltRight,
+    /// Alt+Up / Alt+Down: move the focused module up / down (spec 55);
+    /// plain Up / Down where no module is focused.
+    AltUp,
+    AltDown,
+    /// `A`: arrange the left-panel modules (spec 55).
+    Arrange,
     /// Zero digits to the right (Radio: while editing frequency).
     ZeroRight,
     /// ENTER: enter/leave edit mode (and commit frequency on leave).
@@ -104,9 +118,11 @@ pub fn translate_key(key: KeyEvent) -> Option<Action> {
         (KeyCode::Char('m'), _) => Some(Action::ToggleMute),
         (KeyCode::Char('?'), _) => Some(Action::Help),
         (KeyCode::Char('t'), _) => Some(Action::CycleTheme),
+        (KeyCode::Char('T'), _) => Some(Action::CycleWaterfall),
         (KeyCode::Char('w'), _) => Some(Action::SwitchTab),
         (KeyCode::Char('l'), _) => Some(Action::ToggleLayout),
         (KeyCode::Char('a'), _) => Some(Action::ToggleDbAuto),
+        (KeyCode::Char('A'), _) => Some(Action::Arrange),
         (KeyCode::Char(','), _) => Some(Action::DbMaxDown),
         (KeyCode::Char('.'), _) => Some(Action::DbMaxUp),
         (KeyCode::Char('<'), _) => Some(Action::DbMinDown),
@@ -115,6 +131,12 @@ pub fn translate_key(key: KeyEvent) -> Option<Action> {
         (KeyCode::PageDown, _) => Some(Action::PageDown),
         (KeyCode::Char('z'), _) => Some(Action::ZeroRight),
         (KeyCode::Char(d @ '0'..='9'), _) => Some(Action::TypeDigit(d as u8 - b'0')),
+        (KeyCode::Left, m) if m.contains(KeyModifiers::SHIFT) => Some(Action::ShiftLeft),
+        (KeyCode::Right, m) if m.contains(KeyModifiers::SHIFT) => Some(Action::ShiftRight),
+        (KeyCode::Left, m) if m.contains(KeyModifiers::ALT) => Some(Action::AltLeft),
+        (KeyCode::Right, m) if m.contains(KeyModifiers::ALT) => Some(Action::AltRight),
+        (KeyCode::Up, m) if m.contains(KeyModifiers::ALT) => Some(Action::AltUp),
+        (KeyCode::Down, m) if m.contains(KeyModifiers::ALT) => Some(Action::AltDown),
         (KeyCode::Left, _) => Some(Action::Left),
         (KeyCode::Right, _) => Some(Action::Right),
         (KeyCode::Up, _) => Some(Action::Up),
@@ -126,6 +148,11 @@ pub fn translate_key(key: KeyEvent) -> Option<Action> {
         (KeyCode::Delete, _) => Some(Action::Delete),
         (KeyCode::Home, _) => Some(Action::Home),
         (KeyCode::End, _) => Some(Action::End),
+        // Shift+F1..F12 are F13..F24, as xterm numbers them (Shift+F6:
+        // Tune in a new VFO on the Bookmarks page).
+        (KeyCode::F(n), m) if m.contains(KeyModifiers::SHIFT) && n <= 12 => {
+            Some(Action::FKey(n + 12))
+        }
         (KeyCode::F(n), _) => Some(Action::FKey(n)),
         (KeyCode::Char(c), m) if !m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
             Some(Action::Char(c))
@@ -259,6 +286,7 @@ fn apply_prompt(state: &mut AppState, action: Action) {
         Action::End => t.end(),
         Action::Enter => return state.prompt_confirm(),
         Action::Escape => return state.prompt_cancel(),
+        Action::FKey(3) => return state.prompt_browse(),
         _ => return,
     }
     p.error = None;
@@ -432,6 +460,109 @@ fn apply_find(state: &mut AppState, action: Action) {
     }
 }
 
+/// Keys while typing into the Stations module's Find.
+fn apply_stations_find(state: &mut AppState, action: Action) {
+    let m = &mut state.stations;
+    match action {
+        Action::Char(c) => m.find_char(c),
+        Action::TypeDigit(d) => m.find_char(char::from(b'0' + d)),
+        Action::Backspace => m.find_backspace(),
+        Action::Delete => m.find_delete(),
+        Action::Left => m.filter.left(),
+        Action::Right => m.filter.right(),
+        Action::Home => m.filter.home(),
+        Action::End => m.filter.end(),
+        Action::Enter | Action::Down | Action::Up => m.end_find(true),
+        Action::Escape => m.end_find(false),
+        Action::Nav(k) => {
+            m.end_find(true);
+            state.on_nav(k);
+        }
+        Action::Quit => state.request_quit(),
+        _ => {}
+    }
+}
+
+/// Keys while typing into a filter of the Stations page: TAB and
+/// Shift+TAB go between Name, Language and the time.
+fn apply_stations_page_find(state: &mut AppState, action: Action) {
+    use crate::ui::nav::NavKey;
+    let p = &mut state.stations.page;
+    match action {
+        Action::Char(c) => p.type_char(c),
+        Action::TypeDigit(d) => p.type_char(char::from(b'0' + d)),
+        Action::Backspace => p.edit(|t| t.backspace()),
+        Action::Delete => p.edit(|t| t.delete()),
+        Action::Left => p.edit(|t| {
+            t.left();
+            false
+        }),
+        Action::Right => p.edit(|t| {
+            t.right();
+            false
+        }),
+        Action::Home => p.edit(|t| {
+            t.home();
+            false
+        }),
+        Action::End => p.edit(|t| {
+            t.end();
+            false
+        }),
+        Action::Nav(NavKey::Tab) => p.next(1),
+        Action::Nav(NavKey::BackTab) => p.next(-1),
+        Action::Enter | Action::Down | Action::Up => p.end(true),
+        Action::Escape => p.end(false),
+        Action::Quit => state.request_quit(),
+        _ => {}
+    }
+}
+
+/// Keys for the focused Stations module.
+fn apply_stations(state: &mut AppState, action: Action) {
+    let today = crate::stations_app::today();
+    let m = &mut state.stations;
+    let req = match action {
+        Action::Up => {
+            m.up();
+            return;
+        }
+        Action::Down => {
+            m.down();
+            return;
+        }
+        Action::Left => {
+            m.horizontal(-1);
+            return;
+        }
+        Action::Right => {
+            m.horizontal(1);
+            return;
+        }
+        Action::Home => {
+            m.first();
+            return;
+        }
+        Action::End => {
+            m.last();
+            return;
+        }
+        Action::PageUp | Action::PageDown => {
+            m.page(action == Action::PageDown);
+            return;
+        }
+        Action::Find => {
+            m.begin_find();
+            return;
+        }
+        Action::Enter => m.enter(today),
+        Action::FKey(4) => m.copy_request(),
+        Action::FKey(6) => m.tune_request(),
+        _ => return,
+    };
+    state.stations_request(req);
+}
+
 /// Keys for the focused Bookmarks module.
 fn apply_bookmarks(state: &mut AppState, action: Action) {
     use crate::bookmarks::manager::BookmarkField;
@@ -476,10 +607,56 @@ fn apply_help(state: &mut AppState, action: Action) {
     }
 }
 
-/// Apply an action to the state.
+/// Apply an action to the state; a frequency edited by it tunes at once.
 pub fn apply_action(state: &mut AppState, action: Action) {
+    apply_action_inner(state, action);
+    state.apply_pending_freqs();
+}
+
+fn apply_action_inner(state: &mut AppState, action: Action) {
     use crate::ui::nav::Focus;
     let band = state.freq_band();
+
+    // Arranging the modules (spec 55) takes every key.
+    if state.arrange.is_some() && !state.popup_open() {
+        return state.arrange_key(action);
+    }
+
+    // The Voice view's notch keys (0.4.14); anywhere else Shift/Alt+Left
+    // and Right are plain Left and Right.
+    let voice_keys = state.nav.focus == Focus::WorkArea
+        && state.voice_view_shown()
+        && state.help.is_none()
+        && !state.popup_open()
+        && state.prompt.is_none()
+        && state.file_browser.is_none()
+        && state.bm_editor.is_none()
+        && state.sched_editor.is_none()
+        && !state.page_shown();
+    if voice_keys && state.voice_key(action) {
+        return;
+    }
+    let action = match action {
+        Action::ShiftLeft | Action::AltLeft => Action::Left,
+        Action::ShiftRight | Action::AltRight => Action::Right,
+        // a module focused and nothing open over it: move the module
+        Action::AltUp | Action::AltDown
+            if !(state.nav.focus.is_module()
+                && state.help.is_none()
+                && !state.popup_open()
+                && state.prompt.is_none()
+                && state.file_browser.is_none()
+                && state.bm_editor.is_none()
+                && state.sched_editor.is_none()) =>
+        {
+            if action == Action::AltUp {
+                Action::Up
+            } else {
+                Action::Down
+            }
+        }
+        a => a,
+    };
 
     // The help popup sits above everything and captures the keyboard.
     if state.help.is_some() {
@@ -502,6 +679,31 @@ pub fn apply_action(state: &mut AppState, action: Action) {
         }
         if state.bookmarks.is_filter_editing() {
             return apply_find(state, action);
+        }
+        if state.stations.is_filter_editing() {
+            return apply_stations_find(state, action);
+        }
+        if state.stations_page_typing() {
+            return apply_stations_page_find(state, action);
+        }
+    }
+    // The Stations module (spec 54.3): its keys when focused; F4 copies
+    // and F6 tunes the selected station.
+    if state.nav.focus == Focus::Stations && !state.popup_open() {
+        match action {
+            Action::Up
+            | Action::Down
+            | Action::Left
+            | Action::Right
+            | Action::Enter
+            | Action::Home
+            | Action::End
+            | Action::PageUp
+            | Action::PageDown
+            | Action::Find
+            | Action::FKey(4)
+            | Action::FKey(6) => return apply_stations(state, action),
+            _ => {}
         }
     }
     if state.nav.focus == Focus::Bookmarks
@@ -556,12 +758,20 @@ pub fn apply_action(state: &mut AppState, action: Action) {
             state.hfdl_menu_key(action);
             return;
         }
+        if state.navtex_ui.menu.is_some() && state.navtex_view_shown() {
+            state.navtex_menu_key(action);
+            return;
+        }
         if state.fax_ui.menu.is_some() && state.fax_view_shown() {
             state.fax_menu_key(action);
             return;
         }
         if state.digital_ui.menu.is_some() && state.digital_view_shown() {
             state.digital_menu_key(action);
+            return;
+        }
+        if state.rtty_ui.menu.is_some() && state.rtty_view_shown() {
+            state.rtty_menu_key(action);
             return;
         }
         // A module's page (spec 19): its F-keys, and its keys when focused.
@@ -577,14 +787,22 @@ pub fn apply_action(state: &mut AppState, action: Action) {
         if let Action::FKey(n) = action {
             state.dsc_fkey(n);
             state.hfdl_fkey(n);
+            state.navtex_fkey(n);
             state.fax_fkey(n);
             state.digital_fkey(n);
+            state.rtty_fkey(n);
             return;
         }
         if state.nav.focus == Focus::WorkArea && state.dsc_view_shown() && state.dsc_key(action) {
             return;
         }
         if state.nav.focus == Focus::WorkArea && state.hfdl_view_shown() && state.hfdl_key(action) {
+            return;
+        }
+        if state.nav.focus == Focus::WorkArea
+            && state.navtex_view_shown()
+            && state.navtex_key(action)
+        {
             return;
         }
         if state.nav.focus == Focus::WorkArea && state.fax_view_shown() && state.fax_key(action) {
@@ -596,6 +814,9 @@ pub fn apply_action(state: &mut AppState, action: Action) {
         {
             return;
         }
+        if state.nav.focus == Focus::WorkArea && state.rtty_view_shown() && state.rtty_key(action) {
+            return;
+        }
     }
 
     // When a modal selection popup is open, it captures navigation keys.
@@ -603,6 +824,8 @@ pub fn apply_action(state: &mut AppState, action: Action) {
         match action {
             Action::Up => state.popup_up(),
             Action::Down => state.popup_down(),
+            Action::Left => state.popup_side(-1),
+            Action::Right => state.popup_side(1),
             Action::Enter => state.popup_confirm(),
             Action::Escape => state.popup_cancel(),
             Action::Quit => state.request_quit(),
@@ -613,7 +836,12 @@ pub fn apply_action(state: &mut AppState, action: Action) {
     }
 
     match action {
+        // made plain Left/Right above
+        Action::ShiftLeft | Action::ShiftRight | Action::AltLeft | Action::AltRight => {}
         Action::Nav(k) => state.on_nav(k),
+        Action::AltUp => state.move_focused_module(-1),
+        Action::AltDown => state.move_focused_module(1),
+        Action::Arrange => state.start_arrange(),
         Action::ToggleSpectrum => state.toggle_spectrum(),
         Action::ToggleWaterfall => state.toggle_waterfall(),
         Action::ToggleTuneMode => state.toggle_tune_mode(),
@@ -623,6 +851,7 @@ pub fn apply_action(state: &mut AppState, action: Action) {
         Action::PanelNarrower => state.resize_left_panel(false),
         Action::Help => state.toggle_help(),
         Action::CycleTheme => state.cycle_theme(),
+        Action::CycleWaterfall => state.step_waterfall_colors(1),
         Action::SwitchTab => state.switch_work_tab(),
         Action::ToggleLayout => state.toggle_work_layout(),
         Action::PageUp => state.page_left(false),
@@ -635,7 +864,13 @@ pub fn apply_action(state: &mut AppState, action: Action) {
                 // without entering edit mode (quick change); Enter opens the
                 // popup for a full list.
                 let f = state.radio.field();
-                if (state.radio.is_choice(f) || state.radio.is_toggle(f))
+                if f == crate::vfo::radio::RadioField::Manage {
+                    state.radio.step_manage_button(-1);
+                } else if f == crate::vfo::radio::RadioField::Volume {
+                    state.radio.step_volume(-1);
+                } else if f == crate::vfo::radio::RadioField::Step {
+                    state.radio.step_step(-1);
+                } else if (state.radio.is_choice(f) || state.radio.is_toggle(f))
                     && !state.radio.is_editing()
                 {
                     state.radio.edit_toggle_dir(f, -1);
@@ -651,6 +886,7 @@ pub fn apply_action(state: &mut AppState, action: Action) {
                     state.radio.edit_left();
                 }
             }
+            Focus::Bandplan => state.bandplan_adjust(-1),
             _ => {}
         },
         Action::Right => match state.nav.focus {
@@ -658,7 +894,13 @@ pub fn apply_action(state: &mut AppState, action: Action) {
             Focus::Source => state.source_adjust(1),
             Focus::Radio => {
                 let f = state.radio.field();
-                if (state.radio.is_choice(f) || state.radio.is_toggle(f))
+                if f == crate::vfo::radio::RadioField::Manage {
+                    state.radio.step_manage_button(1);
+                } else if f == crate::vfo::radio::RadioField::Volume {
+                    state.radio.step_volume(1);
+                } else if f == crate::vfo::radio::RadioField::Step {
+                    state.radio.step_step(1);
+                } else if (state.radio.is_choice(f) || state.radio.is_toggle(f))
                     && !state.radio.is_editing()
                 {
                     state.radio.edit_toggle_dir(f, 1);
@@ -674,6 +916,7 @@ pub fn apply_action(state: &mut AppState, action: Action) {
                     state.radio.edit_right();
                 }
             }
+            Focus::Bandplan => state.bandplan_adjust(1),
             _ => {}
         },
         Action::Up => match state.nav.focus {
@@ -686,6 +929,7 @@ pub fn apply_action(state: &mut AppState, action: Action) {
                     state.radio.field_prev();
                 }
             }
+            Focus::Bandplan => state.bandplan.up(),
             _ => {}
         },
         Action::Down => match state.nav.focus {
@@ -698,6 +942,7 @@ pub fn apply_action(state: &mut AppState, action: Action) {
                     state.radio.field_next();
                 }
             }
+            Focus::Bandplan => state.bandplan.down(),
             _ => {}
         },
         Action::ZeroRight => match state.nav.focus {
@@ -754,6 +999,7 @@ pub fn apply_action(state: &mut AppState, action: Action) {
                     state.radio.toggle_edit(band.0, band.1);
                 }
             }
+            Focus::Bandplan => state.bandplan_adjust(1),
             _ => {}
         },
         Action::Escape => match state.nav.focus {
@@ -782,6 +1028,15 @@ pub fn apply_action(state: &mut AppState, action: Action) {
         Action::Find => state.find_bookmark(),
         // `o`: open the focused module's page (spec 19.2).
         Action::Char('o') => state.open_focused_page(),
+        // `v` / `V`: the next / previous VFO becomes active (1.0.0).
+        Action::Char('v') => state.cycle_vfo(1),
+        Action::Char('V') => state.cycle_vfo(-1),
+        Action::Delete
+            if state.nav.focus == Focus::Radio
+                && state.radio.field() == crate::vfo::radio::RadioField::Manage =>
+        {
+            state.ask_remove_vfo()
+        }
         // Text-editing keys outside a text field; function keys outside
         // a Work Area view.
         Action::Char(_)
@@ -888,7 +1143,7 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
 
     let mut engine: Option<Box<dyn EngineHandle>> = None;
     // The writer side of the running recording (the engine holds the sink).
-    let mut rec_session: Vec<crate::record::recorder::RecHandle> = Vec::new();
+    let mut rec_session = RecSessions::default();
     // What the running engine was last told (changes become commands).
     let mut push = EnginePush::started(state);
     // What restarts a running engine: the audio device, the stream.
@@ -1017,6 +1272,8 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
         if check_disk {
             state.report_tick();
         }
+        // ── Stations: the EiBi lookup follows the active VFO (spec 54).
+        state.sync_stations(check_disk);
 
         // ── Scheduler: drives the Running / recording switches, which the
         // reconcilers below then apply; saves job changes at once.
@@ -1034,10 +1291,18 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
         // ── DSC: the message service follows the VFO; decoded calls from
         // the engine are recorded at once (spec 14.4).
         let wall = now_f64();
+        // The active VFO's slots in place, then the services.
+        state.sync_slots();
         state.sync_dsc(wall as i64, check_disk);
         state.sync_hfdl(wall as i64, check_disk);
+        state.sync_navtex(wall as i64, check_disk);
         state.sync_fax(wall as i64);
         state.sync_digital(wall as i64);
+        state.sync_rtty(wall as i64);
+        if check_disk {
+            state.follow_rtty_log(wall as i64);
+        }
+        state.sync_background(wall as i64);
         // ── Engine events: decoded data, meters, frames, counters.
         let mut failed: Option<String> = None;
         if let Some(e) = &engine {
@@ -1051,13 +1316,14 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
                     EngineEvent::Repaint => {
                         let _ = terminal.clear();
                     }
-                    EngineEvent::Data { pos, items } => {
+                    EngineEvent::Data { pos, vfo, items } => {
                         if file {
                             state.source.file.position = pos;
                         }
-                        state.receive_data(items, wall);
+                        state.receive_vfo_data(vfo.as_deref(), items, wall);
                     }
                     EngineEvent::Meter(m) => state.dsc_ui.meter = m,
+                    EngineEvent::Meters(m) => state.dsc_ui.vfo_meters = m,
                     EngineEvent::View(f) => {
                         let (zoom, audio) = (!f.zoom_db.is_empty(), !f.audio_db.is_empty());
                         state.observe_view(f);
@@ -1075,8 +1341,11 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
                     // The latest spectrum frame for the display: the dB
                     // auto-range follows it, the waterfall keeps it.
                     EngineEvent::Spectrum(frame) => {
-                        share.on_rows(crate::remote::wire::STREAM_MAIN, &frame);
-                        front.on_rows(crate::remote::wire::STREAM_MAIN, &frame);
+                        // A graphical viewer gets the zoomed view's bins,
+                        // as its overlays carry the view's span.
+                        let shown = state.spectrum_window(frame.len()).crop(&frame, frame.len());
+                        share.on_rows(crate::remote::wire::STREAM_MAIN, shown);
+                        front.on_rows(crate::remote::wire::STREAM_MAIN, shown);
                         state.db_range.observe(&frame);
                         if state.waterfall_on {
                             state.waterfall.push(frame.clone());
@@ -1095,8 +1364,9 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
             }
         } else {
             state.dsc_ui.meter = None;
+            state.dsc_ui.vfo_meters.clear();
         }
-        if state.dsc_take_bell() | state.hfdl_take_bell() {
+        if state.dsc_take_bell() | state.hfdl_take_bell() | state.navtex_take_bell() {
             front.bell();
         }
 
@@ -1107,7 +1377,7 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
             // The engine cannot go on (a lost connection): stop it.
             if let Some(e) = engine.take() {
                 let data = e.stop();
-                state.receive_data(data, now_f64());
+                state.receive_batches(data, now_f64());
             }
             log::warn!("engine failed: {msg}");
             state.report_count(crate::report::model::keys::SOURCE_FAILURES, 1);
@@ -1168,7 +1438,7 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
             }
         } else if !want_running && let Some(e) = engine.take() {
             let data = e.stop();
-            state.receive_data(data, now_f64());
+            state.receive_batches(data, now_f64());
             state.report_event(
                 crate::report::model::Level::Info,
                 crate::report::model::Category::Source,
@@ -1191,7 +1461,9 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
         state.source.network.link = engine.as_ref().and_then(|e| e.net_audio());
         if want_running
             && engine.is_some()
-            && (state.radio.active().audio_device != last_audio
+            && ((state.radio.active().audio_device != last_audio
+                // with several VFOs each output is opened live (1.0.0)
+                && state.radio.vfos().len() == 1)
                 || state.source.stream_key() != last_stream_key)
         {
             // The audio output device, the source device, or the sample rate
@@ -1201,7 +1473,7 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
             // is still true). The start path refreshes `push`.
             if let Some(e) = engine.take() {
                 let data = e.stop();
-                state.receive_data(data, now_f64());
+                state.receive_batches(data, now_f64());
             }
             last_audio = state.radio.active().audio_device.clone();
         }
@@ -1278,7 +1550,7 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
             );
             if let Some(e) = engine.take() {
                 let data = e.stop();
-                state.receive_data(data, now_f64());
+                state.receive_batches(data, now_f64());
             }
             // The engine starts again at the next turn (Running is kept).
             watch = (0, std::time::Instant::now());
@@ -1295,7 +1567,7 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
 
     if let Some(e) = engine.take() {
         let data = e.stop();
-        state.receive_data(data, now_f64());
+        state.receive_batches(data, now_f64());
     }
     // Every DSC record reaches its day file before the program ends
     // (seed NFR-03, LKP-05).
@@ -1305,8 +1577,16 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
     if let Some(h) = state.hfdl.as_mut() {
         h.flush();
     }
+    if let Some(n) = state.navtex.as_mut() {
+        n.flush();
+    }
+    if let Some(r) = state.rtty_log.as_mut() {
+        r.flush();
+    }
     // The engine dropped its sinks: let the writers finish the files.
-    finish_recording(state, &mut rec_session);
+    for (_, mut r) in rec_session.drain() {
+        finish_recording(state, &mut r.handles);
+    }
     // The last decoder output, then a clean quit in the report.
     state.report_tick();
     state.close_report();
@@ -1413,15 +1693,96 @@ impl KittyPlacement {
 fn reconcile_recording(
     state: &mut AppState,
     engine: Option<&dyn crate::engine::EngineHandle>,
-    session: &mut Vec<crate::record::recorder::RecHandle>,
+    sessions: &mut RecSessions,
 ) {
+    state.sync_slots();
+    let names: Vec<String> = state.radio.vfos().iter().map(|v| v.name.clone()).collect();
+    // A VFO removed: its taps go, its files are closed.
+    let gone: Vec<String> = sessions
+        .keys()
+        .filter(|n| !names.contains(n))
+        .cloned()
+        .collect();
+    for n in gone {
+        if let Some(mut r) = sessions.remove(&n) {
+            if let Some(e) = engine {
+                e.record(&n, crate::engine::RecTaps::default());
+            }
+            finish_recording(state, &mut r.handles);
+        }
+    }
+    let active = state.radio.active_index();
+    for (i, name) in names.iter().enumerate() {
+        let mut mine = sessions.remove(name).unwrap_or_default();
+        let whole_elsewhere = sessions
+            .iter()
+            .find(|(_, r)| r.whole_baseband)
+            .map(|(n, _)| n.clone());
+        state.with_vfo(i, |s| {
+            reconcile_vfo(
+                s,
+                engine,
+                &mut mine,
+                name,
+                i == active,
+                whole_elsewhere.as_deref(),
+            )
+        });
+        if !mine.handles.is_empty() {
+            sessions.insert(name.clone(), mine);
+        }
+    }
+}
+
+/// The writers of one VFO's recording.
+#[derive(Default)]
+struct VfoRec {
+    handles: Vec<crate::record::recorder::RecHandle>,
+    /// It records the whole span's baseband (only one VFO may).
+    whole_baseband: bool,
+}
+
+/// Every VFO's recording writers, by VFO name (1.0.0).
+type RecSessions = std::collections::HashMap<String, VfoRec>;
+
+/// Start or stop the recording of the VFO that is active for the moment
+/// (`AppState::with_vfo`) to match its [Record] switch, and refresh the
+/// status its block shows.
+fn reconcile_vfo(
+    state: &mut AppState,
+    engine: Option<&dyn crate::engine::EngineHandle>,
+    rec: &mut VfoRec,
+    vfo: &str,
+    is_active: bool,
+    whole_elsewhere: Option<&str>,
+) {
+    let session = &mut rec.handles;
     use crate::engine::{BasebandTap, RecTaps};
     use crate::record::RecKind;
     use crate::record::naming::{UtcDateTime, unique_path};
     use crate::record::recorder::{RecorderSpec, start};
     use std::sync::atomic::Ordering;
 
-    let want = engine.is_some() && state.radio.active().recording;
+    let mut want = engine.is_some() && state.radio.active().recording;
+    // Over the network the audio received is the active VFO's.
+    if want && !is_active && engine.is_some_and(|e| !e.records_baseband()) {
+        state.radio.stop_recording();
+        state.rec_error = Some("Over the network only the active VFO records".into());
+        want = false;
+    }
+    // Out of span a VFO produces nothing: its native recording pauses (the
+    // file is closed) and a new file starts when it is back in span. Its
+    // [Record] switch stays on, so a job on it goes on. A baseband is the
+    // whole span's and goes on.
+    const PAUSED: &str = "Out of span: paused, a new file starts when it is back";
+    let v = state.radio.active();
+    let out_of_span = !v.audible_in(state.center_hz(), state.display_span_hz());
+    if want && out_of_span && !v.rec.baseband {
+        want = false;
+        state.rec_error = Some(PAUSED.into());
+    } else if state.rec_error.as_deref() == Some(PAUSED) {
+        state.rec_error = None;
+    }
     // A FAX VFO's native recording is its pictures, written by the fax
     // service (spec 15.4); only a baseband needs a WAV writer.
     let fax_native =
@@ -1452,6 +1813,8 @@ fn reconcile_recording(
             dropped: 0,
         });
     }
+    // RTTY's text is written all the time, an entry per file (0.4.31):
+    // [Record] records its baseband only.
     let native_elsewhere = fax_native || digital_native;
     let wav_wanted = want && (!native_elsewhere || state.radio.active().rec.kinds().len() > 1);
     if wav_wanted && session.is_empty() {
@@ -1475,6 +1838,24 @@ fn reconcile_recording(
             state.rec_error = Some("No baseband recording over the network".to_string());
             return;
         }
+        // The whole span's baseband is the same IQ for every VFO: one at a
+        // time (spec 37.5).
+        let whole =
+            |p: &crate::record::RecPlan| p.kind == RecKind::Baseband && p.minimize.is_none();
+        let mut refused = None;
+        let plans: Vec<_> = match whole_elsewhere {
+            Some(other) if plans.iter().any(whole) => {
+                refused = Some(format!("Baseband already recorded by {other}"));
+                plans.into_iter().filter(|p| !whole(p)).collect()
+            }
+            _ => plans,
+        };
+        if plans.is_empty() {
+            state.radio.stop_recording();
+            state.rec_error = refused;
+            return;
+        }
+        rec.whole_baseband = plans.iter().any(whole);
         let mut taps = RecTaps::default();
         for plan in plans {
             let path = unique_path(&dir, &plan.name, |p| p.exists());
@@ -1507,14 +1888,16 @@ fn reconcile_recording(
                 }
             }
         }
-        e.record(taps);
-        state.rec_error = None;
+        e.record(vfo, taps);
+        state.rec_error = refused;
     } else if !wav_wanted && !session.is_empty() {
         if let Some(e) = engine {
-            e.record(RecTaps::default());
+            e.record(vfo, RecTaps::default());
         }
         finish_recording(state, session);
+        rec.whole_baseband = false;
     }
+    let session = &rec.handles;
     let fax_rec = state
         .fax
         .as_ref()
@@ -1562,6 +1945,168 @@ fn reconcile_recording(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An engine that only notes the recording taps it is given.
+    #[derive(Default)]
+    struct TapLog(std::cell::RefCell<Vec<(String, bool, bool)>>);
+
+    impl crate::engine::EngineHandle for TapLog {
+        fn command(&self, _: crate::engine::Command) {}
+        fn record(&self, vfo: &str, taps: crate::engine::RecTaps) {
+            self.0.borrow_mut().push((
+                vfo.to_string(),
+                taps.native.is_some(),
+                taps.baseband.is_some(),
+            ));
+        }
+        fn poll(&self) -> Vec<crate::engine::Event> {
+            Vec::new()
+        }
+        fn stop(self: Box<Self>) -> Vec<crate::engine::DataBatch> {
+            Vec::new()
+        }
+    }
+
+    fn files(sessions: &RecSessions, vfo: &str) -> Vec<String> {
+        sessions[vfo]
+            .handles
+            .iter()
+            .map(|h| {
+                h.stats()
+                    .current()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_recording_out_of_span_pauses_and_a_new_file_starts_when_it_is_back() {
+        let dir = std::env::temp_dir().join(format!("shellsdr-rec3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = AppState {
+            rec_dir: dir.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Ship", c, r).unwrap();
+        s.radio.focus_vfo(0);
+        s.with_vfo(1, |s| s.toggle_recording());
+        let e = TapLog::default();
+        let mut sessions = RecSessions::default();
+        reconcile_recording(&mut s, Some(&e), &mut sessions);
+        assert!(sessions.contains_key("Ship"));
+        // the center goes away: the file is closed, the switch stays on
+        let far = c + 10 * r as u64;
+        s.center_freq = crate::freq::FreqEntry::new(far);
+        s.radio.center_moved(c, far, r);
+        reconcile_recording(&mut s, Some(&e), &mut sessions);
+        assert!(!sessions.contains_key("Ship"), "paused");
+        assert!(s.radio.vfos()[1].recording, "a job on it goes on");
+        let err = s.with_vfo(1, |s| s.rec_error.clone());
+        assert_eq!(
+            err.as_deref(),
+            Some("Out of span: paused, a new file starts when it is back")
+        );
+        assert_eq!(s.with_vfo(1, |s| s.rec_history.len()), 1, "the first file");
+        // back in span: a new file
+        s.center_freq = crate::freq::FreqEntry::new(c);
+        s.radio.center_moved(far, c, r);
+        reconcile_recording(&mut s, Some(&e), &mut sessions);
+        assert!(sessions.contains_key("Ship"), "recording again");
+        assert_eq!(s.with_vfo(1, |s| s.rec_error.clone()), None);
+        let taps: Vec<_> =
+            e.0.borrow()
+                .iter()
+                .filter(|t| t.0 == "Ship")
+                .cloned()
+                .collect();
+        assert_eq!(
+            taps,
+            vec![
+                ("Ship".into(), true, false),
+                ("Ship".into(), false, false),
+                ("Ship".into(), true, false)
+            ]
+        );
+        s.with_vfo(1, |s| s.toggle_recording());
+        reconcile_recording(&mut s, Some(&e), &mut sessions);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_vfo_records_on_its_own_and_a_clashing_name_gets_the_vfo_prefix() {
+        use crate::vfo::radio::RadioField;
+        let dir = std::env::temp_dir().join(format!("shellsdr-rec2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = AppState {
+            rec_dir: dir.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Ship 2", c, r).unwrap();
+        // Ship 2 on Master's frequency: the default template ($t_$f_time)
+        // gives both the same name
+        s.radio.active_mut_freq(s.radio.vfos()[0].frequency_hz);
+        s.radio.focus_vfo(0);
+        let e = TapLog::default();
+        let mut sessions = RecSessions::default();
+        s.toggle_recording();
+        s.with_vfo(1, |s| s.toggle_recording());
+        reconcile_recording(&mut s, Some(&e), &mut sessions);
+        assert_eq!(
+            *e.0.borrow(),
+            vec![
+                ("Master".into(), true, false),
+                ("Ship 2".into(), true, false)
+            ]
+        );
+        let (m, sh) = (files(&sessions, "Master"), files(&sessions, "Ship 2"));
+        assert!(m[0].starts_with("audio_"), "{m:?}");
+        assert_eq!(sh[0], format!("Ship_2_{}", m[0]), "the clash is told apart");
+        // Ship 2's status is its own; switching keeps both going
+        assert!(s.rec_view.as_ref().unwrap().file.starts_with("audio_"));
+        s.radio.focus_vfo(1);
+        reconcile_recording(&mut s, Some(&e), &mut sessions);
+        assert!(s.rec_view.as_ref().unwrap().file.starts_with("Ship_2_"));
+        assert_eq!(e.0.borrow().len(), 2, "nothing restarted");
+        // the whole span's baseband is one VFO's at a time
+        s.radio.toggle_recording();
+        s.with_vfo(0, |s| s.radio.toggle_recording());
+        reconcile_recording(&mut s, Some(&e), &mut sessions);
+        assert!(sessions.is_empty(), "both stopped");
+        s.with_vfo(0, |s| {
+            s.radio.toggle_rec(RadioField::RecNative);
+            s.radio.toggle_rec(RadioField::RecBaseband);
+            s.radio.toggle_recording();
+        });
+        s.radio.toggle_rec(RadioField::RecNative);
+        s.radio.toggle_rec(RadioField::RecBaseband);
+        s.radio.toggle_recording();
+        reconcile_recording(&mut s, Some(&e), &mut sessions);
+        assert!(sessions["Master"].whole_baseband);
+        assert!(!sessions.contains_key("Ship 2"));
+        assert!(!s.radio.active().recording);
+        assert_eq!(
+            s.rec_error.as_deref(),
+            Some("Baseband already recorded by Master")
+        );
+        // stop everything: the writers close
+        s.with_vfo(0, |s| s.radio.toggle_recording());
+        reconcile_recording(&mut s, Some(&e), &mut sessions);
+        assert!(sessions.is_empty());
+        // each VFO lists its own finished recordings
+        assert_eq!(s.rec_history.len(), 1, "Ship 2's audio");
+        assert!(s.rec_history[0].file.starts_with("Ship_2_"));
+        let master: Vec<String> = s.with_vfo(0, |s| {
+            s.rec_history.iter().map(|r| r.file.clone()).collect()
+        });
+        assert_eq!(master.len(), 2, "Master's audio and baseband: {master:?}");
+        assert!(master.iter().all(|f| !f.starts_with("Ship")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use crate::app::{RunState, TuneMode};
 
     #[test]
@@ -1721,8 +2266,8 @@ mod tests {
             lists: vec![l],
             ..BookmarkStore::default()
         });
-        // TAB from Global reaches the Schedule module last.
-        for _ in 0..4 {
+        // TAB from Global: Source, VFO, Bookmarks, Stations, Schedule.
+        for _ in 0..5 {
             key(&mut s, KeyCode::Tab);
         }
         assert_eq!(s.nav.focus, crate::ui::nav::Focus::Schedule);
@@ -1737,8 +2282,11 @@ mod tests {
         key(&mut s, KeyCode::F(2));
         assert!(s.sched_editor.is_some() && s.popup_open());
         key(&mut s, KeyCode::Enter); // pick NAVTEX
-        // In the form, letters are text: "q" does not quit.
-        key(&mut s, KeyCode::Down);
+        // In the form, letters are text: "q" does not quit. Down passes
+        // VFO, Center, at and [Fit] [Bookmark].
+        for _ in 0..5 {
+            key(&mut s, KeyCode::Down);
+        }
         assert_eq!(
             s.sched_editor.as_ref().unwrap().field(),
             SchedEditorField::Start
@@ -1754,9 +2302,9 @@ mod tests {
             key(&mut s, KeyCode::Char(c));
         }
         key(&mut s, KeyCode::Enter);
-        // Down past Days, Repeat, Tune only, Record, Native, Baseband, Mute
-        // to the buttons and Apply.
-        for _ in 0..7 {
+        // Down past Days, Repeat, Tune only, Turn VFO off, Record, Native,
+        // Baseband, Mute, Then to the buttons and Apply.
+        for _ in 0..9 {
             key(&mut s, KeyCode::Down);
         }
         key(&mut s, KeyCode::Enter);
@@ -1959,6 +2507,8 @@ mod tests {
             Some(Action::Char('x'))
         );
         assert_eq!(translate_key(press(KeyCode::F(6))), Some(Action::FKey(6)));
+        let shift_f6 = KeyEvent::new(KeyCode::F(6), KeyModifiers::SHIFT);
+        assert_eq!(translate_key(shift_f6), Some(Action::FKey(18)));
         assert_eq!(translate_key(press(KeyCode::Insert)), None);
         let mut s = AppState::default();
         let before = s.nav;
@@ -2085,20 +2635,20 @@ mod tests {
         s.nav.focus = Focus::Radio;
         let start = s.radio.active().frequency_hz;
 
-        // On Frequency, Enter to edit, Up to change digit (pending), Enter to commit.
+        // On Frequency, Enter to edit; Up and a digit tune at once (as
+        // SDR++); Enter leaves the edit.
         assert_eq!(s.radio.field(), RadioField::Frequency);
         apply_action(&mut s, Action::Enter);
         assert!(s.radio.is_editing());
         apply_action(&mut s, Action::Up);
-        assert!(s.radio.freq().is_dirty());
-        assert_eq!(s.radio.active().frequency_hz, start, "no live retune");
+        assert!(!s.radio.freq().is_dirty());
+        assert_eq!(s.radio.active().frequency_hz, start + 1_000, "live retune");
+        assert_eq!(s.center_hz(), start + 1_000, "Center mode recenters");
+        apply_action(&mut s, Action::TypeDigit(7));
+        assert_eq!(s.radio.active().frequency_hz, start + 7_000);
         apply_action(&mut s, Action::Enter);
         assert!(!s.radio.is_editing());
-        assert_ne!(
-            s.radio.active().frequency_hz,
-            start,
-            "committed on edit exit"
-        );
+        assert_eq!(s.radio.active().frequency_hz, start + 7_000);
     }
 
     #[test]

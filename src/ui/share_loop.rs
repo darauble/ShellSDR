@@ -292,4 +292,5 @@ pub fn modal_open(s: &AppState) -> bool {
         || s.sched_editor.is_some()
         || s.fax_ui.menu.is_some()
         || s.digital_ui.menu.is_some()
+        || s.rtty_ui.menu.is_some()
 }

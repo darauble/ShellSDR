@@ -92,7 +92,7 @@ pub fn render_bookmarks_contents(
     let fstyle = |f: BookmarkField| theme.field_style(focused && field == f, false);
     let mut rows: Vec<Vec<Tagged>> = Vec::new();
 
-    // `[Manager] [Quick Add]` (spec 19.4).
+    // `[x] On [Manager] [Quick Add]` (spec 19.4, 0.4.46).
     let mut r: Vec<Tagged> = Vec::new();
     for (i, b) in PanelButton::ALL.iter().enumerate() {
         if i > 0 {
@@ -100,7 +100,7 @@ pub fn render_bookmarks_contents(
         }
         let sel = focused && field == BookmarkField::Manager && bm.panel_button() == *b;
         r.push((
-            Span::styled(b.label(), theme.field_style(sel, false)),
+            Span::styled(b.label(bm.enabled), theme.field_style(sel, false)),
             Some(HitTarget::BmPanelButton(*b)),
         ));
     }
@@ -368,9 +368,9 @@ mod tests {
         let am = Bookmark::voice("x", 1, VoiceSettings::for_mode(Mode::Am));
         assert!(details_label(&am).contains("10 kHz"));
         let dsc = Bookmark {
-            vfo_type: "NAVTEX".into(),
+            vfo_type: "ALE".into(),
             ..Bookmark::default()
         };
-        assert_eq!(details_label(&dsc), "?NAVTEX  all day");
+        assert_eq!(details_label(&dsc), "?ALE  all day");
     }
 }

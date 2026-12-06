@@ -91,7 +91,7 @@ pub fn layout(area: Rect, picture: bool) -> DigitalLayout {
     }
 }
 
-fn cell(s: &str, w: usize) -> String {
+pub(crate) fn cell(s: &str, w: usize) -> String {
     let mut out: String = s.chars().take(w).collect();
     let n = out.chars().count();
     out.extend(std::iter::repeat_n(' ', w - n));
@@ -429,7 +429,7 @@ fn shown_picture(state: &AppState) -> Option<(usize, usize, Vec<u8>, String)> {
 }
 
 /// Wrap `s` to `width` columns (words where possible).
-fn wrap(s: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap(s: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return Vec::new();
     }

@@ -221,7 +221,10 @@ impl AppState {
         let v = self.radio.active();
         RecNaming {
             dir: dir.to_path_buf(),
-            template: v.rec_template.clone(),
+            template: match self.rec_clash_prefix() {
+                Some(p) => format!("{p}_{}", v.rec_template),
+                None => v.rec_template.clone(),
+            },
             vfo_name: v.name.clone(),
             freq_hz: v.frequency_hz as f64,
             mode: v.mode_label(),

@@ -45,6 +45,9 @@ pub struct VfoChain {
     /// filter is what selects the sideband, exactly as in SDR++'s RxVFO).
     lpf: Fir,
     demod: Demod,
+    /// The user's notches (0.4.14) on the channel IQ, before the channel
+    /// filter and the demodulator (and seen in the channel view).
+    notches: crate::dsp::notch::NotchBank,
     /// Post-demod audio AGC (SDR++: AM in Audio mode, DSB/USB/LSB, CW).
     agc: Option<Agc>,
     /// Post-demod low-pass at the IF rate. SDR++: AM (bw/2), NFM (bw/2, the
@@ -56,8 +59,8 @@ pub struct VfoChain {
     deemphasis: Option<Deemphasis>,
     /// Channel center relative to the dial (USB +bw/2, LSB -bw/2, else 0).
     center_offset: f64,
-    /// The last block's channel IQ at the IF rate, before the channel
-    /// filter (for the zoomed channel view).
+    /// The last block's channel IQ at the IF rate, after the notches and
+    /// before the channel filter (for the zoomed channel view).
     last_chan: Vec<Complex32>,
     /// Channel power after the channel filter, dBFS (last block).
     level_db: f32,
@@ -165,6 +168,7 @@ impl VfoChain {
             if_rate,
             lpf,
             demod,
+            notches: crate::dsp::notch::NotchBank::new(if_rate),
             agc,
             audio_lpf,
             resampler,
@@ -180,7 +184,8 @@ impl VfoChain {
         self.center_offset
     }
 
-    /// The last block's channel IQ (IF rate, before the channel filter).
+    /// The last block's channel IQ (IF rate, after the notches, before the
+    /// channel filter).
     pub fn last_channel(&self) -> &[Complex32] {
         &self.last_chan
     }
@@ -233,6 +238,19 @@ impl VfoChain {
         }
     }
 
+    /// Set the notches, each at an offset from the dial frequency (Hz,
+    /// signed) with its width (none: the chain is SDR++'s).
+    pub fn set_notches(&mut self, notches: &[(f64, f64)]) {
+        let specs: Vec<crate::dsp::notch::NotchSpec> = notches
+            .iter()
+            .map(|&(offset_hz, width_hz)| crate::dsp::notch::NotchSpec {
+                hz: offset_hz - self.center_offset,
+                width_hz,
+            })
+            .collect();
+        self.notches.set(&specs);
+    }
+
     /// The intermediate (IF) sample rate in Hz.
     pub fn if_rate(&self) -> f64 {
         self.if_rate
@@ -244,7 +262,8 @@ impl VfoChain {
         // rate, then the channel low-pass (sideband-selecting for USB/LSB).
         let mut iq = wideband.to_vec();
         self.nco.mix(&mut iq);
-        let raw = self.channelizer.process(&iq);
+        let mut raw = self.channelizer.process(&iq);
+        self.notches.process(&mut raw);
         let chan = self.lpf.process(&raw);
         self.last_chan = raw;
         if !chan.is_empty() {

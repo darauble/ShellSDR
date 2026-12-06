@@ -106,7 +106,18 @@ impl ScheduleDoc {
     /// Save atomically (stamped with the lists' `min_version`).
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let mut doc = self.clone();
-        doc.min_version = Some(SCHEDULE_MIN_VERSION.to_string());
+        // A job off Master or with a center rule needs a 1.0 build: an
+        // older one would run it on its only VFO (spec 37.9).
+        let multi = doc
+            .lists
+            .iter()
+            .flat_map(|l| &l.jobs)
+            .any(Job::needs_multi_vfo);
+        doc.min_version = Some(if multi {
+            crate::version::MULTI_VFO_MIN_VERSION.to_string()
+        } else {
+            SCHEDULE_MIN_VERSION.to_string()
+        });
         let json = serde_json::to_string_pretty(&doc).expect("schedule serializes");
         crate::bookmarks::model::atomic_write(path, &json)
     }
@@ -353,6 +364,52 @@ mod tests {
             legacy_schedule_path(Path::new("/c/tuner2.toml")),
             PathBuf::from("/c/tuner2.schedule.json")
         );
+    }
+
+    #[test]
+    fn a_job_off_master_or_with_a_center_rule_needs_a_1_0_build() {
+        let dir = std::env::temp_dir().join(format!("shellsdr-sched-mv-{}", std::process::id()));
+        let path = dir.join("x.schedule.v3.json");
+        let save = |j: Job| {
+            ScheduleDoc::with_jobs(vec![j]).save(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let doc: ScheduleDoc = serde_json::from_str(&text).unwrap();
+            (doc.min_version.unwrap(), doc.lists[0].jobs[0].clone())
+        };
+        let (v, back) = save(Job::default());
+        assert_eq!(
+            v, SCHEDULE_MIN_VERSION,
+            "Master, bookmark center: as before"
+        );
+        assert_eq!(
+            (back.vfo.as_str(), back.center, back.center_hz),
+            ("Master", true, None)
+        );
+        for j in [
+            Job {
+                vfo: "DSC 8M".into(),
+                ..Job::default()
+            },
+            Job {
+                center: false,
+                ..Job::default()
+            },
+            Job {
+                center_hz: Some(8_650_000),
+                ..Job::default()
+            },
+        ] {
+            let (v, back) = save(j.clone());
+            assert_eq!(v, crate::version::MULTI_VFO_MIN_VERSION);
+            assert_eq!(back, j);
+        }
+        // an older file has none of the fields: Master, the bookmark's center
+        let old: Job = serde_json::from_str(r#"{"id": 1}"#).unwrap();
+        assert_eq!(
+            (old.vfo.as_str(), old.center, old.center_hz),
+            ("Master", true, None)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

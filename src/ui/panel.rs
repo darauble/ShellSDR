@@ -11,8 +11,8 @@ use crate::ui::scroll::Span;
 
 /// Rows a bordered block spends on its frame (top + bottom border).
 const BORDER_ROWS: u16 = 2;
-/// Height of a collapsed module (header line between borders).
-pub const COLLAPSED_HEIGHT: u16 = 3;
+/// Height of a collapsed module: its title line alone (0.4.16).
+pub const COLLAPSED_HEIGHT: u16 = 1;
 
 /// Number of content lines the Source module renders (its kind's rows and
 /// the sharing rows).
@@ -20,11 +20,22 @@ fn source_content_lines(state: &AppState) -> u16 {
     state.source.content_rows()
 }
 
-/// Number of content lines the Radio module renders (the visible fields plus
-/// the VFO name header line).
-fn radio_content_lines(state: &AppState) -> u16 {
-    // "VFO: name" line + one line per visible field.
-    1 + state.radio.visible_fields().len() as u16
+/// The height of each VFO's block (1.0.0, spec 37.3): its title line when
+/// folded, else the frame and one row per visible field (the name is in
+/// the title).
+pub fn vfo_block_heights(state: &AppState) -> Vec<u16> {
+    let r = &state.radio;
+    (0..r.vfos().len())
+        .map(|i| {
+            if r.vfos()[i].collapsed {
+                COLLAPSED_HEIGHT
+            } else if i == r.active_index() {
+                BORDER_ROWS + r.visible_fields().len() as u16
+            } else {
+                BORDER_ROWS + r.viewed_as(i).visible_fields().len() as u16
+            }
+        })
+        .collect()
 }
 
 /// Content rows above the bookmark rows: List, list buttons, bookmark
@@ -52,32 +63,57 @@ fn schedule_content_lines(state: &AppState) -> u16 {
     SCHEDULE_HEADER_ROWS + jobs + 1
 }
 
-/// Natural heights of the left-panel modules in order
-/// `[Source, Radio, Bookmarks, Schedule, Report]`, honoring the collapsed
-/// flags.
-pub fn module_heights(state: &AppState) -> [u16; MODULES] {
-    let c = state.nav.collapsed;
-    let h = |collapsed: bool, content: u16| {
-        if collapsed {
-            COLLAPSED_HEIGHT
-        } else {
-            BORDER_ROWS + content
-        }
-    };
-    [
-        h(c.source, source_content_lines(state)),
-        h(c.radio, radio_content_lines(state)),
-        h(c.bookmarks, bookmarks_content_lines(state)),
-        h(c.schedule, schedule_content_lines(state)),
-        h(
-            c.report,
-            crate::ui::report_view::panel_rows(state).len() as u16,
-        ),
-    ]
+pub use crate::ui::nav::MODULES;
+
+/// A module's place in the panel's order (and in the arrays below).
+pub fn slot(state: &AppState, f: Focus) -> usize {
+    state.nav.order.iter().position(|x| *x == f).unwrap_or(0)
 }
 
-/// The left-panel modules.
-pub const MODULES: usize = 5;
+/// Whether module `f` is folded (all of them while arranging, spec 55).
+pub fn is_collapsed(state: &AppState, f: Focus) -> bool {
+    if state.arrange.is_some() {
+        return true;
+    }
+    let c = state.nav.collapsed;
+    match f {
+        Focus::Source => c.source,
+        Focus::Radio => state.radio.active().collapsed,
+        Focus::Bookmarks => c.bookmarks,
+        Focus::Stations => c.stations,
+        Focus::Schedule => c.schedule,
+        Focus::Report => c.report,
+        Focus::Bandplan => c.bandplan,
+        Focus::Global | Focus::WorkArea => false,
+    }
+}
+
+/// Natural heights of the left-panel modules in the panel's order,
+/// honoring the collapsed flags. While arranging each is its title line,
+/// the Radio module's VFOs too.
+pub fn module_heights(state: &AppState) -> [u16; MODULES] {
+    state.nav.order.map(|f| {
+        if state.arrange.is_some() {
+            return COLLAPSED_HEIGHT;
+        }
+        if f == Focus::Radio {
+            return vfo_block_heights(state).iter().sum();
+        }
+        if is_collapsed(state, f) {
+            return COLLAPSED_HEIGHT;
+        }
+        BORDER_ROWS
+            + match f {
+                Focus::Source => source_content_lines(state),
+                Focus::Bookmarks => bookmarks_content_lines(state),
+                Focus::Stations => crate::eibi::module::MODULE_ROWS,
+                Focus::Schedule => schedule_content_lines(state),
+                Focus::Report => crate::ui::report_view::panel_rows(state).len() as u16,
+                Focus::Bandplan => crate::bandplan::MODULE_ROWS,
+                _ => 0,
+            }
+    })
+}
 
 /// The virtual start row of each module (prefix sums of the heights).
 pub fn module_starts(heights: &[u16; MODULES]) -> [u16; MODULES] {
@@ -95,21 +131,28 @@ pub fn module_starts(heights: &[u16; MODULES]) -> [u16; MODULES] {
 pub fn focused_span(state: &AppState) -> Span {
     let heights = module_heights(state);
     let starts = module_starts(&heights);
+    let slot = |f: Focus| slot(state, f);
+    if state.arrange.is_some() && state.nav.focus.is_module() {
+        return Span::new(starts[slot(state.nav.focus)], COLLAPSED_HEIGHT);
+    }
     match state.nav.focus {
         Focus::Global | Focus::WorkArea => Span { start: 0, end: 0 },
         Focus::Source => {
             if state.nav.collapsed.source {
-                return Span::new(starts[0], heights[0]);
+                return Span::new(starts[slot(Focus::Source)], heights[slot(Focus::Source)]);
             }
             // Inside the Source block: border(1) + the field's content row.
             let idx = state.source.field_row(state.source.field());
-            let field_row = starts[0] + 1 /*top border*/ + idx;
+            let field_row = starts[slot(Focus::Source)] + 1 /*top border*/ + idx;
             Span::new(field_row, 1)
         }
         Focus::Bookmarks => {
             use crate::bookmarks::manager::BookmarkField;
             if state.nav.collapsed.bookmarks {
-                return Span::new(starts[2], heights[2]);
+                return Span::new(
+                    starts[slot(Focus::Bookmarks)],
+                    heights[slot(Focus::Bookmarks)],
+                );
             }
             let bm = &state.bookmarks;
             let row = match bm.field() {
@@ -122,12 +165,15 @@ pub fn focused_span(state: &AppState) -> Span {
                 }
                 f => f.row(),
             } as u16;
-            Span::new(starts[2] + 1 /*top border*/ + row, 1)
+            Span::new(starts[slot(Focus::Bookmarks)] + 1 /*top border*/ + row, 1)
         }
         Focus::Schedule => {
             use crate::schedule::module::SchedField;
             if state.nav.collapsed.schedule {
-                return Span::new(starts[3], heights[3]);
+                return Span::new(
+                    starts[slot(Focus::Schedule)],
+                    heights[slot(Focus::Schedule)],
+                );
             }
             let m = &state.schedule;
             // Row 0 is [Manager], row 1 the summary line; fields follow.
@@ -143,27 +189,57 @@ pub fn focused_span(state: &AppState) -> Span {
                     SCHEDULE_HEADER_ROWS + visible as u16
                 }
             };
-            Span::new(starts[3] + 1 /*top border*/ + row, 1)
+            Span::new(starts[slot(Focus::Schedule)] + 1 /*top border*/ + row, 1)
         }
         Focus::Report => {
             if state.nav.collapsed.report {
-                return Span::new(starts[4], heights[4]);
+                return Span::new(starts[slot(Focus::Report)], heights[slot(Focus::Report)]);
             }
             // Its only control is the `[Report]` button on the first row.
-            Span::new(starts[4] + 1, 1)
+            Span::new(starts[slot(Focus::Report)] + 1, 1)
+        }
+        Focus::Bandplan => {
+            if state.nav.collapsed.bandplan {
+                return Span::new(
+                    starts[slot(Focus::Bandplan)],
+                    heights[slot(Focus::Bandplan)],
+                );
+            }
+            Span::new(
+                starts[slot(Focus::Bandplan)] + 1 + state.bandplan.field.row(),
+                1,
+            )
+        }
+        Focus::Stations => {
+            use crate::eibi::module::StationsField;
+            if state.nav.collapsed.stations {
+                return Span::new(
+                    starts[slot(Focus::Stations)],
+                    heights[slot(Focus::Stations)],
+                );
+            }
+            let m = &state.stations;
+            let row = match m.field() {
+                StationsField::Buttons => 0,
+                StationsField::Find => 1,
+                StationsField::Items => 3 + m.cursor().saturating_sub(m.scroll()) as u16,
+            };
+            Span::new(starts[slot(Focus::Stations)] + 1 + row, 1)
         }
         Focus::Radio => {
-            if state.nav.collapsed.radio {
-                return Span::new(starts[1], heights[1]);
+            // The active VFO's block, after the blocks above it.
+            let blocks = vfo_block_heights(state);
+            let a = state.radio.active_index();
+            let start = starts[slot(Focus::Radio)] + blocks[..a].iter().sum::<u16>();
+            if state.radio.active().collapsed {
+                return Span::new(start, COLLAPSED_HEIGHT);
             }
-            // Inside the Radio block: border(1) + VFO header(1) + field index.
             let fields = state.radio.visible_fields();
             let idx = fields
                 .iter()
                 .position(|f| *f == state.radio.field())
                 .unwrap_or(0) as u16;
-            let field_row = starts[1] + 1 /*top border*/ + 1 /*VFO header*/ + idx;
-            Span::new(field_row, 1)
+            Span::new(start + 1 /*top border*/ + idx, 1)
         }
     }
 }
@@ -200,8 +276,8 @@ mod tests {
         let s = AppState::with_mock_source();
         let fields = s.radio.visible_fields().len() as u16;
         let h = module_heights(&s);
-        // border(2) + VFO header(1) + fields.
-        assert_eq!(h[1], BORDER_ROWS + 1 + fields);
+        // border(2) + fields (the name is in the title).
+        assert_eq!(h[1], BORDER_ROWS + fields);
     }
 
     #[test]
@@ -212,6 +288,18 @@ mod tests {
         assert_eq!(starts[0], 0);
         assert_eq!(starts[1], h[0]);
         assert_eq!(starts[2], h[0] + h[1]);
+    }
+
+    #[test]
+    fn stations_come_right_after_bookmarks() {
+        let mut s = AppState::with_mock_source();
+        let h = module_heights(&s);
+        let starts = module_starts(&h);
+        let b = slot(&s, Focus::Bookmarks);
+        assert_eq!(slot(&s, Focus::Stations), b + 1);
+        assert_eq!(starts[b + 1], starts[b] + h[b]);
+        s.nav.focus = Focus::Stations;
+        assert_eq!(focused_span(&s).start, starts[b + 1] + 1, "its first row");
     }
 
     #[test]
@@ -249,9 +337,9 @@ mod tests {
         });
         let h = module_heights(&s);
         // border(2) + 3 header rows + 3 bookmark rows + details line.
-        assert_eq!(h[2], BORDER_ROWS + 3 + 3 + 1);
+        assert_eq!(h[slot(&s, Focus::Bookmarks)], BORDER_ROWS + 3 + 3 + 1);
         s.nav.focus = Focus::Bookmarks;
-        let start = module_starts(&h)[2];
+        let start = module_starts(&h)[slot(&s, Focus::Bookmarks)];
         assert_eq!(focused_span(&s).start, start + 1 + 3, "first bookmark row");
         s.bookmarks.down();
         assert_eq!(focused_span(&s).start, start + 1 + 4);

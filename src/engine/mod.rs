@@ -38,10 +38,13 @@ pub const FFT_FPS: f64 = 20.0;
 pub const AUDIO_RATE: u32 = 48_000;
 /// Spectrum time-averaging IIR coefficient (1.0 = no averaging).
 pub const FFT_AVG_ALPHA: f32 = 0.5;
-/// FFT size and frame rate of the VFO view's channel and audio spectra
-/// (spec 13.5: small, for the Pi 3).
-pub const VIEW_FFT_SIZE: usize = 512;
+/// FFT size and frame rate of the VFO view's channel spectrum (spec 13.5;
+/// 2048 since 0.4.14, fine enough to see a narrow notch: 12 Hz bins in an
+/// SSB channel).
+pub const VIEW_FFT_SIZE: usize = 2048;
 pub const VIEW_FPS: f64 = 10.0;
+/// FFT size of the audio spectrum (0.4.14): 11.7 Hz bins at 48 kHz.
+pub const AUDIO_VIEW_FFT_SIZE: usize = 4096;
 
 /// What the VFO view shows, from the DSP thread (spec 13.5).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -89,6 +92,9 @@ pub struct EngineConfig {
     pub decimation: u32,
     pub center_hz: f64,
     pub vfo_hz: f64,
+    /// The active VFO's name: its data and recording taps are keyed by it
+    /// (1.0.0). Empty for a server: the other VFOs' data is then dropped.
+    pub vfo_name: String,
     /// The active VFO's type and its settings (spec 13.2).
     pub vfo_type: String,
     pub settings: Settings,
@@ -144,6 +150,110 @@ pub enum Command {
     SetFileFast(bool),
     /// File source at Max: pause reading while a decoder is behind.
     SetFileHold(bool),
+    /// Several VFOs (1.0.0, spec 37.5): the active VFO's gain (its volume,
+    /// 0 when muted or disabled) and the other VFOs to play beside it, each
+    /// with its own chain on the same IQ, mixed into the active VFO's
+    /// output. Sent only when it differs from one VFO at full volume, so an
+    /// older server never sees it for a profile of one VFO.
+    SetMix {
+        /// The active VFO's name (its chain's data and taps; 1.0.0).
+        #[serde(default)]
+        active_name: String,
+        active_gain: f32,
+        /// The active VFO's audio output (`AudioTarget::to_stored`).
+        #[serde(default)]
+        active_audio: Option<String>,
+        others: Vec<MixVfo>,
+    },
+}
+
+/// A VFO played beside the active one (1.0.0).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MixVfo {
+    pub name: String,
+    pub hz: f64,
+    pub vfo_type: String,
+    pub settings: Settings,
+    /// Its volume, 0.0..=1.0 (applied before the global volume).
+    pub gain: f32,
+    /// Its audio output (`AudioTarget::to_stored`; None = the default).
+    /// VFOs on the same output are mixed there (spec 37.5).
+    #[serde(default)]
+    pub audio: Option<String>,
+}
+
+impl MixVfo {
+    /// Whether `other` needs no new chain: only the gain differs.
+    fn same_chain(&self, other: &MixVfo) -> bool {
+        self.name == other.name
+            && self.hz == other.hz
+            && self.vfo_type == other.vfo_type
+            && self.settings == other.settings
+    }
+}
+
+/// One VFO played beside the active one: its chain and the audio it made
+/// that is not mixed yet (chains of different types give a sample more or
+/// less per block).
+struct Extra {
+    spec: MixVfo,
+    chain: Option<Box<dyn VfoProcessor>>,
+    queue: std::collections::VecDeque<f32>,
+    /// Index of its output in the DSP thread's output list.
+    route: usize,
+}
+
+/// Where the DSP thread sends audio: the engine's first output (index 0,
+/// the one it started with, or the tap) and the ones opened for other
+/// VFOs' targets, each by its stored target.
+struct Outputs(Vec<(Option<String>, Sender<f32>)>);
+
+impl Outputs {
+    /// The output of `audio`; the first when it has none of its own (the
+    /// tap, or an output that could not be opened).
+    fn route(&self, audio: &Option<String>) -> usize {
+        self.0.iter().position(|(t, _)| t == audio).unwrap_or(0)
+    }
+}
+
+/// Audio an extra VFO may run ahead of the active one before its oldest
+/// samples are dropped (0.2 s).
+const MIX_QUEUE_MAX: usize = AUDIO_RATE as usize / 5;
+
+/// Mix the active VFO's `audio` (times `active_gain`, to output
+/// `active_route`) with what the extra VFOs made (each to its own route):
+/// one buffer per output of `routes`, all of the same length. The active
+/// VFO sets the pace; when it plays no audio (a decoder), the fullest extra
+/// does.
+fn mix(
+    audio: &[f32],
+    active_gain: f32,
+    active_route: usize,
+    active_silent: bool,
+    extras: &mut [Extra],
+    routes: usize,
+) -> Vec<Vec<f32>> {
+    let n = if active_silent && !extras.is_empty() {
+        extras.iter().map(|e| e.queue.len()).max().unwrap_or(0)
+    } else {
+        audio.len()
+    };
+    let mut out = vec![vec![0.0f32; n]; routes.max(1)];
+    let a = active_route.min(out.len() - 1);
+    for (o, x) in out[a].iter_mut().zip(audio) {
+        *o += x * active_gain;
+    }
+    for e in extras.iter_mut() {
+        let g = e.spec.gain;
+        let k = n.min(e.queue.len());
+        let r = e.route.min(out.len() - 1);
+        for (o, x) in out[r].iter_mut().zip(e.queue.drain(..k)) {
+            *o += x * g;
+        }
+        let over = e.queue.len().saturating_sub(MIX_QUEUE_MAX);
+        e.queue.drain(..over);
+    }
+    out
 }
 
 /// What the DSP thread receives: a command, or new recording taps (empty =
@@ -152,7 +262,11 @@ pub enum Command {
 /// sink lets its writer thread finish the file.
 enum Ctl {
     Cmd(Command),
-    Record(RecTaps),
+    /// The taps of the VFO named (empty = its recording stops).
+    Record(String, RecTaps),
+    /// The outputs opened for other VFOs' targets (1.0.0): the DSP thread's
+    /// list after its first output.
+    Outputs(Vec<(Option<String>, Sender<f32>)>),
 }
 
 /// Counters a running engine keeps (sent as [`Event::Stats`]).
@@ -178,9 +292,18 @@ pub enum Event {
     View(VfoViewFrame),
     /// Decoded data, dated by the file position it was published at (a
     /// file played at Max moves on far between two UI frames).
-    Data { pos: u64, items: Vec<DataItem> },
+    Data {
+        pos: u64,
+        /// The VFO it came from (1.0.0); None from a server, which sends the
+        /// active VFO's data only.
+        vfo: Option<String>,
+        items: Vec<DataItem>,
+    },
     /// The decoder's latest state (a `Data` type).
     Meter(Option<crate::vfo::types::DecoderMeter>),
+    /// The other VFOs' decoder states, by name (1.0.0; local engines only:
+    /// a server sends the active VFO's `Meter`).
+    Meters(Vec<(String, crate::vfo::types::DecoderMeter)>),
     /// The counters, once per poll.
     Stats(EngineStats),
     /// The screen must be repainted in full: the DSP thread had stdout
@@ -198,8 +321,8 @@ pub enum Event {
 pub trait EngineHandle {
     /// Apply a command (best effort).
     fn command(&self, cmd: Command);
-    /// Replace the recording taps (empty = stop).
-    fn record(&self, taps: RecTaps);
+    /// Replace the recording taps of the VFO named `vfo` (empty = stop).
+    fn record(&self, vfo: &str, taps: RecTaps);
     /// Whether a baseband recording can be made (not over the network).
     fn records_baseband(&self) -> bool {
         true
@@ -219,10 +342,13 @@ pub trait EngineHandle {
     /// The events since the last call.
     fn poll(&self) -> Vec<Event>;
     /// Stop and release the source and audio. Returns the data decoded but
-    /// not yet taken, including what the processor held back (a DSC call
-    /// waiting for its expansion, seed NFR-03).
-    fn stop(self: Box<Self>) -> Vec<DataItem>;
+    /// not yet taken, including what the processors held back (a DSC call
+    /// waiting for its expansion, seed NFR-03), by VFO.
+    fn stop(self: Box<Self>) -> Vec<DataBatch>;
 }
+
+/// Decoded data of one VFO (None: the active one, from a server).
+pub type DataBatch = (Option<String>, Vec<DataItem>);
 
 /// Where the DSP thread writes a recording's outputs (spec 13.6).
 #[derive(Debug, Default)]
@@ -306,9 +432,11 @@ struct Shared {
     /// Data decoded by a `Data` type (DSC calls) not yet taken by the UI,
     /// with the file position it was published at; never dropped (every
     /// call is recorded, seed STO-01).
-    data: Mutex<Vec<(u64, DataItem)>>,
+    data: Mutex<Vec<(u64, Option<String>, DataItem)>>,
     /// The latest decoder meters, kept fresh while the view is hidden too.
     decoder: Mutex<Option<crate::vfo::types::DecoderMeter>>,
+    /// The other VFOs' decoder meters (1.0.0).
+    vfo_meters: Mutex<Vec<(String, crate::vfo::types::DecoderMeter)>>,
     /// Stream overflows reported by the driver: each one is a block of IQ
     /// the device delivered but we did not read in time (an audible click).
     overflows: AtomicU64,
@@ -326,6 +454,8 @@ struct Shared {
     file_hold: AtomicBool,
     /// A copy of the audio for a viewer (0.4.1).
     tee: Mutex<Option<Sender<Vec<f32>>>>,
+    /// Messages for the user (an output that did not open), taken by poll.
+    notices: Mutex<Vec<String>>,
     /// Set by the DSP thread after its stdout was silenced (the stream
     /// start): a frame the UI drew meanwhile went to `/dev/null`, so the UI
     /// must repaint the whole screen.
@@ -342,6 +472,7 @@ impl Shared {
             latest_view: Mutex::new(None),
             data: Mutex::new(Vec::new()),
             decoder: Mutex::new(None),
+            vfo_meters: Mutex::new(Vec::new()),
             overflows: AtomicU64::new(0),
             samples: AtomicU64::new(0),
             load_permille: AtomicU32::new(0),
@@ -351,6 +482,7 @@ impl Shared {
             file_hold: AtomicBool::new(false),
             repaint: AtomicBool::new(false),
             tee: Mutex::new(None),
+            notices: Mutex::new(Vec::new()),
         }
     }
 }
@@ -366,6 +498,10 @@ pub struct Engine {
     _audio: Option<audio::AudioOutput>,
     /// The audio tap's receiving end.
     tap: Option<Receiver<f32>>,
+    /// The target of the first output (the active VFO's at start).
+    main_target: Option<String>,
+    /// Outputs opened for other targets of the mix (1.0.0), by target.
+    more_outputs: Mutex<Vec<(Option<String>, audio::AudioOutput)>>,
 }
 
 impl Engine {
@@ -390,9 +526,51 @@ impl Engine {
         }
     }
 
+    /// Open an output for every target of the mix that the engine has none
+    /// for, close the ones no VFO uses any more, and give the DSP thread the
+    /// list (1.0.0, spec 37.5). With an audio tap everything stays in the
+    /// tap. A target that does not open plays on the first output.
+    fn open_outputs(&self, active: &Option<String>, others: &[MixVfo]) {
+        if self.tap.is_some() {
+            return;
+        }
+        let mut wanted: Vec<Option<String>> = Vec::new();
+        for t in std::iter::once(active).chain(others.iter().map(|o| &o.audio)) {
+            if *t != self.main_target && !wanted.contains(t) {
+                wanted.push(t.clone());
+            }
+        }
+        let Ok(mut open) = self.more_outputs.lock() else {
+            return;
+        };
+        open.retain(|(t, _)| wanted.contains(t));
+        let mut senders = Vec::new();
+        for t in wanted {
+            let (tx, rx) = bounded::<f32>(48_000);
+            if let Some(i) = open.iter().position(|(o, _)| *o == t) {
+                // reopen with a fresh channel: the old sender is replaced
+                open.remove(i);
+            }
+            let target = crate::engine::audio_target::AudioTarget::from_stored(t.as_deref());
+            match audio::AudioOutput::new(AUDIO_RATE, rx, Arc::clone(&self.shared.volume), &target)
+            {
+                Ok(out) => {
+                    open.push((t.clone(), out));
+                    senders.push((t, tx));
+                }
+                Err(e) => {
+                    if let Ok(mut n) = self.shared.notices.lock() {
+                        n.push(format!("Audio output {}: {e}", target.label()));
+                    }
+                }
+            }
+        }
+        let _ = self.cmd_tx.send(Ctl::Outputs(senders));
+    }
+
     /// Take the data decoded since the last call, in batches with the file
     /// position each was published at.
-    fn take_data_at(&self) -> Vec<(u64, Vec<DataItem>)> {
+    fn take_data_at(&self) -> Vec<(u64, Option<String>, Vec<DataItem>)> {
         let items = self
             .shared
             .data
@@ -406,6 +584,14 @@ impl Engine {
 impl EngineHandle for Engine {
     fn command(&self, cmd: Command) {
         let sh = &self.shared;
+        if let Command::SetMix {
+            active_audio,
+            others,
+            ..
+        } = &cmd
+        {
+            self.open_outputs(active_audio, others);
+        }
         match cmd {
             // read by the audio callback and the DSP loop directly
             Command::SetVolume(v) => sh
@@ -421,8 +607,8 @@ impl EngineHandle for Engine {
         }
     }
 
-    fn record(&self, taps: RecTaps) {
-        let _ = self.cmd_tx.send(Ctl::Record(taps));
+    fn record(&self, vfo: &str, taps: RecTaps) {
+        let _ = self.cmd_tx.send(Ctl::Record(vfo.to_string(), taps));
     }
 
     fn set_audio_tee(&self, tx: Option<Sender<Vec<f32>>>) {
@@ -437,12 +623,18 @@ impl EngineHandle for Engine {
         if sh.repaint.swap(false, Ordering::Relaxed) {
             out.push(Event::Repaint);
         }
+        if let Ok(mut n) = sh.notices.lock() {
+            out.extend(n.drain(..).map(Event::Notice));
+        }
         out.extend(
             self.take_data_at()
                 .into_iter()
-                .map(|(pos, items)| Event::Data { pos, items }),
+                .map(|(pos, vfo, items)| Event::Data { pos, vfo, items }),
         );
         out.push(Event::Meter(sh.decoder.lock().ok().and_then(|d| *d)));
+        if let Ok(m) = sh.vfo_meters.lock() {
+            out.push(Event::Meters(m.clone()));
+        }
         if let Some(v) = sh.latest_view.lock().ok().and_then(|mut s| s.take()) {
             out.push(Event::View(v));
         }
@@ -453,14 +645,14 @@ impl EngineHandle for Engine {
         out
     }
 
-    fn stop(mut self: Box<Self>) -> Vec<DataItem> {
+    fn stop(mut self: Box<Self>) -> Vec<DataBatch> {
         self.quit.store(true, Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
         self.take_data_at()
             .into_iter()
-            .flat_map(|(_, items)| items)
+            .map(|(_, vfo, items)| (vfo, items))
             .collect()
     }
 }
@@ -506,6 +698,11 @@ pub fn start(cfg: EngineConfig) -> Result<Engine, String> {
         (Some(out), None)
     };
 
+    let main_target = if cfg.audio_tap {
+        None
+    } else {
+        cfg.audio_target.to_stored()
+    };
     let quit_thread = Arc::clone(&quit);
     let shared_thread = Arc::clone(&shared);
     let handle = std::thread::Builder::new()
@@ -522,6 +719,8 @@ pub fn start(cfg: EngineConfig) -> Result<Engine, String> {
         handle: Some(handle),
         _audio: audio,
         tap,
+        main_target,
+        more_outputs: Mutex::new(Vec::new()),
     })
 }
 
@@ -556,11 +755,13 @@ enum Feed {
     File(IqReader<std::io::BufReader<std::fs::File>>),
 }
 
-/// A running IQ input the DSP loop reads blocks from.
+/// A running IQ input the DSP loop reads blocks from. (Without SoapySDR
+/// its variant is empty and the File one is the large one.)
+#[cfg_attr(not(feature = "soapy"), allow(clippy::large_enum_variant))]
 enum Stream {
     Soapy {
         src: SoapySource,
-        stream: soapysdr::RxStream<Complex32>,
+        stream: crate::source::soapy::RxStream<Complex32>,
     },
     File {
         reader: IqReader<std::io::BufReader<std::fs::File>>,
@@ -616,7 +817,7 @@ impl Stream {
                     // Overflow = the driver dropped samples because we read
                     // too late; count it. Timeouts and other transient
                     // errors: keep going unless asked to quit.
-                    if e.code == soapysdr::ErrorCode::Overflow {
+                    if e.code == crate::source::soapy::ErrorCode::Overflow {
                         shared.overflows.fetch_add(1, Ordering::Relaxed);
                     }
                     0
@@ -709,19 +910,24 @@ fn must_wait(shared: &Shared) -> bool {
 }
 
 /// Group `(position, item)` pairs into batches of equal position, in order.
-fn batches(items: Vec<(u64, DataItem)>) -> Vec<(u64, Vec<DataItem>)> {
-    let mut out: Vec<(u64, Vec<DataItem>)> = Vec::new();
-    for (pos, item) in items {
+fn batches(
+    items: Vec<(u64, Option<String>, DataItem)>,
+) -> Vec<(u64, Option<String>, Vec<DataItem>)> {
+    let mut out: Vec<(u64, Option<String>, Vec<DataItem>)> = Vec::new();
+    for (pos, vfo, item) in items {
         match out.last_mut() {
-            Some((p, v)) if *p == pos => v.push(item),
-            _ => out.push((pos, vec![item])),
+            Some((p, n, v)) if *p == pos && *n == vfo => v.push(item),
+            _ => out.push((pos, vfo, vec![item])),
         }
     }
     out
 }
 
 /// The processor of `vfo_type` (None when the type is not in this build or
-/// its library did not load: the VFO is then silent).
+/// its library did not load: the VFO is then silent). A VFO whose dial is
+/// outside the received band (`center +/- rate / 2`, `Vfo::audible_in`)
+/// gets none either: its mixer would fold another part of the band onto
+/// it, and a decoder would print what it made of that (0.4.31).
 fn build_processor(
     vfo_type: &str,
     settings: &Settings,
@@ -729,6 +935,9 @@ fn build_processor(
     vfo: f64,
     center: f64,
 ) -> Option<Box<dyn VfoProcessor>> {
+    if (vfo - center).abs() >= rate / 2.0 {
+        return None;
+    }
     let mut s = settings.clone();
     s.insert("_vfo_hz".into(), vfo.into());
     s.insert("_center_hz".into(), center.into());
@@ -750,20 +959,35 @@ fn dsp_loop(
     let mut decim = PowerDecimator::new(cfg.decimation);
     let mut sr = cfg.sample_rate / decim.ratio() as f64;
     let mut dec_buf: Vec<Complex32> = Vec::new();
-    let mut rec = RecTaps::default();
-    let mut minimizer: Option<Minimizer> = None;
+    // Recording taps and minimized basebands by VFO name (1.0.0).
+    let mut rec: std::collections::HashMap<String, RecTaps> = Default::default();
+    let mut minimizers: std::collections::HashMap<String, Minimizer> = Default::default();
+    let mut active_name = cfg.vfo_name.clone();
+    // A server (started without a VFO name: its client names them only in
+    // the mix) sends the active VFO's data only, as its wire has no VFO yet.
+    let extras_data = !cfg.vfo_name.is_empty();
     let mut center = cfg.center_hz;
     let mut vfo = cfg.vfo_hz;
     let mut vfo_type = cfg.vfo_type.clone();
     let mut settings = cfg.settings.clone();
     let mut chain = build_processor(&vfo_type, &settings, sr, vfo, center);
+    let mut active_gain = 1.0f32;
+    let mut extras: Vec<Extra> = Vec::new();
+    // The outputs: the first (or the tap), then those of other targets.
+    let first = if cfg.audio_tap {
+        None
+    } else {
+        cfg.audio_target.to_stored()
+    };
+    let mut outputs = Outputs(vec![(first.clone(), audio_tx)]);
+    let mut active_audio = first;
 
     // Power-spectrum analyzer: fed the wideband IQ when the FFT branch is on.
     let mut analyzer = SpectrumAnalyzer::new(FFT_SIZE, sr, FFT_FPS, FFT_AVG_ALPHA);
 
     // The VFO view's spectra (only while the view is on screen).
     let mut zoom_an: Option<(f64, SpectrumAnalyzer)> = None;
-    let mut audio_an = SpectrumAnalyzer::new(VIEW_FFT_SIZE, AUDIO_RATE as f64, VIEW_FPS, 0.5);
+    let mut audio_an = SpectrumAnalyzer::new(AUDIO_VIEW_FFT_SIZE, AUDIO_RATE as f64, VIEW_FPS, 0.5);
     let mut view = VfoViewFrame::default();
 
     // The stream start silences stdout for the whole process, the UI's
@@ -781,15 +1005,32 @@ fn dsp_loop(
     while !quit.load(Ordering::Relaxed) {
         // Apply any pending commands (may rebuild the chain).
         let mut rebuild = false;
+        // The active chain was flushed already (the active VFO changed).
+        let mut flushed = false;
         while let Ok(ctl) = cmd_rx.try_recv() {
             let cmd = match ctl {
-                Ctl::Record(r) => {
-                    minimizer = r
-                        .baseband
-                        .as_ref()
-                        .and_then(|b| b.minimize)
-                        .map(|m| Minimizer::new(m, center, sr));
-                    rec = r;
+                Ctl::Record(name, r) => {
+                    match r.baseband.as_ref().and_then(|b| b.minimize) {
+                        Some(m) => {
+                            minimizers.insert(name.clone(), Minimizer::new(m, center, sr));
+                        }
+                        None => {
+                            minimizers.remove(&name);
+                        }
+                    }
+                    if r.native.is_none() && r.baseband.is_none() {
+                        rec.remove(&name);
+                    } else {
+                        rec.insert(name, r);
+                    }
+                    continue;
+                }
+                Ctl::Outputs(more) => {
+                    outputs.0.truncate(1);
+                    outputs.0.extend(more);
+                    for e in &mut extras {
+                        e.route = outputs.route(&e.spec.audio);
+                    }
                     continue;
                 }
                 Ctl::Cmd(cmd) => cmd,
@@ -797,7 +1038,7 @@ fn dsp_loop(
             match cmd {
                 Command::SetCenter(hz) => {
                     center = hz;
-                    if let Some(m) = &mut minimizer {
+                    for m in minimizers.values_mut() {
                         m.set_center(hz, sr);
                     }
                     if let Some(src) = stream.soapy() {
@@ -810,9 +1051,13 @@ fn dsp_loop(
                     rebuild = true;
                 }
                 Command::SetVfoSettings(t, s) => {
+                    // Same type and the processor takes the change live (DRM
+                    // service): no rebuild.
+                    let live = t == vfo_type
+                        && chain.as_deref_mut().is_some_and(|c| c.update_settings(&s));
                     vfo_type = t;
                     settings = s;
-                    rebuild = true;
+                    rebuild |= !live;
                 }
                 Command::SetGain(name, db) => {
                     if let Some(src) = stream.soapy() {
@@ -835,14 +1080,63 @@ fn dsp_loop(
                     }
                 }
                 Command::Seek(frame) => stream.seek(frame, &shared),
+                Command::SetMix {
+                    active_name: name,
+                    active_gain: g,
+                    active_audio: aa,
+                    others,
+                } => {
+                    active_gain = g.clamp(0.0, 1.0);
+                    active_audio = aa;
+                    if !name.is_empty() && name != active_name {
+                        // What the old active VFO's chain held back is its.
+                        flush_processor(chain.as_deref_mut(), Some(&active_name), &shared);
+                        flushed = true;
+                        active_name = name;
+                    }
+                    let mut old = std::mem::take(&mut extras);
+                    for spec in others {
+                        let kept = old
+                            .iter()
+                            .position(|e| e.spec.same_chain(&spec))
+                            .map(|i| old.swap_remove(i));
+                        extras.push(match kept {
+                            Some(mut e) => {
+                                e.spec.gain = spec.gain.clamp(0.0, 1.0);
+                                e.route = outputs.route(&spec.audio);
+                                e.spec.audio = spec.audio;
+                                e
+                            }
+                            None => Extra {
+                                chain: build_processor(
+                                    &spec.vfo_type,
+                                    &spec.settings,
+                                    sr,
+                                    spec.hz,
+                                    center,
+                                ),
+                                route: outputs.route(&spec.audio),
+                                spec,
+                                queue: Default::default(),
+                            },
+                        });
+                    }
+                    for mut e in old {
+                        let tag = extras_data.then_some(e.spec.name.as_str());
+                        flush_processor(e.chain.as_deref_mut(), tag, &shared);
+                    }
+                }
                 Command::SetDecimation(r) => {
                     decim = PowerDecimator::new(r);
                     sr = cfg.sample_rate / decim.ratio() as f64;
                     analyzer = SpectrumAnalyzer::new(FFT_SIZE, sr, FFT_FPS, FFT_AVG_ALPHA);
                     // A baseband recording continues in a new part file at
                     // the new rate (a WAV has one rate).
-                    if let Some(b) = &mut rec.baseband {
-                        match &mut minimizer {
+                    for (name, taps) in &mut rec {
+                        let Some(b) = &mut taps.baseband else {
+                            continue;
+                        };
+                        match minimizers.get_mut(name) {
                             Some(m) => {
                                 *m = m.rebuilt(center, sr);
                                 b.sink.set_sample_rate(m.out_rate().round() as u32);
@@ -861,8 +1155,18 @@ fn dsp_loop(
             }
         }
         if rebuild {
-            flush_processor(chain.as_deref_mut(), &shared);
+            if !flushed {
+                flush_processor(chain.as_deref_mut(), Some(&active_name), &shared);
+            }
             chain = build_processor(&vfo_type, &settings, sr, vfo, center);
+            // The center or the rate moved: every extra chain's offset too.
+            for e in &mut extras {
+                let tag = extras_data.then_some(e.spec.name.as_str());
+                flush_processor(e.chain.as_deref_mut(), tag, &shared);
+                let s = &e.spec;
+                e.chain = build_processor(&s.vfo_type, &s.settings, sr, s.hz, center);
+                e.queue.clear();
+            }
         }
 
         // Read one block of IQ.
@@ -876,8 +1180,11 @@ fn dsp_loop(
                     continue;
                 }
                 let iq = &dec_buf[..];
-                if let Some(b) = &rec.baseband {
-                    let out = match &mut minimizer {
+                for (name, taps) in &rec {
+                    let Some(b) = &taps.baseband else {
+                        continue;
+                    };
+                    let out = match minimizers.get_mut(name) {
                         Some(m) => m.process(iq),
                         None => iq.to_vec(),
                     };
@@ -903,14 +1210,35 @@ fn dsp_loop(
                     }
                 }
 
-                let audio = chain.as_mut().map(|p| p.process(iq)).unwrap_or_default();
+                // The other VFOs' chains run on threads of their own beside
+                // the active one (0.4.39: one core no longer carries every
+                // VFO); what they made is handed on below in panel order.
+                let (audio, done) = std::thread::scope(|sc| {
+                    let jobs: Vec<_> = extras
+                        .iter_mut()
+                        .map(|e| {
+                            e.chain.as_mut().map(|p| {
+                                sc.spawn(move || {
+                                    let a = p.process(iq);
+                                    (a, p.take_data())
+                                })
+                            })
+                        })
+                        .collect();
+                    let audio = chain.as_mut().map(|p| p.process(iq)).unwrap_or_default();
+                    let done: Vec<Option<(Vec<f32>, Vec<DataItem>)>> = jobs
+                        .into_iter()
+                        .map(|j| j.map(|h| h.join().unwrap_or_default()))
+                        .collect();
+                    (audio, done)
+                });
                 if let Some(p) = chain.as_mut() {
-                    publish_data(p.take_data(), &shared);
+                    publish_data(p.take_data(), Some(&active_name), &shared);
                     if let Ok(mut d) = shared.decoder.lock() {
                         *d = p.meters().decoder;
                     }
                 }
-                if let Some(sink) = &rec.native
+                if let Some(sink) = rec.get(&active_name).and_then(|t| t.native.as_ref())
                     && !audio.is_empty()
                 {
                     sink.push(audio.clone());
@@ -949,18 +1277,61 @@ fn dsp_loop(
                         }
                     }
                 }
+                // The other VFOs' output (1.0.0): their audio is mixed in,
+                // recorded by their own taps, their data tagged with them.
+                let mut meters = Vec::new();
+                for (e, out) in extras.iter_mut().zip(done) {
+                    if let (Some(p), Some((a, items))) = (e.chain.as_ref(), out) {
+                        if extras_data {
+                            publish_data(items, Some(&e.spec.name), &shared);
+                            if let Some(m) = p.meters().decoder {
+                                meters.push((e.spec.name.clone(), m));
+                            }
+                        }
+                        if let Some(sink) = rec.get(&e.spec.name).and_then(|t| t.native.as_ref())
+                            && !a.is_empty()
+                        {
+                            sink.push(a.clone());
+                        }
+                        e.queue.extend(a);
+                    }
+                }
+                if let Ok(mut m) = shared.vfo_meters.lock() {
+                    *m = meters;
+                }
+                let active_silent = chain.is_none()
+                    || crate::vfo::types::usable(&vfo_type).is_none_or(|t| !t.plays_audio());
+                let routed = mix(
+                    &audio,
+                    active_gain,
+                    outputs.route(&active_audio),
+                    active_silent,
+                    &mut extras,
+                    outputs.0.len(),
+                );
+                // The viewer hears every output's audio together.
                 if !fast
-                    && !audio.is_empty()
+                    && !routed[0].is_empty()
                     && let Ok(t) = shared.tee.lock()
                     && let Some(tx) = t.as_ref()
                 {
-                    let _ = tx.try_send(audio.clone());
+                    let mut all = routed[0].clone();
+                    for more in &routed[1..] {
+                        for (a, x) in all.iter_mut().zip(more) {
+                            *a += x;
+                        }
+                    }
+                    let _ = tx.try_send(all);
                 }
                 // Nothing is played at Max (it would only fill the buffer).
-                for s in audio.into_iter().filter(|_| !fast) {
-                    // Drop samples if the consumer is behind (bounded channel).
-                    // Volume is applied in the audio callback.
-                    let _ = audio_tx.try_send(s);
+                if !fast {
+                    for (buf, (_, tx)) in routed.into_iter().zip(&outputs.0) {
+                        for s in buf {
+                            // Drop samples if the consumer is behind (bounded
+                            // channel). Volume is applied in the callback.
+                            let _ = tx.try_send(s);
+                        }
+                    }
                 }
                 busy += t0.elapsed();
             }
@@ -976,25 +1347,38 @@ fn dsp_loop(
     }
 
     stream.stop();
-    flush_processor(chain.as_deref_mut(), &shared);
+    flush_processor(chain.as_deref_mut(), Some(&active_name), &shared);
+    for e in &mut extras {
+        let tag = extras_data.then_some(e.spec.name.as_str());
+        flush_processor(e.chain.as_deref_mut(), tag, &shared);
+    }
 }
 
-/// Hand decoded data to the UI.
-fn publish_data(items: Vec<DataItem>, shared: &Shared) {
+/// Hand decoded data of the VFO named `vfo` to the UI (None: dropped, a
+/// server's other VFOs).
+fn publish_data(items: Vec<DataItem>, vfo: Option<&str>, shared: &Shared) {
+    let Some(vfo) = vfo else {
+        return;
+    };
     if !items.is_empty()
         && let Ok(mut d) = shared.data.lock()
     {
         let pos = shared.file_pos.load(Ordering::Relaxed);
-        d.extend(items.into_iter().map(|i| (pos, i)));
+        let tag = (!vfo.is_empty()).then(|| vfo.to_string());
+        d.extend(items.into_iter().map(|i| (pos, tag.clone(), i)));
     }
 }
 
 /// End a processor's input before it is replaced or dropped: what it held
 /// back is published.
-fn flush_processor(p: Option<&mut (dyn VfoProcessor + 'static)>, shared: &Shared) {
+fn flush_processor(
+    p: Option<&mut (dyn VfoProcessor + 'static)>,
+    vfo: Option<&str>,
+    shared: &Shared,
+) {
     if let Some(p) = p {
         p.finish();
-        publish_data(p.take_data(), shared);
+        publish_data(p.take_data(), vfo, shared);
     }
 }
 
@@ -1027,14 +1411,293 @@ mod tests {
         }
     }
 
+    fn extra(gain: f32, queued: &[f32]) -> Extra {
+        Extra {
+            spec: MixVfo {
+                name: "B".into(),
+                hz: 0.0,
+                vfo_type: "Voice".into(),
+                settings: Settings::new(),
+                gain,
+                audio: None,
+            },
+            chain: None,
+            queue: queued.iter().copied().collect(),
+            route: 0,
+        }
+    }
+
+    /// A 16-bit I/Q WAV at 48 kHz with a carrier at each of `offsets` Hz.
+    fn two_carriers(path: &std::path::Path, secs: f64, offsets: [f64; 2]) {
+        const RATE: u32 = 48_000;
+        let n = (f64::from(RATE) * secs) as u32;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + n * 4).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&RATE.to_le_bytes());
+        b.extend_from_slice(&(RATE * 4).to_le_bytes());
+        b.extend_from_slice(&4u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&(n * 4).to_le_bytes());
+        for i in 0..n {
+            let (mut re, mut im) = (0.0, 0.0);
+            for f in offsets {
+                let p = std::f64::consts::TAU * f * f64::from(i) / f64::from(RATE);
+                re += p.cos() * 6000.0;
+                im += p.sin() * 6000.0;
+            }
+            b.extend_from_slice(&(re as i16).to_le_bytes());
+            b.extend_from_slice(&(im as i16).to_le_bytes());
+        }
+        std::fs::write(path, b).unwrap();
+    }
+
+    /// Power of `x` at `f` Hz (48 kHz).
+    fn power_at(x: &[f32], f: f64) -> f64 {
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (i, v) in x.iter().enumerate() {
+            let p = std::f64::consts::TAU * f * i as f64 / 48_000.0;
+            re += f64::from(*v) * p.cos();
+            im += f64::from(*v) * p.sin();
+        }
+        (re * re + im * im).sqrt() / x.len().max(1) as f64
+    }
+
+    /// Play `wav` for a second with the active VFO in USB 4 kHz above the
+    /// center, and `others` beside it; the audio that came out.
+    fn play_mixed(wav: &std::path::Path, mix: Option<Command>) -> Vec<f32> {
+        let usb = VoiceSettings::for_mode(Mode::Usb).to_settings();
+        let cfg = EngineConfig {
+            input: Input::File {
+                path: wav.to_string_lossy().into_owned(),
+                start: 0,
+            },
+            sample_rate: 48_000.0,
+            decimation: 1,
+            center_hz: 7_100_000.0,
+            vfo_hz: 7_104_000.0,
+            vfo_name: "A".into(),
+            vfo_type: crate::vfo::types::VOICE.into(),
+            settings: usb,
+            audio_target: Default::default(),
+            audio_tap: true,
+            gains: Vec::new(),
+            agc: false,
+            antenna: None,
+            hw_bandwidth_hz: None,
+            fft_enabled: false,
+        };
+        let e = start(cfg).unwrap();
+        if let Some(m) = mix {
+            e.command(m);
+        }
+        let mut audio = Vec::new();
+        let t0 = std::time::Instant::now();
+        while audio.len() < 48_000 && t0.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            audio.extend(e.take_audio());
+        }
+        Box::new(e).stop();
+        // past the AGC's attack
+        audio.split_off(audio.len().min(12_000))
+    }
+
+    #[test]
+    fn a_second_vfo_is_heard_mixed_with_the_active_one() {
+        let dir = std::env::temp_dir().join(format!("shellsdr-mix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("two.wav");
+        // carriers at +5 kHz and -8 kHz
+        two_carriers(&wav, 2.0, [5_000.0, -8_000.0]);
+        let alone = play_mixed(&wav, None);
+        let other = MixVfo {
+            name: "B".into(),
+            hz: 7_100_000.0 - 9_500.0,
+            vfo_type: crate::vfo::types::VOICE.into(),
+            settings: VoiceSettings::for_mode(Mode::Usb).to_settings(),
+            gain: 1.0,
+            audio: None,
+        };
+        let mixed = play_mixed(
+            &wav,
+            Some(Command::SetMix {
+                active_name: "A".into(),
+                active_gain: 1.0,
+                active_audio: None,
+                others: vec![other.clone()],
+            }),
+        );
+        let muted = play_mixed(
+            &wav,
+            Some(Command::SetMix {
+                active_name: "A".into(),
+                active_gain: 0.0,
+                active_audio: None,
+                others: vec![other],
+            }),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let (a1, a2) = (power_at(&alone, 1_000.0), power_at(&alone, 1_500.0));
+        let (m1, m2) = (power_at(&mixed, 1_000.0), power_at(&mixed, 1_500.0));
+        let (u1, u2) = (power_at(&muted, 1_000.0), power_at(&muted, 1_500.0));
+        assert!(a1 > 20.0 * a2, "alone: 1 kHz {a1}, 1.5 kHz {a2}");
+        assert!(
+            m1 > 0.3 * a1 && m2 > 0.3 * a1,
+            "mixed: {m1} {m2} (alone {a1})"
+        );
+        assert!(u2 > 20.0 * u1, "the active VFO muted: {u1} {u2}");
+    }
+
+    #[test]
+    fn every_vfo_decodes_and_records_on_its_own() {
+        use crate::vfo::types::{FAX, usable};
+        let dir = std::env::temp_dir().join(format!("shellsdr-vfos-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("two.wav");
+        two_carriers(&wav, 2.0, [5_000.0, -8_000.0]);
+        let cfg = EngineConfig {
+            input: Input::File {
+                path: wav.to_string_lossy().into_owned(),
+                start: 0,
+            },
+            sample_rate: 48_000.0,
+            decimation: 1,
+            center_hz: 7_100_000.0,
+            vfo_hz: 7_104_000.0,
+            vfo_name: "A".into(),
+            vfo_type: crate::vfo::types::VOICE.into(),
+            settings: VoiceSettings::for_mode(Mode::Usb).to_settings(),
+            audio_target: Default::default(),
+            audio_tap: true,
+            gains: Vec::new(),
+            agc: false,
+            antenna: None,
+            hw_bandwidth_hz: None,
+            fft_enabled: false,
+        };
+        let fax = usable(FAX).expect("FAX in this build");
+        let voice_b = MixVfo {
+            name: "B".into(),
+            hz: 7_100_000.0 - 9_500.0,
+            vfo_type: crate::vfo::types::VOICE.into(),
+            settings: VoiceSettings::for_mode(Mode::Usb).to_settings(),
+            gain: 0.0,
+            audio: None,
+        };
+        let fax_c = MixVfo {
+            name: "C".into(),
+            hz: 7_100_000.0 - 9_000.0,
+            vfo_type: FAX.into(),
+            settings: fax.defaults(),
+            gain: 1.0,
+            audio: None,
+        };
+        let e = start(cfg).unwrap();
+        e.command(Command::SetMix {
+            active_name: "A".into(),
+            active_gain: 1.0,
+            active_audio: None,
+            others: vec![voice_b, fax_c],
+        });
+        // B records its own (muted) audio.
+        let path = dir.join("b.wav");
+        let (sink, handle) = crate::record::recorder::start(
+            crate::record::recorder::RecorderSpec::new(path.clone(), 1, AUDIO_RATE, Vec::new()),
+        )
+        .unwrap();
+        e.record(
+            "B",
+            RecTaps {
+                native: Some(sink),
+                baseband: None,
+            },
+        );
+        let mut by_vfo: std::collections::HashMap<Option<String>, usize> = Default::default();
+        let t0 = std::time::Instant::now();
+        while t0.elapsed() < std::time::Duration::from_millis(1500) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let _ = e.take_audio();
+            for ev in e.poll() {
+                if let Event::Data { vfo, items, .. } = ev {
+                    *by_vfo.entry(vfo).or_default() += items.len();
+                }
+            }
+        }
+        e.record("B", RecTaps::default());
+        let left = Box::new(e).stop();
+        assert!(handle.finish().is_none());
+        let written = std::fs::metadata(&path).map_or(0, |m| m.len());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            by_vfo.get(&Some("C".into())).is_some_and(|n| *n > 0),
+            "{by_vfo:?}"
+        );
+        assert!(!by_vfo.contains_key(&None), "every batch names its VFO");
+        assert!(left.iter().all(|(v, _)| v.is_some()));
+        // B's own tap got audio (a tenth of a second at the least, under load)
+        assert!(written > 44 + 9_600, "B recorded {written} bytes");
+    }
+
+    #[test]
+    fn the_mix_is_each_vfo_times_its_gain_at_the_active_vfos_pace() {
+        // one output
+        let one = |a: &[f32], g, silent, ex: &mut [Extra]| mix(a, g, 0, silent, ex, 1).remove(0);
+        // One VFO: as before, times its gain.
+        assert_eq!(one(&[0.5, 1.0], 1.0, false, &mut []), vec![0.5, 1.0]);
+        assert_eq!(one(&[0.5, 1.0], 0.0, false, &mut []), vec![0.0, 0.0]);
+        // An extra one a sample ahead keeps that sample for the next block.
+        let mut ex = [extra(0.5, &[1.0, 1.0, 1.0])];
+        assert_eq!(one(&[0.2, 0.2], 1.0, false, &mut ex), vec![0.7, 0.7]);
+        assert_eq!(ex[0].queue.len(), 1);
+        // One a sample behind leaves the last sample to the active VFO.
+        let mut ex = [extra(1.0, &[0.1])];
+        assert_eq!(one(&[0.2, 0.2], 1.0, false, &mut ex), vec![0.3, 0.2]);
+        // A decoder as the active VFO: the extras set the pace.
+        let mut ex = [extra(1.0, &[0.1, 0.1, 0.1]), extra(1.0, &[0.2])];
+        let out = one(&[], 1.0, true, &mut ex);
+        assert_eq!(out.len(), 3);
+        assert!((out[0] - 0.3).abs() < 1e-6 && (out[2] - 0.1).abs() < 1e-6);
+        // An extra running far ahead is cut back.
+        let mut ex = [extra(1.0, &vec![0.0; MIX_QUEUE_MAX + 100])];
+        one(&[0.0; 10], 1.0, false, &mut ex);
+        assert_eq!(ex[0].queue.len(), MIX_QUEUE_MAX);
+    }
+
+    #[test]
+    fn each_vfo_is_mixed_into_its_own_output() {
+        let (tx, _rx) = bounded::<f32>(1);
+        let outs = Outputs(vec![
+            (Some("hw:0".into()), tx.clone()),
+            (Some("pw:Virtual".into()), tx.clone()),
+            (None, tx),
+        ]);
+        assert_eq!(outs.route(&Some("pw:Virtual".into())), 1);
+        assert_eq!(outs.route(&None), 2);
+        assert_eq!(outs.route(&Some("gone".into())), 0, "unopened: the first");
+        // The active VFO on output 1, one extra on 2, one on 1 with it.
+        let mut a = extra(1.0, &[0.25, 0.25]);
+        a.route = 2;
+        let mut b = extra(0.5, &[1.0, 1.0]);
+        b.route = 1;
+        let out = mix(&[0.1, 0.1], 1.0, 1, false, &mut [a, b], 3);
+        assert_eq!(out[0], vec![0.0, 0.0], "nobody on the first output");
+        assert_eq!(out[1], vec![0.6, 0.6]);
+        assert_eq!(out[2], vec![0.25, 0.25]);
+    }
+
     #[test]
     fn decoded_data_queues_until_taken_and_a_flush_adds_what_was_held_back() {
         let shared = Shared::new(false, 0);
         let mut p: Box<dyn VfoProcessor> = Box::new(Calls(0));
         p.process(&[]);
-        publish_data(p.take_data(), &shared);
-        publish_data(Vec::new(), &shared);
-        flush_processor(Some(p.as_mut()), &shared);
+        publish_data(p.take_data(), Some("A"), &shared);
+        publish_data(Vec::new(), Some("A"), &shared);
+        flush_processor(Some(p.as_mut()), Some("A"), &shared);
         let got = std::mem::take(&mut *shared.data.lock().unwrap());
         assert_eq!(got.len(), 10, "1 call + 9 held back");
         assert!(shared.data.lock().unwrap().is_empty());
@@ -1047,14 +1710,26 @@ mod tests {
             symbols: vec![n],
             age_s: 0.0,
         };
-        publish_data(vec![call(1), call(2)], &shared);
+        publish_data(vec![call(1), call(2)], Some("A"), &shared);
         shared.file_pos.store(900, Ordering::Relaxed);
-        publish_data(vec![call(3)], &shared);
+        publish_data(vec![call(3)], Some("A"), &shared);
+        publish_data(vec![call(4)], Some("B"), &shared);
+        // a server's other VFOs: dropped; an unnamed active VFO: untagged
+        publish_data(vec![call(5)], None, &shared);
+        publish_data(vec![call(6)], Some(""), &shared);
         let items = std::mem::take(&mut *shared.data.lock().unwrap());
         let got = batches(items);
-        assert_eq!(got.len(), 2);
-        assert_eq!((got[0].0, got[0].1.len()), (100, 2));
-        assert_eq!((got[1].0, got[1].1.len()), (900, 1));
+        assert_eq!(got.len(), 4, "by position and by VFO");
+        assert_eq!(
+            (got[0].0, got[0].1.as_deref(), got[0].2.len()),
+            (100, Some("A"), 2)
+        );
+        assert_eq!(
+            (got[1].0, got[1].1.as_deref(), got[1].2.len()),
+            (900, Some("A"), 1)
+        );
+        assert_eq!((got[2].1.as_deref(), got[2].2.len()), (Some("B"), 1));
+        assert_eq!((got[3].1.as_deref(), got[3].2.len()), (None, 1));
     }
 
     #[test]
@@ -1070,6 +1745,7 @@ mod tests {
                     samples: vec![0],
                     rate: 11025.0,
                 }],
+                Some("A"),
                 &shared,
             );
         }
@@ -1141,6 +1817,16 @@ mod tests {
 
     const SR: f64 = 2_000_000.0;
     const VFO: f64 = 300_000.0;
+
+    #[test]
+    fn a_vfo_outside_the_received_band_runs_nothing() {
+        let s = Settings::new();
+        let (rate, center) = (3_906.0, 7_646_000.0);
+        assert!(build_processor("RTTY", &s, rate, 7_646_200.0, center).is_some());
+        // 356 kHz away: its mixer would fold the file's signal onto it
+        assert!(build_processor("RTTY", &s, rate, 7_290_000.0, center).is_none());
+        assert!(build_processor("RTTY", &s, rate, center + rate / 2.0, center).is_none());
+    }
 
     #[test]
     fn a_minimized_usb_baseband_plays_back_at_its_low_rate() {

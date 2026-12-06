@@ -1,6 +1,6 @@
 [package]
 name = "shellsdr"
-version = "0.4.8"
+version = "0.5.0"
 edition = "2024"
 description = "A terminal (TUI) SDR receiver and recorder, optimized for Raspberry Pi"
 license = "GPL-3.0-or-later"
@@ -14,7 +14,7 @@ ratatui = "0.29"
 crossterm = { version = "0.28", features = ["serde"] }
 num-complex = "0.4"
 serde_json = { version = "1", features = ["float_roundtrip"] }
-soapysdr = { version = "0.5", features = ["log"] }
+soapysdr = { version = "0.5", features = ["log"], optional = true }
 log = "0.4"
 cpal = "0.15"
 crossbeam-channel = "0.5.17"
@@ -30,8 +30,30 @@ resvg = { version = "0.50", optional = true, default-features = false }
 eframe = { version = "0.37", optional = true, default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
 
 [features]
+# SoapySDR devices (the Linux builds); off in the Windows network client.
+default = ["soapy"]
+soapy = ["dep:soapysdr"]
 # `shellsdr --gui`: a window into a sharing ShellSDR (egui).
 gui = ["dep:eframe", "dep:resvg"]
+
+# Windows: the client's window draws with Direct3D through wgpu (spec 56).
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.37", optional = true, default-features = false, features = ["wgpu", "default_fonts"] }
+
+# The network client (spec 56): a window into a sharing ShellSDR, nothing else.
+[[bin]]
+name = "shellsdr-client"
+path = "src/bin/shellsdr-client.rs"
+required-features = ["gui"]
+
+[[bin]]
+name = "shellsdr"
+path = "src/main.rs"
+
+# Reads a real device.
+[[example]]
+name = "stream_check"
+required-features = ["soapy"]
 
 [dev-dependencies]
 
@@ -46,6 +68,15 @@ harness = false
 [[test]]
 name = "dsc_runner_selftest"
 path = "tests/dsc/runner/selftest.rs"
+
+[profile.dev]
+# Smaller debug binaries (target/ grows by every test and example build):
+# backtraces keep file:line, a debugger loses local variables. Set
+# debug = true here for a gdb session.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = 3

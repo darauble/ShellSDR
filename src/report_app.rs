@@ -53,12 +53,19 @@ pub enum ReportSetting {
     HookWarnings,
     HookDsc,
     HookHfdl,
+    HookNavtex,
     HookHealth,
     HookTest,
+    /// The phone status page (spec 49.10): the switch, the address, the
+    /// token, the link to open.
+    StatusPage,
+    StatusListen,
+    StatusToken,
+    StatusOpen,
 }
 
 impl ReportSetting {
-    pub const ALL: [ReportSetting; 12] = [
+    pub const ALL: [ReportSetting; 17] = [
         ReportSetting::Folder,
         ReportSetting::LocalTime,
         ReportSetting::KeepDays,
@@ -69,8 +76,13 @@ impl ReportSetting {
         ReportSetting::HookWarnings,
         ReportSetting::HookDsc,
         ReportSetting::HookHfdl,
+        ReportSetting::HookNavtex,
         ReportSetting::HookHealth,
         ReportSetting::HookTest,
+        ReportSetting::StatusPage,
+        ReportSetting::StatusListen,
+        ReportSetting::StatusToken,
+        ReportSetting::StatusOpen,
     ];
 
     /// A row Left/Right flips.
@@ -81,7 +93,9 @@ impl ReportSetting {
                 | ReportSetting::HookWarnings
                 | ReportSetting::HookDsc
                 | ReportSetting::HookHfdl
+                | ReportSetting::HookNavtex
                 | ReportSetting::HookHealth
+                | ReportSetting::StatusPage
         )
     }
 
@@ -130,6 +144,7 @@ impl Show {
             Show::Category(C::Rec),
             Show::Category(C::Dsc),
             Show::Category(C::Hfdl),
+            Show::Category(C::Navtex),
             Show::Category(C::Fax),
             Show::Category(C::Digital),
             Show::Category(C::Health),
@@ -177,11 +192,17 @@ pub struct Seen {
     pub station: String,
     pub station_since: i64,
     /// The scheduled job recording: id, name, start (Unix s).
-    pub job: Option<(u64, String, i64)>,
+    pub job: Vec<(u64, String, i64)>,
+    /// The other VFOs recording (1.0.0), by name.
+    pub recording_vfos: Vec<String>,
     /// The newest finished fax picture counted.
     pub fax_done: u64,
     /// The Digital totals counted.
     pub digital: crate::digital::service::Totals,
+    /// The RTTY characters counted (0.4.29).
+    pub rtty_chars: u64,
+    /// The RTTY messages counted (0.4.31; one log for every VFO).
+    pub rtty_messages: u64,
     /// The source's running time in this run (s), and the last tick.
     pub source_secs: i64,
     pub last_tick: i64,
@@ -194,6 +215,8 @@ pub struct Seen {
     pub overflows_seen: u64,
     pub clock_checked: i64,
     pub disk: Option<(u64, Option<f64>)>,
+    /// The last clock check's answer (the status page shows it).
+    pub clock_synced: Option<bool>,
     /// Decoded output (calls, pictures, bytes) on the current station and
     /// during the current scheduled job; the station's warning was given.
     pub station_decoded: u64,
@@ -255,6 +278,8 @@ pub fn job_runs(events: &[&crate::report::model::Event], name: &str) -> Vec<JobR
 }
 
 /// The VFO types that decode something (their silence is worth a warning).
+/// NAVTEX is not one: a station sends for a few minutes every four hours,
+/// and an HF channel stays quiet for hours.
 fn decodes(vfo_type: &str) -> bool {
     matches!(vfo_type, "DSC" | "HFDL" | "FAX" | "Digital")
 }
@@ -383,68 +408,73 @@ impl AppState {
     /// (stopped by the user, the master switch, a list switch: skipped).
     fn report_jobs(&mut self, now: i64) {
         let s = &self.schedule.scheduler;
-        let cur = s.current_job().and_then(|id| {
-            s.jobs
-                .iter()
-                .find(|j| j.id == id)
-                .map(|j| (id, j.name().to_string()))
-        });
-        let prev = self.report_seen.job.clone();
-        match (&prev, &cur) {
-            (Some((pid, name, start)), c) if c.as_ref().map(|c| c.0) != Some(*pid) => {
-                let mins = (now - start).max(0) / 60;
-                let early = s
-                    .jobs
+        // The jobs recording now, one per VFO (1.0.0).
+        let cur: Vec<(u64, String)> = s
+            .current_jobs()
+            .into_iter()
+            .filter_map(|id| {
+                s.jobs
                     .iter()
-                    .find(|j| j.id == *pid)
-                    .is_some_and(|j| j.window.occurrence_at(now.max(0) as u64).is_some());
-                let ty = s
-                    .jobs
-                    .iter()
-                    .find(|j| j.id == *pid)
-                    .map(|j| j.tuning.vfo_type.clone());
-                if early {
-                    self.report_count(keys::SCHED_SKIPPED, 1);
-                    self.report_event(
-                        Level::Warning,
-                        Category::Sched,
-                        format!("{name} stopped before its end ({mins} min): skipped"),
-                        None,
-                    );
-                } else {
-                    self.report_event(
-                        Level::Info,
-                        Category::Sched,
-                        format!("Ended {name} ({mins} min)"),
-                        None,
-                    );
-                }
-                if ty.as_deref().is_some_and(decodes)
-                    && self.report_seen.job_decoded == 0
-                    && mins > 0
-                {
-                    self.report_event(
-                        Level::Warning,
-                        Category::Health,
-                        format!("{name}: nothing decoded in {mins} min"),
-                        None,
-                    );
-                }
+                    .find(|j| j.id == id)
+                    .map(|j| (id, j.name().to_string()))
+            })
+            .collect();
+        let prev = std::mem::take(&mut self.report_seen.job);
+        let ended: Vec<(u64, String, i64)> = prev
+            .iter()
+            .filter(|(pid, ..)| !cur.iter().any(|(c, _)| c == pid))
+            .cloned()
+            .collect();
+        for (pid, name, start) in ended {
+            let s = &self.schedule.scheduler;
+            let mins = (now - start).max(0) / 60;
+            let job = s.jobs.iter().find(|j| j.id == pid);
+            let early = job.is_some_and(|j| j.window.occurrence_at(now.max(0) as u64).is_some());
+            let ty = job.map(|j| j.tuning.vfo_type.clone());
+            if early {
+                self.report_count(keys::SCHED_SKIPPED, 1);
+                self.report_event(
+                    Level::Warning,
+                    Category::Sched,
+                    format!("{name} stopped before its end ({mins} min): skipped"),
+                    None,
+                );
+            } else {
+                self.report_event(
+                    Level::Info,
+                    Category::Sched,
+                    format!("Ended {name} ({mins} min)"),
+                    None,
+                );
             }
-            _ => {}
+            // (the decoded count is shared by the jobs running together)
+            if ty.as_deref().is_some_and(decodes) && self.report_seen.job_decoded == 0 && mins > 0 {
+                self.report_event(
+                    Level::Warning,
+                    Category::Health,
+                    format!("{name}: nothing decoded in {mins} min"),
+                    None,
+                );
+            }
         }
-        self.report_seen.job = match (prev, cur) {
-            (Some(p), Some(c)) if p.0 == c.0 => Some(p),
-            (_, Some((id, name))) => {
-                self.report_seen.job_decoded = 0;
-                Some((id, name, now))
+        let mut seen = Vec::new();
+        for (id, name) in cur {
+            match prev.iter().find(|(p, ..)| *p == id) {
+                Some(p) => seen.push(p.clone()),
+                None => {
+                    if seen.is_empty() && prev.is_empty() {
+                        self.report_seen.job_decoded = 0;
+                    }
+                    seen.push((id, name, now));
+                }
             }
-            (_, None) => None,
-        };
+        }
+        self.report_seen.job = seen;
     }
 
     /// Decoded output since the last tick: DSC calls (distress and urgency
-    /// logged one by one), HFDL messages (alerts logged one by one),
+    /// logged one by one), HFDL messages (alerts logged one by one), NAVTEX
+    /// messages (search and rescue logged one by one),
     /// finished fax pictures, Digital text, pictures and RSIDs.
     fn report_decoders(&mut self) {
         let hfdl = self
@@ -475,14 +505,16 @@ impl AppState {
             r.seen(now, off, crate::report::seen::SeenKind::Aircraft, &ac);
             r.seen(now, off, crate::report::seen::SeenKind::Station, &gs);
         }
-        for (kind, text) in hfdl.alerts {
+        for (kind, text, hz) in hfdl.alerts {
             let level = if kind == crate::hfdl::msg::AlertKind::Watch {
                 Level::Info
             } else {
                 Level::Warning
             };
-            self.report_event(level, Category::Hfdl, text, None);
+            let tag = self.vfo_tag_near(crate::vfo::types::HFDL, hz);
+            self.report_event(level, Category::Hfdl, format!("{tag}{text}"), None);
         }
+        self.report_navtex();
         let calls = self
             .dsc
             .as_mut()
@@ -500,11 +532,66 @@ impl AppState {
                 self.report_event(
                     Level::Warning,
                     Category::Dsc,
-                    format!("{} from {} on {}", sev.to_uppercase(), c.from, c.channel),
+                    format!(
+                        "{}{} from {} on {}",
+                        self.dsc_vfo_tag(&c.channel),
+                        sev.to_uppercase(),
+                        c.from,
+                        c.channel
+                    ),
                     None,
                 );
             }
         }
+        // FAX and Digital: each VFO's own service (1.0.0).
+        for i in 0..self.radio.vfos().len() {
+            self.with_vfo(i, |s| s.report_streams());
+        }
+    }
+
+    /// `<name>: ` before an event of the active VFO when there are several
+    /// VFOs (spec 37.6), else nothing.
+    pub fn vfo_tag(&self) -> String {
+        if self.radio.vfos().len() > 1 {
+            format!("{}: ", self.radio.active().name)
+        } else {
+            String::new()
+        }
+    }
+
+    /// `<name>: ` for a DSC call that came in on `channel` (`8414.5 kHz`),
+    /// from the DSC VFO tuned there, when there are several VFOs.
+    /// `<name>: ` of the VFO of type `vfo_type` nearest to `hz`, with
+    /// several VFOs (an HFDL or NAVTEX alert, spec 37.6); "" with one.
+    fn vfo_tag_near(&self, vfo_type: &str, hz: u64) -> String {
+        if self.radio.vfos().len() < 2 {
+            return String::new();
+        }
+        self.radio
+            .vfos()
+            .iter()
+            .filter(|v| v.vfo_type == vfo_type)
+            .min_by_key(|v| v.frequency_hz.abs_diff(hz))
+            .map_or_else(String::new, |v| format!("{}: ", v.name))
+    }
+
+    fn dsc_vfo_tag(&self, channel: &str) -> String {
+        if self.radio.vfos().len() < 2 {
+            return String::new();
+        }
+        self.radio
+            .vfos()
+            .iter()
+            .find(|v| {
+                v.vfo_type == crate::vfo::types::DSC
+                    && crate::dsc_app::channel_label(v.frequency_hz) == channel
+            })
+            .map_or_else(String::new, |v| format!("{}: ", v.name))
+    }
+
+    /// The FAX pictures and Digital output of the active VFO (or the one
+    /// `with_vfo` lends the role) since the last tick.
+    fn report_streams(&mut self) {
         // Fax: pictures closed since the last tick (ids restart with a new
         // decoder).
         let done: Vec<(u64, i32)> = self
@@ -533,10 +620,11 @@ impl AppState {
                     .as_ref()
                     .and_then(|f| f.recorded_file(id))
                     .map(|p| p.display().to_string());
+                let tag = self.vfo_tag();
                 self.report_event(
                     Level::Info,
                     Category::Fax,
-                    format!("Picture done: {lines} lines, {station}"),
+                    format!("{tag}Picture done: {lines} lines, {station}"),
                     file,
                 );
             }
@@ -568,15 +656,79 @@ impl AppState {
             let n = (t.pictures - p.pictures) as usize;
             for i in 0..n {
                 let file = files.get(i).map(|f| f.display().to_string());
+                let tag = self.vfo_tag();
                 self.report_event(
                     Level::Info,
                     Category::Digital,
-                    format!("Picture received, {station}"),
+                    format!("{tag}Picture received, {station}"),
                     file,
                 );
             }
         }
         self.report_seen.digital = t;
+        // RTTY: the session's characters; a new session starts at 0.
+        let n = self.rtty.as_ref().map_or(0, |r| r.chars);
+        let seen = if n < self.report_seen.rtty_chars {
+            0
+        } else {
+            self.report_seen.rtty_chars
+        };
+        if n > seen {
+            self.note_decoded(n - seen);
+            self.report_output(keys::RTTY_CHARS, n - seen);
+        }
+        self.report_seen.rtty_chars = n;
+        // RTTY messages: the log's count; a new log starts at 0.
+        let n = self.rtty_log.as_ref().map_or(0, |l| l.written.0);
+        let seen = if n < self.report_seen.rtty_messages {
+            0
+        } else {
+            self.report_seen.rtty_messages
+        };
+        if n > seen {
+            self.report_output(keys::RTTY_MESSAGES, n - seen);
+        }
+        self.report_seen.rtty_messages = n;
+    }
+
+    /// NAVTEX (spec 34.7): messages by class, free texts, repeats, the
+    /// stations heard (live only) and each search and rescue message in
+    /// the log.
+    fn report_navtex(&mut self) {
+        let n = self
+            .navtex
+            .as_mut()
+            .map(|s| s.take_reported())
+            .unwrap_or_default();
+        self.report_navtex_counts(n);
+    }
+
+    /// Count what a NAVTEX service accepted (also its last output when
+    /// the VFO leaves NAVTEX).
+    pub fn report_navtex_counts(&mut self, n: crate::navtex::service::Reported) {
+        self.note_decoded(n.messages + n.texts);
+        self.report_output(keys::NAVTEX_MESSAGES, n.messages);
+        self.report_output(keys::NAVTEX_SAFETY, n.safety);
+        self.report_output(keys::NAVTEX_SAR, n.sar);
+        self.report_output(keys::NAVTEX_TEXTS, n.texts);
+        self.report_output(keys::NAVTEX_REPEATS, n.repeats);
+        if self.source.kind != crate::source::model::SourceKind::File
+            && !n.stations.is_empty()
+            && let Some(r) = &mut self.report
+        {
+            let (now, off) = (now_unix(), self.utc_offset_min);
+            let st: Vec<String> = n.stations.into_iter().collect();
+            r.seen(now, off, crate::report::seen::SeenKind::Navtex, &st);
+        }
+        for (text, hz) in n.alerts {
+            let tag = self.vfo_tag_near(crate::vfo::types::NAVTEX, hz);
+            self.report_event(
+                Level::Warning,
+                Category::Navtex,
+                format!("{tag}{text}"),
+                None,
+            );
+        }
     }
 
     /// Once a day: the scheduler's and health events of the last week from
@@ -706,6 +858,9 @@ impl AppState {
                     None,
                 );
             }
+        }
+        if sample.clock_synced.is_some() {
+            self.report_seen.clock_synced = sample.clock_synced;
         }
         let events = self.report_seen.health.evaluate(&sample);
         for (level, text) in events {
@@ -932,6 +1087,7 @@ impl AppState {
             | ReportSetting::HookWarnings
             | ReportSetting::HookDsc
             | ReportSetting::HookHfdl
+            | ReportSetting::HookNavtex
             | ReportSetting::HookHealth => {
                 let c = &mut self.report_config;
                 let b = match row {
@@ -939,10 +1095,30 @@ impl AppState {
                     ReportSetting::HookWarnings => &mut c.hook_warnings,
                     ReportSetting::HookDsc => &mut c.hook_dsc,
                     ReportSetting::HookHfdl => &mut c.hook_hfdl,
+                    ReportSetting::HookNavtex => &mut c.hook_navtex,
                     _ => &mut c.hook_health,
                 };
                 *b = !*b;
                 self.report_apply_hook();
+            }
+            ReportSetting::StatusPage => self.status_toggle(),
+            ReportSetting::StatusListen => {
+                self.prompt = Some(TextPrompt::new(
+                    "Status page address (0.0.0.0 = every network)",
+                    self.report_config.status_listen.clone(),
+                ));
+                self.prompt_target = Some(PromptTarget::StatusListen);
+            }
+            ReportSetting::StatusToken => {
+                self.prompt = Some(TextPrompt::new(
+                    "Status page token (empty = a new random one)",
+                    self.report_config.status_token.clone(),
+                ));
+                self.prompt_target = Some(PromptTarget::StatusToken);
+            }
+            ReportSetting::StatusOpen => {
+                let url = self.status_url();
+                self.show_notice(format!("Open on the phone: {url}"));
             }
             ReportSetting::HookTest => {
                 if self.report_config.hook.trim().is_empty() {
@@ -982,6 +1158,40 @@ impl AppState {
         }
     }
 
+    /// The status page's address prompt confirmed.
+    pub fn status_set_listen(&mut self, text: &str) -> Result<(), String> {
+        let addr = crate::status::with_port(text);
+        if addr.parse::<std::net::SocketAddr>().is_err() {
+            return Err("An address and port, e.g. 0.0.0.0:7374".to_string());
+        }
+        self.report_config.status_listen = addr;
+        if let Some(r) = &mut self.report {
+            r.config.status_listen = self.report_config.status_listen.clone();
+        }
+        self.status_tick();
+        Ok(())
+    }
+
+    /// The status page's token prompt confirmed (empty: a new one).
+    pub fn status_set_token(&mut self, text: &str) -> Result<(), String> {
+        let t = text.trim();
+        if t.chars()
+            .any(|c| c.is_whitespace() || c == '#' || c == '&' || !c.is_ascii())
+        {
+            return Err("Letters and digits only".to_string());
+        }
+        self.report_config.status_token = if t.is_empty() {
+            crate::status::new_token()
+        } else {
+            t.to_string()
+        };
+        if let Some(r) = &mut self.report {
+            r.config.status_token = self.report_config.status_token.clone();
+        }
+        self.status_tick();
+        Ok(())
+    }
+
     /// Hand the hook settings to the open report.
     pub fn report_apply_hook(&mut self) {
         let c = self.report_config.clone();
@@ -991,6 +1201,7 @@ impl AppState {
             r.config.hook_warnings = c.hook_warnings;
             r.config.hook_dsc = c.hook_dsc;
             r.config.hook_hfdl = c.hook_hfdl;
+            r.config.hook_navtex = c.hook_navtex;
             r.config.hook_health = c.hook_health;
         }
     }
@@ -1084,7 +1295,8 @@ impl AppState {
         }
         let now = now_unix();
         let running = self.run == RunState::Running;
-        let recording = self.radio.active().recording;
+        // any VFO recording (the Report counts the recording time)
+        let recording = self.radio.vfos().iter().any(|v| v.recording);
         let vfo_type = self.radio.active().vfo_type.clone();
         let station = self.report_station();
         let sched_enabled = self.schedule.scheduler.enabled;
@@ -1102,6 +1314,7 @@ impl AppState {
             job: prev.job.clone(),
             fax_done: prev.fax_done,
             digital: prev.digital,
+            rtty_chars: prev.rtty_chars,
             source_secs: prev.source_secs,
             last_tick: now,
             ..prev.clone()
@@ -1144,25 +1357,62 @@ impl AppState {
                     None,
                 );
             }
-            if prev.recording != recording {
-                let by = if self.schedule.scheduler.current_job().is_some() {
-                    "schedule"
+        }
+        // Recordings by VFO (1.0.0): switching the active VFO is not a
+        // start or a stop. With several VFOs each event names its VFO.
+        let recs: Vec<(usize, String)> = self
+            .radio
+            .vfos()
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.recording)
+            .map(|(i, v)| (i, v.name.clone()))
+            .collect();
+        if prev.started {
+            let several = self.radio.vfos().len() > 1;
+            let tag = |n: &str| {
+                if several {
+                    format!("{n}: ")
                 } else {
-                    "user"
-                };
-                let text = if recording {
-                    format!("Recording started ({by}) on {station}")
-                } else {
-                    "Recording stopped".to_string()
-                };
-                self.report_event(Level::Info, Category::Rec, text, None);
+                    String::new()
+                }
+            };
+            for (i, name) in &recs {
+                if !prev.recording_vfos.contains(name) {
+                    let by = if *i == self.radio.active_index()
+                        && self.schedule.scheduler.current_job().is_some()
+                    {
+                        "schedule"
+                    } else {
+                        "user"
+                    };
+                    let st = self.with_vfo(*i, |s| s.report_station());
+                    self.report_event(
+                        Level::Info,
+                        Category::Rec,
+                        format!("{}Recording started ({by}) on {st}", tag(name)),
+                        None,
+                    );
+                }
+            }
+            for name in &prev.recording_vfos {
+                if !recs.iter().any(|(_, n)| n == name) {
+                    self.report_event(
+                        Level::Info,
+                        Category::Rec,
+                        format!("{}Recording stopped", tag(name)),
+                        None,
+                    );
+                }
             }
         }
+        seen.recording_vfos = recs.into_iter().map(|(_, n)| n).collect();
         self.report_seen = seen;
         self.report_history();
         self.report_jobs(now);
         self.report_decoders();
         self.report_health(now, running);
+        self.status_tick();
         self.report_silence(now, running);
         let input = TickInput {
             now,
@@ -1216,6 +1466,50 @@ mod tests {
     }
 
     #[test]
+    fn several_vfos_record_and_the_events_name_them() {
+        let (mut s, d) = state_with_report("vfos");
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Ship", c, r).unwrap();
+        s.radio.focus_vfo(0);
+        s.report_tick();
+        s.radio.toggle_recording();
+        s.with_vfo(1, |s| s.radio.toggle_recording());
+        s.report_tick();
+        // switching the active VFO is neither a start nor a stop
+        s.radio.focus_vfo(1);
+        s.report_tick();
+        s.radio.toggle_recording();
+        s.report_tick();
+        let texts: Vec<String> = s
+            .report
+            .as_ref()
+            .unwrap()
+            .today()
+            .iter()
+            .map(|e| e.text.clone())
+            .filter(|t| t.contains("Recording"))
+            .collect();
+        assert_eq!(texts.len(), 3, "{texts:?}");
+        assert!(
+            texts[0].starts_with("Master: Recording started (user) on "),
+            "{texts:?}"
+        );
+        assert!(texts[1].starts_with("Ship: Recording started (user) on "));
+        assert_eq!(texts[2], "Ship: Recording stopped");
+        // a DSC call names the DSC VFO it came in on
+        s.radio.set_type(crate::vfo::types::DSC);
+        s.radio.active_mut_freq(8_414_500);
+        assert_eq!(s.dsc_vfo_tag("8414.5 kHz"), "Ship: ");
+        assert_eq!(s.dsc_vfo_tag("2187.5 kHz"), "");
+        // an HFDL or NAVTEX alert names the VFO of its type nearest to it
+        s.radio.set_type(crate::vfo::types::NAVTEX);
+        s.radio.active_mut_freq(490_000);
+        assert_eq!(s.vfo_tag_near(crate::vfo::types::NAVTEX, 490_000), "Ship: ");
+        assert_eq!(s.vfo_tag_near(crate::vfo::types::HFDL, 8_977_000), "");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn decoded_output_of_a_file_is_counted_apart() {
         let (mut s, d) = state_with_report("file");
         s.report_output(keys::DSC_MESSAGES, 2);
@@ -1228,6 +1522,63 @@ mod tests {
         let station = s.report_station();
         assert!(station.starts_with("(manual) "), "{station}");
         assert_eq!(day.stations[&station][keys::DSC_MESSAGES], 2);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn rtty_characters_are_counted_per_vfo() {
+        let (mut s, d) = state_with_report("rtty");
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("DWD", c, r).unwrap();
+        s.with_vfo(1, |s| s.radio.set_type(crate::vfo::types::RTTY));
+        let text = |t: &str| crate::vfo::types::DataItem::RttyText {
+            text: t.into(),
+            afc_hz: 0.0,
+            snr_db: 30.0,
+            sync: true,
+        };
+        s.receive_vfo_data(Some("DWD"), vec![text("ZCZC 388\n")], 1.0);
+        s.report_decoders();
+        s.receive_vfo_data(Some("DWD"), vec![text("NNNN\n")], 2.0);
+        s.report_decoders();
+        let r = s.report.as_ref().unwrap();
+        let day = r.doc().day(r.today_key()).unwrap();
+        assert_eq!(day.get(keys::RTTY_CHARS), 12);
+        assert_eq!(day.get(keys::RTTY_MESSAGES), 1, "ZCZC 388 ... NNNN");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn navtex_output_is_counted_with_its_stations_and_sar_in_the_log() {
+        let (mut s, d) = state_with_report("navtex");
+        let n = crate::navtex::service::Reported {
+            messages: 3,
+            safety: 2,
+            sar: 1,
+            texts: 1,
+            repeats: 4,
+            alerts: vec![(
+                "SEARCH AND RESCUE UD05 Tallinn: PERSON OVERBOARD".into(),
+                518_000,
+            )],
+            stations: ["Tallinn".to_string(), "SVO".to_string()].into(),
+        };
+        s.report_navtex_counts(n);
+        let r = s.report.as_ref().unwrap();
+        let day = r.doc().day(r.today_key()).unwrap();
+        assert_eq!(day.get(keys::NAVTEX_MESSAGES), 3);
+        assert_eq!(day.get(keys::NAVTEX_SAR), 1);
+        assert_eq!(day.get(keys::NAVTEX_TEXTS), 1);
+        assert_eq!(day.get(keys::NAVTEX_REPEATS), 4);
+        assert_eq!(day.max_of(keys::NAVTEX_STATIONS), Some(2));
+        assert_eq!(day.hourly[keys::NAVTEX_MESSAGES].iter().sum::<u64>(), 3);
+        let e = r.today().last().unwrap();
+        assert_eq!((e.level, e.category), (Level::Warning, Category::Navtex));
+        assert!(e.text.contains("UD05 Tallinn"));
+        assert!(
+            r.config.hook_filter().wants(e),
+            "on NAVTEX D is on by default"
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 

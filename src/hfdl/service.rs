@@ -314,8 +314,9 @@ pub struct Reported {
     pub by_severity: [u64; 4],
     /// Frames that failed their FCS.
     pub bad_frames: u64,
-    /// Alerts raised: their kind and a line for the log.
-    pub alerts: Vec<(AlertKind, String)>,
+    /// Alerts raised: their kind, a line for the log and the channel's
+    /// frequency (Hz, to name the VFO it came from).
+    pub alerts: Vec<(AlertKind, String, u64)>,
     /// Aircraft heard (downlinks): ICAO address, else registration.
     pub aircraft: std::collections::BTreeSet<String>,
     /// Ground stations heard (uplinks and squitters): their ID.
@@ -755,7 +756,7 @@ impl HfdlService {
                 e.watched = msg::watched(&e.msg.tree, &self.prefs.watch);
             }
         }
-        self.refilter();
+        self.refilter_keep_selection();
     }
 
     pub fn set_location(&mut self, loc: Option<(f64, f64)>) {
@@ -1044,8 +1045,9 @@ impl HfdlService {
                 }
             }
         } else {
+            let was = self.selected_entry().map(|e| e.seq);
             self.entries.insert(pos, e);
-            self.refilter_keep_selection();
+            self.refilter_keeping(was);
         }
         seq
     }
@@ -1070,6 +1072,7 @@ impl HfdlService {
                 e.msg.freq_khz,
                 e.subject
             ),
+            (e.msg.freq_khz as f64 * 1000.0).round() as u64,
         ));
         let summary = format!(
             "{} {} {}: {}",
@@ -1163,14 +1166,29 @@ impl HfdlService {
     }
 
     fn refilter_keep_selection(&mut self) {
-        let seq = self.selected_entry().map(|e| e.seq);
+        self.refilter_keeping(self.selected_entry().map(|e| e.seq));
+    }
+
+    /// Re-applies the filters keeping the selection on the message `seq`
+    /// (taken before an insertion moved the indices); a message filtered
+    /// out passes it to the nearest one still listed (the earlier one on a
+    /// tie).
+    fn refilter_keeping(&mut self, seq: Option<u64>) {
         self.refilter();
-        if !self.follow
-            && let Some(seq) = seq
-            && let Some(r) = self.rows.iter().position(|&i| self.entries[i].seq == seq)
-        {
-            self.selected = Some(r);
+        if self.follow || self.rows.is_empty() {
+            return;
         }
+        let Some(was) = seq.and_then(|q| self.entries.iter().position(|e| e.seq == q)) else {
+            return;
+        };
+        // the rows are in entry order
+        let p = self.rows.partition_point(|&i| i < was);
+        self.selected = Some(match (p.checked_sub(1), self.rows.get(p)) {
+            (_, Some(&i)) if i == was => p,
+            (Some(b), Some(&a)) if a - was < was - self.rows[b] => p,
+            (Some(b), _) => b,
+            (None, _) => p,
+        });
     }
 
     /// Messages in view after search and filters.
@@ -2194,6 +2212,57 @@ mod tests {
         s.set_alerts_only(false);
         s.set_prefs(p);
         assert_eq!(s.len(), 3);
+    }
+
+    #[test]
+    fn hide_link_keeps_the_selected_message_or_passes_it_to_the_nearest() {
+        let d = Dir::new("keep");
+        let mut s = service(&d);
+        let t = NOW as f64;
+        s.accept(
+            vec![
+                rx(acars_frame("", "_d"), t),
+                rx(acars_frame("REQPOS037B", "H1"), t + 1.0),
+                rx(acars_frame("", "_d"), t + 2.0),
+                rx(acars_frame("PLEASE DIVERT TO EINN", "C1"), t + 3.0),
+                rx(acars_frame("", "_d"), t + 4.0),
+            ],
+            NOW,
+        );
+        assert_eq!(s.len(), 2);
+        let subject = |s: &HfdlService| {
+            s.selected_entry()
+                .map(|e| e.subject.clone())
+                .unwrap_or_default()
+        };
+        s.select_row(0);
+        let first = subject(&s);
+        let mut p = s.prefs().clone();
+        p.filter_link = false;
+        s.set_prefs(p.clone());
+        assert_eq!(
+            s.selected_row(),
+            Some(1),
+            "the same message, among the link traffic"
+        );
+        assert_eq!(subject(&s), first);
+        p.filter_link = true;
+        s.set_prefs(p.clone());
+        assert_eq!((s.selected_row(), subject(&s)), (Some(0), first.clone()));
+        // a link message passes it to the nearest one shown (the earlier on a tie)
+        p.filter_link = false;
+        s.set_prefs(p.clone());
+        s.select_row(2);
+        p.filter_link = true;
+        s.set_prefs(p.clone());
+        assert_eq!(s.selected_row(), Some(0));
+        p.filter_link = false;
+        s.set_prefs(p.clone());
+        s.select_row(4);
+        p.filter_link = true;
+        s.set_prefs(p);
+        assert_eq!(s.selected_row(), Some(1));
+        assert!(!s.follow());
     }
 
     #[test]

@@ -159,6 +159,14 @@ impl RecType {
 /// Default recordings folder: `~/ShellSDR/recordings` (SDR++ uses
 /// `<root>/recordings`; ours is outside the config dir so it is easy to find).
 pub fn default_dir() -> String {
+    // the unit tests' app states write nothing into the user's folder
+    // (an RTTY VFO writes its messages all the time, 0.4.31)
+    if cfg!(test) {
+        return std::env::temp_dir()
+            .join(format!("shellsdr-test-rec-{}", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+    }
     directories::UserDirs::new()
         .map(|u| u.home_dir().join("ShellSDR").join("recordings"))
         .unwrap_or_else(|| std::path::PathBuf::from("recordings"))

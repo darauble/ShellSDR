@@ -40,7 +40,32 @@ impl Decim2 {
         let out_rate = in_rate / 2.0;
         let cutoff = out_rate * 0.45; // keep most of the retained band
         let trans = out_rate * 0.1; // transition width
-        let taps = low_pass_taps(cutoff, trans, in_rate);
+        Self::with_taps(low_pass_taps(cutoff, trans, in_rate))
+    }
+
+    /// A stage early in a cascade whose final output keeps only
+    /// `-keep_hz..keep_hz`: only what would fold onto that band must be
+    /// rejected (from `in_rate/2 - keep_hz` up), so the transition spans
+    /// `keep_hz..in_rate/2 - keep_hz` and a few taps do (0.4.39; designed
+    /// for half that width, which rejects as well as the full-band stage:
+    /// at 2.4 MS/s the first stage has 15 taps where that one has 76). What
+    /// folds elsewhere is removed by the later stages. Falls back to the
+    /// full-band design when that is narrower.
+    fn keeping(in_rate: f64, keep_hz: f64) -> Self {
+        let out_rate = in_rate / 2.0;
+        let trans = (out_rate - 2.0 * keep_hz) / 2.0;
+        if trans <= out_rate * 0.1 {
+            return Self::new(in_rate);
+        }
+        // A short windowed sinc's DC gain is off unity, and the stages
+        // multiply it: each is scaled to 1.
+        let mut taps = low_pass_taps(out_rate / 2.0, trans, in_rate);
+        let dc: f32 = taps.iter().sum();
+        taps.iter_mut().for_each(|t| *t /= dc);
+        Self::with_taps(taps)
+    }
+
+    fn with_taps(taps: Vec<f32>) -> Self {
         let n = taps.len().saturating_sub(1);
         Self {
             taps,
@@ -59,11 +84,7 @@ impl Decim2 {
         // window for input index i is ext[i ..= i + n - 1] (ends at input[i]).
         let mut i = self.phase;
         while i < input.len() {
-            let mut acc = Complex32::new(0.0, 0.0);
-            for (j, &tap) in self.taps.iter().enumerate() {
-                acc += ext[i + j] * tap;
-            }
-            out.push(acc);
+            out.push(dot(&ext[i..i + n], &self.taps));
             i += 2;
         }
         self.phase = i - input.len();
@@ -74,6 +95,27 @@ impl Decim2 {
         }
         out
     }
+}
+
+/// `x · taps` in eight independent sums, so the compiler can keep them in
+/// SIMD registers (one running sum must add in order, one tap at a time).
+#[inline]
+fn dot(x: &[Complex32], taps: &[f32]) -> Complex32 {
+    const L: usize = 8;
+    let (mut re, mut im) = ([0.0f32; L], [0.0f32; L]);
+    let (xc, xr) = x.as_chunks::<L>();
+    let (tc, tr) = taps.as_chunks::<L>();
+    for (xs, ts) in xc.iter().zip(tc) {
+        for k in 0..L {
+            re[k] += xs[k].re * ts[k];
+            im[k] += xs[k].im * ts[k];
+        }
+    }
+    let mut acc = Complex32::new(re.iter().sum(), im.iter().sum());
+    for (&x, &t) in xr.iter().zip(tr) {
+        acc += x * t;
+    }
+    acc
 }
 
 /// Anti-aliasing channelizer: cascade of decimate-by-2 stages to bring a
@@ -94,17 +136,20 @@ impl Channelizer {
     /// resampler only needs a small ratio). Returns a channelizer plus the
     /// achieved intermediate rate.
     pub fn new(source_rate: f64, target_rate: f64) -> Self {
+        // Decimate by 2 while the next halving stays at or above the target.
+        let mut out_rate = source_rate;
+        while out_rate / 2.0 >= target_rate {
+            out_rate /= 2.0;
+        }
+        // Every stage keeps the final band (its Nyquist band) clean; the
+        // last one is the full-band design.
         let mut stages = Vec::new();
         let mut rate = source_rate;
-        // Decimate by 2 while the next halving stays at or above the target.
-        while rate / 2.0 >= target_rate {
-            stages.push(Decim2::new(rate));
+        while rate > out_rate * 1.5 {
+            stages.push(Decim2::keeping(rate, out_rate / 2.0));
             rate /= 2.0;
         }
-        Self {
-            stages,
-            out_rate: rate,
-        }
+        Self { stages, out_rate }
     }
 
     /// The intermediate rate after the cascade (>= target).
@@ -168,6 +213,37 @@ mod tests {
         let alias = mean_mag(&out_al[2000..]);
         assert!(pass > 0.8, "in-band passes ({pass})");
         assert!(alias < 0.05, "aliasing tone rejected ({alias})");
+    }
+
+    #[test]
+    fn a_wide_source_keeps_the_channel_flat_and_rejects_every_fold_cheaply() {
+        // 2.4 MS/s to 18 750 Hz (AM): seven stages, the early ones short.
+        let sr = 2_400_000.0;
+        let mk = || Channelizer::new(sr, 15_000.0);
+        let taps: Vec<usize> = mk().stages.iter().map(|s| s.taps.len()).collect();
+        assert_eq!(taps.len(), 7);
+        assert!(taps[0] <= 16, "first stage {taps:?}");
+        assert_eq!(*taps.last().unwrap(), Decim2::new(37_500.0).taps.len());
+        let out_rate = mk().out_rate();
+        let level = |f: f64| {
+            let mut ch = mk();
+            let out = ch.process(&tone(f, sr, 240_000));
+            mean_mag(&out[out.len() / 2..])
+        };
+        // flat across the channel's band (the last stage rolls off from
+        // 0.4 of its rate, as before)
+        for f in [0.0, 1_000.0, -3_000.0, 6_000.0, -6_000.0] {
+            let l = level(f);
+            assert!((l - 1.0).abs() < 0.03, "{f} Hz passes at {l}");
+        }
+        // what would fold onto the channel from anywhere in the source band
+        for k in 1..64 {
+            let f = k as f64 * out_rate + 2_000.0;
+            if f < sr / 2.0 {
+                assert!(level(f) < 0.01, "{f} Hz folds in at {}", level(f));
+                assert!(level(-f) < 0.01, "{} Hz folds in", -f);
+            }
+        }
     }
 
     #[test]

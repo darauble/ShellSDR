@@ -68,6 +68,10 @@ pub struct VfoEntry {
     pub collapsed: bool,
     pub audio_device: Option<String>,
     pub muted: bool,
+    /// The VFO's own volume, 0.0..=1.0 (1.0.0, spec 37.9).
+    pub volume: f32,
+    /// The VFO's position in the left panel (Master is 0).
+    pub order: u32,
     pub rec_template: String,
     /// Per type: its settings and its `rec_native` / `rec_baseband` /
     /// `rec_minimize` choices. Types this build lacks are kept as they are.
@@ -135,6 +139,9 @@ pub struct Config {
     pub min_version: Option<String>,
     /// Name of the last-used theme, restored on startup. `None` = default.
     pub theme: Option<String>,
+    /// The waterfall colors by name (0.4.9, spec 29); `None` = System, the
+    /// ones of the theme.
+    pub waterfall_theme: Option<String>,
     /// Last source center frequency (Hz).
     pub center_hz: u64,
     /// Center/Free tuning mode.
@@ -149,6 +156,9 @@ pub struct Config {
     /// Requested left panel width in columns (clamped on load and per
     /// screen by `ui::layout::left_panel_width`).
     pub left_panel_width: u16,
+    /// The left-panel modules from the top, by name (spec 55); empty: the
+    /// built-in order.
+    pub panel_order: Vec<String>,
     /// Args string of the last-selected source device (e.g.
     /// `driver=sdrplay,mode=MA`). Re-resolved against enumeration on startup.
     pub device_args: Option<String>,
@@ -172,6 +182,8 @@ pub struct Config {
     pub recordings_dirs: BTreeMap<String, String>,
     /// VFOs by name (at least the Master). Empty means "use defaults".
     pub vfo: BTreeMap<String, VfoEntry>,
+    /// The active VFO's name (1.0.0, spec 37.2); None: Master.
+    pub active_vfo: Option<String>,
     /// The 0.1.x VFO list, read only to migrate (never written).
     #[serde(skip_serializing)]
     pub vfos: Vec<VfoConfig>,
@@ -188,6 +200,35 @@ pub struct Config {
     pub share: ShareConfig,
     /// The user's location, shared by the decoders (0.4.5; DSC, HFDL).
     pub location: Option<Location>,
+    /// The bandplan on the spectrum (0.4.9, spec 29).
+    pub bandplan: BandplanConfig,
+    /// The user's RTTY baud / shift pairs (0.4.29), as `50/450`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rtty_pairs: Vec<String>,
+    /// The Stations module (spec 54): on, lookup, on the strip, the file.
+    pub stations: crate::eibi::module::StationsConfig,
+}
+
+/// The persisted Bandplan module.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BandplanConfig {
+    /// Shown on the spectrum.
+    pub on: bool,
+    /// The plan by name (`None`: the first, Mixed).
+    pub plan: Option<String>,
+    /// The bandplan colors by name (`None`: System, those of the theme).
+    pub colors: Option<String>,
+}
+
+impl Default for BandplanConfig {
+    fn default() -> Self {
+        Self {
+            on: true,
+            plan: None,
+            colors: None,
+        }
+    }
 }
 
 /// The user's location in decimal degrees.
@@ -249,6 +290,7 @@ impl Default for Config {
         Self {
             min_version: Some(crate::version::FILE_MIN_VERSION.to_string()),
             theme: None,
+            waterfall_theme: None,
             center_hz: 100_000_000,
             tune_mode: TuneMode::Center,
             spectrum_on: true,
@@ -256,6 +298,7 @@ impl Default for Config {
             volume: 1.0,
             muted: false,
             left_panel_width: crate::ui::layout::LEFT_PANEL_MIN_WIDTH,
+            panel_order: Vec::new(),
             device_args: None,
             source_kind: Default::default(),
             file_path: None,
@@ -264,6 +307,7 @@ impl Default for Config {
             recordings_dir: None,
             recordings_dirs: BTreeMap::new(),
             vfo: BTreeMap::new(),
+            active_vfo: None,
             vfos: Vec::new(),
             work_area: WorkAreaConfig::default(),
             bookmarks: Default::default(),
@@ -271,6 +315,9 @@ impl Default for Config {
             network: Default::default(),
             share: Default::default(),
             location: None,
+            bandplan: Default::default(),
+            rtty_pairs: Vec::new(),
+            stations: Default::default(),
         }
     }
 }
@@ -434,7 +481,10 @@ pub fn save(config: &Config, path: &Path) -> std::io::Result<()> {
     }
     let mut config = config.clone();
     config.min_version = Some(
-        if config.source_kind == crate::source::model::SourceKind::Network {
+        if config.vfo.len() > 1 {
+            // an older build would drop the other VFOs on its next save
+            crate::version::MULTI_VFO_MIN_VERSION
+        } else if config.source_kind == crate::source::model::SourceKind::Network {
             crate::version::NETWORK_MIN_VERSION
         } else {
             crate::version::FILE_MIN_VERSION
@@ -652,6 +702,36 @@ mod tests {
         let (loaded, warn) = load_or_default(&path);
         assert!(warn.is_none());
         assert_eq!(loaded, cfg);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_profile_of_several_vfos_needs_the_multi_vfo_build() {
+        let dir = std::env::temp_dir().join(format!("shellsdr-cfg-vfos-{}", std::process::id()));
+        let path = dir.join("default.toml");
+        let mut cfg = Config::default();
+        let m = crate::vfo::model::Vfo::master(100_000_000).to_entry();
+        cfg.vfo.insert("Master".into(), m.clone());
+        save(&cfg, &path).unwrap();
+        let one = load(&path);
+        assert_eq!(
+            one.config.min_version.as_deref(),
+            Some(crate::version::FILE_MIN_VERSION),
+            "one VFO: an older build may still use it"
+        );
+        cfg.vfo.insert("B".into(), m);
+        save(&cfg, &path).unwrap();
+        let two = load(&path);
+        assert_eq!(
+            two.config.min_version.as_deref(),
+            Some(crate::version::MULTI_VFO_MIN_VERSION)
+        );
+        assert!(!two.read_only, "this build reads its own file");
+        assert!(
+            crate::version::classify_against(two.config.min_version.as_deref(), "0.4.15")
+                != crate::version::FileVersion::Current,
+            "0.4.15 must not save it"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

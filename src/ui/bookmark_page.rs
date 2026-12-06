@@ -20,7 +20,7 @@ use crate::ui::render::{Tagged, record_spans, untag};
 use crate::ui::theme::Theme;
 
 /// The page's function keys (spec 19.4).
-pub const FKEYS: [(u8, &str); 8] = [
+pub const FKEYS: [(u8, &str); 9] = [
     (1, "Help"),
     (2, "Add"),
     (3, "Edit"),
@@ -29,6 +29,7 @@ pub const FKEYS: [(u8, &str); 8] = [
     (6, "Tune"),
     (7, "Find"),
     (8, "Delete"),
+    (9, "Menu"),
 ];
 
 /// Width of the lists column on a wide page.
@@ -73,7 +74,7 @@ const COLS: [Col; 7] = [
     },
     Col {
         title: "Jobs",
-        width: 4,
+        width: 7,
     },
 ];
 
@@ -114,6 +115,30 @@ fn utc_label(b: &Bookmark) -> String {
 }
 
 /// The schedule jobs that use bookmark `name` of list `list`.
+/// The `Jobs` cell: how many jobs use the bookmark; with several VFOs
+/// their VFO numbers instead (`1,3`; `J` for a job's own VFO), spec 37.7.
+fn jobs_cell(state: &AppState, jobs: &[&crate::schedule::job::Job]) -> String {
+    if jobs.is_empty() {
+        return String::new();
+    }
+    let multi = state.radio.vfos().len() > 1 || jobs.iter().any(|j| j.needs_multi_vfo());
+    if !multi {
+        return jobs.len().to_string();
+    }
+    let mut marks: Vec<String> = Vec::new();
+    for j in jobs {
+        let m = match state.sched_job_vfo(j) {
+            Some(n) => (n + 1).to_string(),
+            None if j.is_own() => "J".to_string(),
+            None => "?".to_string(),
+        };
+        if !marks.contains(&m) {
+            marks.push(m);
+        }
+    }
+    marks.join(",")
+}
+
 fn jobs_of<'a>(state: &'a AppState, list: &str, name: &str) -> Vec<&'a crate::schedule::job::Job> {
     state
         .schedule
@@ -213,16 +238,27 @@ fn lists_rows(bm: &BookmarkManager, focused: bool, theme: &Theme) -> Vec<Vec<Tag
             fit(&l.name, 13),
             l.bookmarks.len()
         );
-        rows.push(vec![(
-            Span::styled(text, st),
-            Some(HitTarget::BmPageList(i)),
-        )]);
+        let t = Some(HitTarget::BmPageList(i));
+        // The list's color, as a swatch after the strip mark.
+        let swatch = l
+            .color
+            .as_deref()
+            .and_then(crate::bookmarks::model::parse_color)
+            .map(|(r, g, b)| {
+                Span::styled(
+                    " ■",
+                    Style::default().fg(ratatui::style::Color::Rgb(r, g, b)),
+                )
+            })
+            .unwrap_or_else(|| Span::styled("  ", st));
+        rows.push(vec![(Span::styled(text, st), t), (swatch, t)]);
     }
     rows.push(Vec::new());
     let shown = bm.current_list().is_none_or(|l| l.show_on_strip);
     for pair in [
-        [ListButton::New, ListButton::Rename],
-        [ListButton::Delete, ListButton::Visibility],
+        &[ListButton::New, ListButton::Rename][..],
+        &[ListButton::Delete, ListButton::Visibility],
+        &[ListButton::Color],
     ] {
         let mut r: Vec<Tagged> = Vec::new();
         for (i, b) in pair.iter().enumerate() {
@@ -246,6 +282,22 @@ fn lists_rows(bm: &BookmarkManager, focused: bool, theme: &Theme) -> Vec<Vec<Tag
     rows.push(vec![
         (Span::styled("Strip rows: ", st), t),
         (Span::styled(format!("[◂ {} ▸]", bm.strip_rows), st), t),
+    ]);
+    let st = theme.field_style(focused && pf == PageField::Colors, false);
+    let t = Some(HitTarget::BmPageField(PageField::Colors));
+    rows.push(vec![
+        (Span::styled("Colors: ", st), t),
+        (
+            Span::styled(
+                if bm.list_colors {
+                    "[Assigned]"
+                } else {
+                    "[Theme]"
+                },
+                st,
+            ),
+            t,
+        ),
     ]);
     rows
 }
@@ -375,7 +427,10 @@ fn render_table_side(
         if sel && focused && pf == PageField::Table {
             st = st.add_modifier(Modifier::REVERSED);
         }
-        let jobs = jobs_of(state, &list.expect("has a list").name, &b.name).len();
+        let jobs = jobs_cell(
+            state,
+            &jobs_of(state, &list.expect("has a list").name, &b.name),
+        );
         let cells = [
             khz_label(b.frequency_hz),
             b.name.clone(),
@@ -383,11 +438,7 @@ fn render_table_side(
             b.summary(),
             utc_label(b),
             days_label(b),
-            if jobs > 0 {
-                jobs.to_string()
-            } else {
-                String::new()
-            },
+            jobs,
         ];
         let mut text = String::from(if sel { "› " } else { "  " });
         for (c, v) in COLS.iter().zip(cells.iter()).take(ncols) {
@@ -424,9 +475,19 @@ fn render_table_side(
     let jobs: Vec<String> = jobs_of(state, &list_name, &b.name)
         .iter()
         .map(|j| {
+            // the VFO's number with several VFOs (spec 37.7)
+            let on = match state.sched_job_vfo(j) {
+                _ if state.radio.vfos().len() < 2 && j.vfo == crate::schedule::job::MASTER => {
+                    String::new()
+                }
+                Some(n) => format!(" on {}", n + 1),
+                None if j.is_own() => format!(" on {}", j.vfo),
+                None => format!(" on {} (gone)", j.vfo),
+            };
             format!("{} {}", j.time_label(&j.window), j.kind_label())
                 .trim_end()
                 .to_string()
+                + &on
         })
         .collect();
     let dash = |s: &str| {

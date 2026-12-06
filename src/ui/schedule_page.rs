@@ -38,12 +38,16 @@ const LISTS_BESIDE: u16 = 120;
 /// List rows shown above the table on a narrow page.
 const NARROW_LIST_ROWS: usize = 3;
 
+/// From this width the table has the VFO and Center columns (with several
+/// VFOs).
+const MULTI_COLS: u16 = 130;
 /// Below this width the table keeps only its main columns.
 const WIDE_COLS: u16 = 100;
-/// Rows of the selected job's details.
-const DETAIL_ROWS: u16 = 7;
-/// Rows of the day timeline (hour labels, bars).
-const TIMELINE_ROWS: u16 = 2;
+/// Rows of the selected job's details with a one-lane timeline (hours, a
+/// lane, a gap, five lines).
+const DETAIL_ROWS: u16 = 8;
+/// Lanes of the day timeline shown at most (one per VFO, spec 37.7).
+const MAX_LANES: usize = 5;
 
 fn checkbox(on: bool) -> &'static str {
     if on { "[x]" } else { "[ ]" }
@@ -57,6 +61,7 @@ fn hhmm(t: u16) -> String {
 fn action_label(j: &Job) -> String {
     match j.action {
         JobAction::Tune => "Tune only".to_string(),
+        JobAction::Off => "Turn VFO off".to_string(),
         JobAction::Record => {
             let mut outs = Vec::new();
             if j.record_native {
@@ -177,10 +182,10 @@ pub fn render_schedule_page(
     let editor_h = state
         .sched_editor
         .as_ref()
-        .map(|_| crate::schedule::editor::SchedEditorField::ALL.len() as u16 + 4);
+        .map(|_| crate::ui::schedule_view::editor_height());
     let body_h = area.height - 2; // the settings row and the F-keys
     let lower_h = editor_h
-        .unwrap_or(DETAIL_ROWS)
+        .unwrap_or(DETAIL_ROWS + timeline_lanes(state).len().min(MAX_LANES) as u16 - 1)
         .saturating_add(1)
         .min(body_h.saturating_sub(3));
     let table = Rect::new(area.x, area.y + 1, area.width, body_h - lower_h);
@@ -196,16 +201,21 @@ pub fn render_schedule_page(
     let below = Rect::new(lower.x, lower.y + 1, lower.width, lower.height - 1);
     if let Some(ed) = &state.sched_editor {
         // The editor in place of the details (no popup, spec 19.5).
-        crate::ui::schedule_view::render_sched_editor(ed, below, theme, frame.buffer_mut(), hits);
+        let span = state.sched_editor_span();
+        crate::ui::schedule_view::render_sched_editor(
+            ed,
+            &span,
+            below,
+            theme,
+            frame.buffer_mut(),
+            hits,
+        );
         return;
     }
-    // The day timeline above the details (spec 19.5).
-    let tl = Rect::new(
-        below.x,
-        below.y,
-        below.width,
-        TIMELINE_ROWS.min(below.height),
-    );
+    // The day timeline above the details (spec 19.5): the hours, a lane per
+    // VFO.
+    let rows = 1 + timeline_lanes(state).len().min(MAX_LANES) as u16;
+    let tl = Rect::new(below.x, below.y, below.width, rows.min(below.height));
     render_timeline(frame, tl, state, theme);
     let below = Rect::new(
         below.x,
@@ -233,8 +243,19 @@ pub fn render_schedule_page(
     } else {
         ""
     };
-    let lines = vec![
-        Line::from(Span::styled(
+    // A Turn off job has no bookmark (0.4.38).
+    let (head, bookmark) = if job.turns_off() {
+        (
+            format!(
+                "{}: {} {} {zone}",
+                action_label(job),
+                days,
+                job.time_label(&w_shown)
+            ),
+            String::new(),
+        )
+    } else {
+        (
             format!(
                 "{}: {} {} {}, {}, {} {} {zone}",
                 job.name(),
@@ -245,18 +266,37 @@ pub fn render_schedule_page(
                 days,
                 job.time_label(&w_shown),
             ),
-            theme.text_style(),
-        )),
+            format!(
+                "Bookmark: {} / {}{gone}   ",
+                job.bookmark.list, job.bookmark.name
+            ),
+        )
+    };
+    let lines = vec![
+        Line::from(Span::styled(head, theme.text_style())),
         Line::from(Span::styled(
             format!(
-                "Bookmark: {} / {}{gone}   Repeat: {}{}",
-                job.bookmark.list,
-                job.bookmark.name,
+                "{bookmark}Repeat: {}{}{}",
                 job.repeat.label(),
-                if job.mute { "   Mutes the VFO" } else { "" }
+                if job.mute { "   Mutes the VFO" } else { "" },
+                state.sched_then_label(i),
             ),
             theme.dim_style(),
         )),
+        Line::from(vec![
+            Span::styled(vfo_center_label(state, job), theme.dim_style()),
+            Span::styled(
+                [
+                    state.sched_clash_words(i),
+                    state.sched_moves_words(job, Some(i)),
+                ]
+                .iter()
+                .filter(|w| !w.is_empty())
+                .map(|w| format!("   {w}"))
+                .collect::<String>(),
+                Style::default().fg(theme.accent),
+            ),
+        ]),
         Line::from(Span::styled(
             format!("State: {}", state.sched_job_status(i)),
             theme.dim_style(),
@@ -267,6 +307,22 @@ pub fn render_schedule_page(
         )),
     ];
     frame.render_widget(Paragraph::new(lines), below);
+}
+
+/// `VFO: 2 DSC 8M   Center: 8 650 000 Hz` (spec 37.7).
+fn vfo_center_label(state: &AppState, job: &Job) -> String {
+    use crate::schedule::editor::hz_grouped;
+    let vfo = state.sched_job_vfo_label(job);
+    if job.turns_off() {
+        return format!("VFO: {vfo}");
+    }
+    let t = job.resolve_tuning(&state.bookmarks.store);
+    let center = match (job.center, job.center_hz) {
+        (false, _) => "kept (moves only if it does not fit)".to_string(),
+        (true, None) => format!("the bookmark ({} Hz)", hz_grouped(t.frequency_hz)),
+        (true, Some(h)) => format!("{} Hz", hz_grouped(h)),
+    };
+    format!("VFO: {vfo}   Center: {center}")
 }
 
 /// `Last runs: Mo 18:00-18:20; Su 18:00-18:05 skipped; ...` from the
@@ -320,7 +376,13 @@ enum Cell {
 
 /// The day `[start, start + 1 day)` in `cols` cells: Record windows (the
 /// selected job's apart), Tune job starts.
-fn timeline_cells(jobs: &[Job], selected: Option<usize>, start: u64, cols: usize) -> Vec<Cell> {
+fn timeline_cells(
+    jobs: &[Job],
+    selected: Option<usize>,
+    start: u64,
+    cols: usize,
+    lane: Option<&str>,
+) -> Vec<Cell> {
     let step = 86_400.0 / cols as f64;
     (0..cols)
         .map(|c| {
@@ -329,7 +391,7 @@ fn timeline_cells(jobs: &[Job], selected: Option<usize>, start: u64, cols: usize
             let mid = (a + b) / 2;
             let mut cell = Cell::Free;
             for (i, j) in jobs.iter().enumerate() {
-                if !j.can_fire() {
+                if !j.can_fire() || lane.is_some_and(|l| j.vfo != l) {
                     continue;
                 }
                 if j.records() {
@@ -378,8 +440,9 @@ fn render_timeline(frame: &mut Frame, area: Rect, state: &AppState, theme: &Them
         n => n.min(4),
     } as usize;
     let cols = 24 * per_hour;
-    // The list shown (also a list that is not active: planning).
-    let cells = timeline_cells(m.jobs(), m.cursor(), start, cols);
+    // The list shown (also a list that is not active: planning); one lane
+    // per VFO with jobs when there are several (spec 37.7).
+    let lanes = timeline_lanes(state);
     // Hour labels every 2 hours (every 4 when cramped).
     let every = if per_hour == 1 { 4 } else { 2 };
     let mut labels = " ".repeat(cols);
@@ -392,18 +455,73 @@ fn render_timeline(frame: &mut Frame, area: Rect, state: &AppState, theme: &Them
     buf.set_string(area.x, area.y, label, theme.dim_style());
     buf.set_string(area.x + lw, area.y, labels, theme.dim_style());
     let now_col = ((now - start as i64).max(0) as usize * cols / 86_400).min(cols - 1);
-    for (c, cell) in cells.iter().enumerate() {
-        let (ch, mut st) = match cell {
-            Cell::Free => ('·', theme.dim_style()),
-            Cell::Record => ('█', theme.text_style()),
-            Cell::Selected => ('█', Style::default().fg(theme.accent)),
-            Cell::Tune => ('╷', theme.text_style()),
-        };
-        if c == now_col {
-            st = st.add_modifier(Modifier::REVERSED);
+    for (n, lane) in lanes.iter().enumerate() {
+        let y = area.y + 1 + n as u16;
+        if y >= area.y + area.height {
+            break;
         }
-        buf.set_string(area.x + lw + c as u16, area.y + 1, ch.to_string(), st);
+        let cells = timeline_cells(
+            m.jobs(),
+            m.cursor(),
+            start,
+            cols,
+            lane.as_ref().map(|(_, name)| name.as_str()),
+        );
+        if let Some((label, _)) = lane {
+            buf.set_string(
+                area.x + 1,
+                y,
+                fit(label, lw as usize - 2),
+                theme.dim_style(),
+            );
+        }
+        for (c, cell) in cells.iter().enumerate() {
+            let (ch, mut st) = match cell {
+                Cell::Free => ('·', theme.dim_style()),
+                Cell::Record => ('█', theme.text_style()),
+                Cell::Selected => ('█', Style::default().fg(theme.accent)),
+                Cell::Tune => ('╷', theme.text_style()),
+            };
+            if c == now_col {
+                st = st.add_modifier(Modifier::REVERSED);
+            }
+            buf.set_string(area.x + lw + c as u16, y, ch.to_string(), st);
+        }
     }
+}
+
+/// The timeline's lanes: one (None: every job) with one VFO, else one per
+/// VFO with jobs in panel order, then the jobs' VFOs that are gone:
+/// (label `1 Master`, name).
+fn timeline_lanes(state: &AppState) -> Vec<Option<(String, String)>> {
+    let jobs = state.schedule.jobs();
+    let vfos = state.radio.vfos();
+    if vfos.len() < 2 && jobs.iter().all(|j| j.vfo == crate::schedule::job::MASTER) {
+        return vec![None];
+    }
+    let mut lanes: Vec<Option<(String, String)>> = vfos
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| jobs.iter().any(|j| j.vfo == v.name))
+        .map(|(i, v)| Some((format!("{} {}", i + 1, v.name), v.name.clone())))
+        .collect();
+    for j in jobs {
+        if !vfos.iter().any(|v| v.name == j.vfo)
+            && !lanes.iter().flatten().any(|(_, n)| *n == j.vfo)
+        {
+            // The jobs with a VFO of their own share one lane.
+            let label = if j.is_own() {
+                j.vfo.clone()
+            } else {
+                format!("? {}", j.vfo)
+            };
+            lanes.push(Some((label, j.vfo.clone())));
+        }
+    }
+    if lanes.is_empty() {
+        lanes.push(None);
+    }
+    lanes
 }
 
 /// The lists column: a header, one row per list (`●` the active one), the
@@ -467,14 +585,24 @@ fn render_table(
     let sched = &m.scheduler;
     let w = area.width as usize;
     let wide = area.width >= WIDE_COLS;
-    let header = if wide {
+    // The VFO and Center columns once a job can be off Master (spec 37.7).
+    let multi = state.radio.vfos().len() > 1 || m.jobs().iter().any(|j| j.needs_multi_vfo());
+    // The VFO and Center columns need room; below it the VFO's number goes
+    // before the name.
+    let cols = multi && area.width >= MULTI_COLS;
+    let header = if wide && cols {
         format!(
-            "    {:<5} {:<5} {:<13} {:<7} {:<5} {:<22} {:>9} {:<8} State",
+            "    {:<5} {:<5} {:<13} {:<7} {:<5}   {:<10} {:<22} {:>9} {:<8} {:<9} State",
+            "Start", "End", "Days", "Repeat", "Do", "VFO", "Bookmark", "kHz", "Type", "Center"
+        )
+    } else if wide {
+        format!(
+            "    {:<5} {:<5} {:<13} {:<7} {:<5}   {:<22} {:>9} {:<8} State",
             "Start", "End", "Days", "Repeat", "Do", "Bookmark", "kHz", "Type"
         )
     } else {
         format!(
-            "    {:<5} {:<5} {:<5} {:<18} State",
+            "    {:<5} {:<5} {:<5}   {:<18} State",
             "Start", "End", "Do", "Bookmark"
         )
     };
@@ -501,9 +629,11 @@ fn render_table(
     for (n, (i, job)) in jobs.iter().enumerate().skip(first).take(rows).enumerate() {
         let sel = cursor == Some(i);
         let live = m.viewing_active();
-        let running = live && matches!(sched.job_state(i, inp), JobState::Active { .. });
+        let running = live && matches!(sched.job_state(i, &inp), JobState::Active { .. });
         let (mark, mut st) = if running {
             ('●', Style::default().fg(theme.accent))
+        } else if state.sched_is_tuned(i) {
+            ('●', theme.text_style())
         } else if job.enabled {
             ('x', theme.text_style())
         } else {
@@ -518,7 +648,7 @@ fn render_table(
             job.window
         };
         let start = format!("{:04}", win.start);
-        let end = if job.action == JobAction::Tune {
+        let end = if !job.records() {
             String::new()
         } else {
             format!("{:04}", win.end)
@@ -527,12 +657,51 @@ fn render_table(
             "{}{}{}",
             job.kind_label(),
             if job.mute { "m" } else { "" },
-            if live && sched.conflicts(i) { "!" } else { "" }
+            if live && state.sched_clash(i) {
+                "!"
+            } else {
+                ""
+            }
         );
         let t = job.resolve_tuning(&state.bookmarks.store);
+        // A Turn off job has no channel (0.4.38).
+        let (khz, vtype) = if job.turns_off() {
+            (String::new(), String::new())
+        } else {
+            (khz_label(t.frequency_hz), t.vfo_type.clone())
+        };
         let status = state.sched_job_status(i);
         let marker = if sel { '›' } else { ' ' };
-        let text = if wide {
+        let then = job.after().mark();
+        let vfo_n = match state.sched_job_vfo(job) {
+            Some(n) => format!("{} {}", n + 1, state.radio.vfos()[n].name),
+            None if job.is_own() => job.vfo.clone(),
+            None => format!("? {}", job.vfo),
+        };
+        let center = match (job.center, job.center_hz) {
+            _ if job.turns_off() => String::new(),
+            (false, _) => String::new(),
+            (true, None) => "bookmark".to_string(),
+            (true, Some(h)) => khz_label(h),
+        };
+        let numbered = || format!("{} {}", vfo_n.split(' ').next().unwrap_or("?"), job.name());
+        let text = if wide && cols {
+            let days = match win.days_label() {
+                d if d.is_empty() => "every day".to_string(),
+                d => d,
+            };
+            format!(
+                "{marker} {mark} {start:<5} {end:<5} {} {:<7} {:<5} {then} {} {} {:>9} {} {} {status}",
+                fit(&days, 13),
+                job.repeat.label(),
+                act,
+                fit(&vfo_n, 10),
+                fit(job.name(), 22),
+                khz,
+                fit(&vtype, 8),
+                fit(&center, 9),
+            )
+        } else if wide {
             let days = win.days_label();
             let days = if days.is_empty() {
                 "every day".to_string()
@@ -540,18 +709,30 @@ fn render_table(
                 days
             };
             format!(
-                "{marker} {mark} {start:<5} {end:<5} {} {:<7} {:<5} {} {:>9} {} {status}",
+                "{marker} {mark} {start:<5} {end:<5} {} {:<7} {:<5} {then} {} {:>9} {} {status}",
                 fit(&days, 13),
                 job.repeat.label(),
                 act,
-                fit(job.name(), 22),
-                khz_label(t.frequency_hz),
-                fit(&t.vfo_type, 8),
+                fit(
+                    &if multi {
+                        numbered()
+                    } else {
+                        job.name().to_string()
+                    },
+                    22
+                ),
+                khz,
+                fit(&vtype, 8),
             )
         } else {
+            let name = if multi {
+                numbered()
+            } else {
+                job.name().to_string()
+            };
             format!(
-                "{marker} {mark} {start:<5} {end:<5} {act:<5} {} {status}",
-                fit(job.name(), 18)
+                "{marker} {mark} {start:<5} {end:<5} {act:<5} {then} {} {status}",
+                fit(&name, 18)
             )
         };
         draw_row(
@@ -600,7 +781,7 @@ mod tests {
             ..rec(3, 1600, 1600)
         };
         let jobs = vec![rec(1, 600, 700), rec(2, 1800, 1830), tune];
-        let c = timeline_cells(&jobs, Some(1), mon, 48);
+        let c = timeline_cells(&jobs, Some(1), mon, 48, None);
         assert_eq!(c[12], Cell::Record, "06:00-06:30");
         assert_eq!(c[13], Cell::Record);
         assert_eq!(c[14], Cell::Free, "07:00 is the end");

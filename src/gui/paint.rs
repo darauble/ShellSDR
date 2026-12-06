@@ -11,6 +11,8 @@ use crate::remote::wire::Overlay;
 /// The terminal's default colours.
 pub const DEFAULT_FG: Color32 = Color32::from_rgb(0xd0, 0xd0, 0xd0);
 pub const DEFAULT_BG: Color32 = Color32::from_rgb(0x10, 0x10, 0x10);
+/// A strip bookmark's dotted line on the spectrum (the terminal's grey).
+const BOOKMARK_GREY: Color32 = Color32::from_rgb(0x60, 0x60, 0x60);
 
 /// xterm's 16 colours.
 const ANSI: [[u8; 3]; 16] = [
@@ -259,6 +261,8 @@ impl Plots {
                     marker,
                     stream,
                     edges_hz,
+                    vfos,
+                    bookmarks,
                 } => {
                     let r = to_rect(rect);
                     p.rect_filled(r, 0.0, DEFAULT_BG);
@@ -266,6 +270,19 @@ impl Plots {
                     let vline = |x: f32, stroke: Stroke| {
                         p.line_segment([Pos2::new(x, r.top()), Pos2::new(x, r.bottom())], stroke)
                     };
+                    // The strip's bookmarks first, dotted: the rest goes over.
+                    for hz in bookmarks {
+                        let off = hz - center_hz;
+                        if off.abs() <= span_hz / 2.0 {
+                            let x = x_of(off).round() + 0.5;
+                            p.extend(egui::Shape::dotted_line(
+                                &[Pos2::new(x, r.top()), Pos2::new(x, r.bottom())],
+                                BOOKMARK_GREY,
+                                4.0,
+                                1.0,
+                            ));
+                        }
+                    }
                     vline(x_of(0.0), Stroke::new(1.0, rgb(center)));
                     edges(p, r, *span_hz, *edges_hz, rgb(center));
                     if let Some(row) = self.streams.get(stream).and_then(|s| s.last.as_ref()) {
@@ -282,6 +299,29 @@ impl Plots {
                             })
                             .collect();
                         p.add(egui::Shape::line(pts, Stroke::new(1.0, rgb(trace))));
+                    }
+                    // Every VFO with several (1.0): its channel shaded, the
+                    // others' dials thin, the names along the top.
+                    let font = FontId::monospace((cell.y * 0.8).max(8.0));
+                    for v in vfos {
+                        let off = v.hz - center_hz;
+                        if off.abs() > span_hz / 2.0 {
+                            continue;
+                        }
+                        let (a, b) = (x_of(off + v.lo), x_of(off + v.hi));
+                        let band =
+                            Rect::from_x_y_ranges(a.min(b)..=a.max(b).max(a + 1.0), r.y_range());
+                        p.rect_filled(band, 0.0, rgb(marker).gamma_multiply(0.15));
+                        if !v.active {
+                            vline(x_of(off), Stroke::new(1.0, rgb(marker).gamma_multiply(0.6)));
+                        }
+                        p.text(
+                            Pos2::new(x_of(off) + 2.0, r.top()),
+                            egui::Align2::LEFT_TOP,
+                            &v.name,
+                            font.clone(),
+                            if v.active { rgb(marker) } else { rgb(center) },
+                        );
                     }
                     let off = vfo_hz - center_hz;
                     if off.abs() <= span_hz / 2.0 {

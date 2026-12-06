@@ -39,7 +39,15 @@ pub struct ReportConfig {
     pub hook_warnings: bool,
     pub hook_dsc: bool,
     pub hook_hfdl: bool,
+    /// NAVTEX search and rescue messages (0.4.13).
+    pub hook_navtex: bool,
     pub hook_health: bool,
+    /// The phone status page (spec 49.10): served by a child process
+    /// while on, at `status_listen`, for `status_token` (empty: made when
+    /// switched on).
+    pub status_page: bool,
+    pub status_listen: String,
+    pub status_token: String,
 }
 
 impl Default for ReportConfig {
@@ -55,7 +63,11 @@ impl Default for ReportConfig {
             hook_warnings: false,
             hook_dsc: true,
             hook_hfdl: true,
+            hook_navtex: true,
             hook_health: true,
+            status_page: false,
+            status_listen: crate::status::DEFAULT_LISTEN.to_string(),
+            status_token: String::new(),
         }
     }
 }
@@ -67,6 +79,7 @@ impl ReportConfig {
             warnings: self.hook_warnings,
             dsc: self.hook_dsc,
             hfdl: self.hook_hfdl,
+            navtex: self.hook_navtex,
             health: self.hook_health,
         }
     }
@@ -127,8 +140,14 @@ pub struct Report {
     read_only: bool,
     pub started: i64,
     hook: hook::HookRunner,
-    /// HFDL planes seen and ground stations received (spec 27).
+    /// HFDL planes seen and ground stations received (spec 27), NAVTEX
+    /// stations received (spec 34.7).
     seen: Seen,
+    /// The number the next event of `today` gets (the status page's feed,
+    /// spec 49.4): `today[i]` is `next_seq - today.len() + i`. Events
+    /// leave only at the front (a new day, the in-memory cap), so the
+    /// numbers stay.
+    next_seq: u64,
 }
 
 impl Report {
@@ -178,7 +197,9 @@ impl Report {
             started: now,
             hook: hook::HookRunner::default(),
             seen,
+            next_seq: 1,
         };
+        r.next_seq += r.today.len() as u64;
         if r.doc.running {
             let seen = if r.doc.last_seen > 0 {
                 format!(" (last seen {})", clock.stamp(r.doc.last_seen))
@@ -244,6 +265,16 @@ impl Report {
         &self.today
     }
 
+    /// Today's events numbered, those after `seq` (the status page's feed).
+    pub fn events_after(&self, seq: u64) -> impl Iterator<Item = (u64, &Event)> {
+        let first = self.next_seq - self.today.len() as u64;
+        self.today
+            .iter()
+            .enumerate()
+            .map(move |(i, e)| (first + i as u64, e))
+            .filter(move |(n, _)| *n > seq)
+    }
+
     pub fn today_key(&self) -> &str {
         &self.today_key
     }
@@ -307,6 +338,7 @@ impl Report {
                 .run(&self.config.hook, &self.files.profile, &e, &stamp);
         }
         self.today.push(e);
+        self.next_seq += 1;
         if self.today.len() > MAX_TODAY {
             self.today.drain(..self.today.len() - MAX_TODAY);
         }
@@ -360,6 +392,7 @@ impl Report {
             let key = match kind {
                 SeenKind::Aircraft => keys::HFDL_AIRCRAFT,
                 SeenKind::Station => keys::HFDL_STATIONS,
+                SeenKind::Navtex => keys::NAVTEX_STATIONS,
             };
             let (day, month) = (
                 self.seen.day_count(kind, &at.day),
@@ -377,6 +410,7 @@ impl Report {
         for (key, kind) in [
             (keys::HFDL_AIRCRAFT, SeenKind::Aircraft),
             (keys::HFDL_STATIONS, SeenKind::Station),
+            (keys::NAVTEX_STATIONS, SeenKind::Navtex),
         ] {
             let n = self.seen.lifetime_count(kind);
             if n > 0 {
@@ -580,6 +614,7 @@ impl Report {
                 };
                 self.pending.push((self.today_key.clone(), ev.line(&clock)));
                 self.today.push(ev);
+                self.next_seq += 1;
                 self.count(now, 0, keys::ERRORS, 1);
             }
             (None, true) => {
@@ -677,6 +712,7 @@ impl Report {
                 self.unloaded = true;
                 self.read_only = false;
                 self.today = self.files.read_log(&self.today_key);
+                self.next_seq += self.today.len() as u64;
                 self.pending.clear();
                 self.error = None;
                 self.noted = false;
@@ -892,6 +928,31 @@ mod tests {
             log.iter().any(|e| e.text.starts_with("Started")),
             "the start too"
         );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn events_keep_their_numbers_over_a_new_day_and_a_restart() {
+        let d = temp("seq");
+        let files = ReportFiles::new(&d, "default");
+        let mut r = Report::open(ReportConfig::default(), files.clone(), T, 0);
+        r.event(T + 1, 0, Level::Info, Category::User, "a".into(), None);
+        let seqs: Vec<u64> = r.events_after(0).map(|(n, _)| n).collect();
+        assert_eq!(seqs, vec![1, 2], "Started, then a");
+        // the next day: today starts empty, the numbers go on
+        r.event(T + 86_400, 0, Level::Info, Category::User, "b".into(), None);
+        let after: Vec<(u64, &str)> = r
+            .events_after(2)
+            .map(|(n, e)| (n, e.text.as_str()))
+            .collect();
+        assert_eq!(after, vec![(3, "b")]);
+        assert_eq!(r.events_after(0).count(), 1, "yesterday's are gone");
+        // a restart numbers today's events read back from 1
+        r.close(T + 86_401, 0);
+        let r = Report::open(ReportConfig::default(), files, T + 86_402, 0);
+        let seqs: Vec<u64> = r.events_after(0).map(|(n, _)| n).collect();
+        assert_eq!(seqs.first(), Some(&1));
+        assert_eq!(seqs.len(), r.today().len());
         std::fs::remove_dir_all(d).unwrap();
     }
 

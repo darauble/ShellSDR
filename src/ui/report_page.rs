@@ -217,6 +217,24 @@ fn today_lines(p: &Period, theme: &Theme) -> Vec<Line<'static>> {
         "distinct ground stations heard (live)".to_string(),
     ));
     out.push(row(
+        "NAVTEX messages",
+        g(keys::NAVTEX_MESSAGES).to_string(),
+        gf(keys::NAVTEX_MESSAGES).to_string(),
+        format!(
+            "safety {}, search and rescue {}; free texts {}, repeats {}",
+            g(keys::NAVTEX_SAFETY) + gf(keys::NAVTEX_SAFETY),
+            g(keys::NAVTEX_SAR) + gf(keys::NAVTEX_SAR),
+            g(keys::NAVTEX_TEXTS) + gf(keys::NAVTEX_TEXTS),
+            g(keys::NAVTEX_REPEATS) + gf(keys::NAVTEX_REPEATS)
+        ),
+    ));
+    out.push(row(
+        "NAVTEX stations",
+        seen(keys::NAVTEX_STATIONS),
+        String::new(),
+        "distinct stations heard (live)".to_string(),
+    ));
+    out.push(row(
         "FAX pictures",
         g(keys::FAX_PICTURES).to_string(),
         gf(keys::FAX_PICTURES).to_string(),
@@ -237,6 +255,20 @@ fn today_lines(p: &Period, theme: &Theme) -> Vec<Line<'static>> {
             g(keys::DIGITAL_SWITCHES) + gf(keys::DIGITAL_SWITCHES)
         ),
     ));
+    if g(keys::RTTY_CHARS) + gf(keys::RTTY_CHARS) > 0 {
+        out.push(row(
+            "RTTY characters",
+            g(keys::RTTY_CHARS).to_string(),
+            gf(keys::RTTY_CHARS).to_string(),
+            String::new(),
+        ));
+        out.push(row(
+            "RTTY messages",
+            g(keys::RTTY_MESSAGES).to_string(),
+            gf(keys::RTTY_MESSAGES).to_string(),
+            String::new(),
+        ));
+    }
     out.push(row(
         "Recordings",
         format!("{} files", g(keys::REC_FILES)),
@@ -288,6 +320,12 @@ fn today_lines(p: &Period, theme: &Theme) -> Vec<Line<'static>> {
         if get(keys::HFDL_MESSAGES) > 0 {
             outp.push(format!("{} HFDL msgs", get(keys::HFDL_MESSAGES)));
         }
+        if get(keys::NAVTEX_MESSAGES) > 0 {
+            outp.push(format!("{} NAVTEX msgs", get(keys::NAVTEX_MESSAGES)));
+        }
+        if get(keys::NAVTEX_TEXTS) > 0 {
+            outp.push(format!("{} NAVTEX texts", get(keys::NAVTEX_TEXTS)));
+        }
         if get(keys::FAX_PICTURES) > 0 {
             outp.push(format!("{} fax pictures", get(keys::FAX_PICTURES)));
         }
@@ -296,6 +334,12 @@ fn today_lines(p: &Period, theme: &Theme) -> Vec<Line<'static>> {
         }
         if get(keys::DIGITAL_PICTURES) > 0 {
             outp.push(format!("{} pictures", get(keys::DIGITAL_PICTURES)));
+        }
+        if get(keys::RTTY_MESSAGES) > 0 {
+            outp.push(format!("{} RTTY msgs", get(keys::RTTY_MESSAGES)));
+        }
+        if get(keys::RTTY_CHARS) > 0 {
+            outp.push(format!("{} RTTY chars", get(keys::RTTY_CHARS)));
         }
         if let Some(db) = noise_db(c) {
             outp.push(format!("noise {db:.0} dB"));
@@ -318,6 +362,7 @@ fn today_lines(p: &Period, theme: &Theme) -> Vec<Line<'static>> {
     for (label, key) in [
         ("DSC", keys::DSC_MESSAGES),
         ("HFDL", keys::HFDL_MESSAGES),
+        ("NAVTEX", keys::NAVTEX_MESSAGES),
         ("FAX", keys::FAX_PICTURES),
         ("Digital", keys::DIGITAL_BYTES),
     ] {
@@ -374,13 +419,14 @@ fn table_lines(
     let text = theme.text_style();
     let mut out = vec![Line::from(Span::styled(
         format!(
-            "  {first:<9}{:>10}{:>10}{:>8}{:>8}{:>8}{:>6}{:>8}{:>10}{:>10}{:>10}{:>7}{:>7}",
+            "  {first:<9}{:>10}{:>10}{:>8}{:>8}{:>8}{:>6}{:>8}{:>8}{:>10}{:>10}{:>10}{:>7}{:>7}",
             "Up",
             "Source",
             "DSC",
             "HFDL",
             "Planes",
             "GS",
+            "NAVTEX",
             "FAX",
             "Digital",
             "Rec",
@@ -392,7 +438,7 @@ fn table_lines(
     ))];
     let row = |label: &str, p: &Period| {
         format!(
-            "  {label:<9}{:>10}{:>10}{:>8}{:>8}{:>8}{:>6}{:>8}{:>10}{:>10}{:>10}{:>7}{:>7}",
+            "  {label:<9}{:>10}{:>10}{:>8}{:>8}{:>8}{:>6}{:>8}{:>8}{:>10}{:>10}{:>10}{:>7}{:>7}",
             dur_hm(p.get(keys::TIME_APP) as i64),
             dur_hm(p.get(keys::TIME_SOURCE) as i64),
             output_cell(p, "", keys::DSC_MESSAGES, ""),
@@ -401,6 +447,7 @@ fn table_lines(
                 .map_or("-".to_string(), |n| n.to_string()),
             p.max_of(keys::HFDL_STATIONS)
                 .map_or("-".to_string(), |n| n.to_string()),
+            output_cell(p, "", keys::NAVTEX_MESSAGES, ""),
             output_cell(p, "", keys::FAX_PICTURES, ""),
             output_cell(p, "", keys::DIGITAL_BYTES, ""),
             output_cell(p, "", keys::REC_FILES, ""),
@@ -635,6 +682,7 @@ fn render_settings(
         }
     };
     let files = state.report.as_ref().map(|r| r.files().clone());
+    let mut status_open: (String, String);
     for (i, row) in ReportSetting::ALL.iter().enumerate() {
         if i as u16 >= area.height {
             return;
@@ -700,12 +748,48 @@ fn render_settings(
                 format!("[{}]", if c.hook_hfdl { 'x' } else { ' ' }),
                 "emergency and caution messages",
             ),
+            ReportSetting::HookNavtex => (
+                "  on NAVTEX D",
+                format!("[{}]", if c.hook_navtex { 'x' } else { ' ' }),
+                "search and rescue messages",
+            ),
             ReportSetting::HookHealth => (
                 "  on health",
                 format!("[{}]", if c.hook_health { 'x' } else { ' ' }),
                 "disk, CPU, power, clock, silence, noise floor",
             ),
             ReportSetting::HookTest => ("", "[Test the hook]".to_string(), "runs it once now"),
+            ReportSetting::StatusPage => (
+                "Status page",
+                format!("[{}]", if c.status_page { 'x' } else { ' ' }),
+                "a read-only page for phones (spec 49)",
+            ),
+            ReportSetting::StatusListen => (
+                "  address",
+                format!("[{}]", c.status_listen),
+                "ENTER: change (0.0.0.0 = every network)",
+            ),
+            ReportSetting::StatusToken => (
+                "  token",
+                if c.status_token.is_empty() {
+                    "[(none)]".to_string()
+                } else {
+                    format!("[{}]", c.status_token)
+                },
+                "ENTER: type one; empty = a new random one",
+            ),
+            ReportSetting::StatusOpen => {
+                status_open = if c.status_page {
+                    (state.status_url(), state.status_line().0)
+                } else {
+                    (String::new(), "switch it on first".to_string())
+                };
+                (
+                    "  open on phone",
+                    status_open.0.clone(),
+                    status_open.1.as_str(),
+                )
+            }
         };
         let sel = focused && state.report_ui.setting == i;
         let t = Some(HitTarget::ReportSetting(*row));

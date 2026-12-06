@@ -9,7 +9,5 @@
   "field_selected": "#FFFFFF",
   "editing_fg": "#000000",
   "editing_bg": "#FFFF00",
-  "off_note": "#585858",
-  "spectrum": "#00FFFF",
-  "waterfall": ["#000000", "#005078", "#00C8C8", "#FFFF00", "#FF0000"]
+  "off_note": "#585858"
 }

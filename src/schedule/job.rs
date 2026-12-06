@@ -45,6 +45,17 @@ impl Default for Tuning {
 }
 
 impl Tuning {
+    /// A VFO tuned like this (for its channel's extent).
+    pub fn as_vfo(&self) -> crate::vfo::model::Vfo {
+        let mut v =
+            crate::vfo::model::Vfo::new("job", self.frequency_hz, crate::vfo::model::Mode::Usb);
+        if crate::vfo::types::lookup(&self.vfo_type).is_some() {
+            v.switch_type(&self.vfo_type);
+        }
+        v.set_type_settings(&self.settings);
+        v
+    }
+
     pub fn of(b: &Bookmark) -> Self {
         Self {
             frequency_hz: b.frequency_hz,
@@ -119,6 +130,34 @@ pub enum JobAction {
     /// Only tune, once, at the window's start (e.g. to listen at a set
     /// time); nothing is recorded and the end time is not used.
     Tune,
+    /// Switch its VFO off, once, at the window's start (0.4.38): no
+    /// bookmark, no end, nothing held. Not while the VFO records.
+    Off,
+}
+
+/// What a Record job leaves the radio tuned to when its recording ends
+/// (0.4.11, spec 9b "Then"): stay (as before), the Tune only job that fired
+/// last before it started, or another job of the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum After {
+    /// Stay where the job left the radio (the VFO's own type comes back).
+    #[default]
+    None,
+    /// The Tune only job that fired last before this job's start.
+    PrevTune,
+    /// The job with this id (its bookmark's tuning, not its action).
+    Job(u64),
+}
+
+impl After {
+    /// The job list's mark: nothing, `▲` or `↴`.
+    pub fn mark(self) -> char {
+        match self {
+            After::None => ' ',
+            After::PrevTune => '▲',
+            After::Job(_) => '↴',
+        }
+    }
 }
 
 /// One scheduled job: a recording, or a tune-only job.
@@ -144,6 +183,18 @@ pub struct Job {
     pub rec_type: Option<RecType>,
     /// Mute the VFO's audio while the job runs (restored afterwards).
     pub mute: bool,
+    /// A Record job: what to tune to when it ends (0.4.11). Older files
+    /// lack it: None.
+    pub after: After,
+    /// The VFO it runs on, by name (1.0.0, spec 37.7). Older files lack
+    /// it: Master.
+    pub vfo: String,
+    /// Set the source center when it starts (1.0.0): to `center_hz`, or to
+    /// the bookmark's frequency when that is empty (the rule before 1.0,
+    /// so older files load as `center: true`). Off: the center stays and
+    /// moves only when the bookmark's channel does not fit the span.
+    pub center: bool,
+    pub center_hz: Option<u64>,
 }
 
 impl Default for Job {
@@ -160,15 +211,39 @@ impl Default for Job {
             record_baseband: false,
             rec_type: None,
             mute: false,
+            after: After::None,
+            vfo: MASTER.to_string(),
+            center: true,
+            center_hz: None,
         }
     }
 }
+
+/// The name of a job that switches its VFO off (it has no bookmark).
+pub const TURN_OFF: &str = "Turn off";
+
+/// The VFO a job runs on when its file does not say (spec 37.7).
+pub const MASTER: &str = "Master";
+
+/// `VFO: (own)`: a Record job that makes a VFO of its own for each run
+/// (spec 37.7).
+pub const OWN: &str = "(own)";
 
 impl Job {
     /// Whether the job may fire: switched on and its VFO type usable in
     /// this build (spec 13.8).
     pub fn can_fire(&self) -> bool {
-        self.enabled && self.tuning.usable()
+        self.enabled && (self.turns_off() || self.tuning.usable())
+    }
+
+    /// Whether the job only tunes (Tune only).
+    pub fn tunes(&self) -> bool {
+        self.action == JobAction::Tune
+    }
+
+    /// Whether the job switches its VFO off (0.4.38).
+    pub fn turns_off(&self) -> bool {
+        self.action == JobAction::Off
     }
 
     /// Whether the job records (as opposed to only tuning).
@@ -181,7 +256,7 @@ impl Job {
     pub fn fire_window(&self) -> Window {
         match self.action {
             JobAction::Record => self.window,
-            JobAction::Tune => self.window.first_minute(),
+            JobAction::Tune | JobAction::Off => self.window.first_minute(),
         }
     }
 
@@ -190,15 +265,16 @@ impl Job {
     pub fn time_label(&self, w: &Window) -> String {
         match self.action {
             JobAction::Record => w.time_label(),
-            JobAction::Tune => format!("{:04}", w.start),
+            JobAction::Tune | JobAction::Off => format!("{:04}", w.start),
         }
     }
 
-    /// The job list's action letters: `T` tune only, `N` native, `B`
-    /// baseband, `NB` both.
+    /// The job list's action letters: `T` tune only, `O` turn off, `N`
+    /// native, `B` baseband, `NB` both.
     pub fn kind_label(&self) -> &'static str {
         match (self.action, self.record_native, self.record_baseband) {
             (JobAction::Tune, _, _) => "T",
+            (JobAction::Off, _, _) => "O",
             (JobAction::Record, true, true) => "NB",
             (JobAction::Record, false, true) => "B",
             (JobAction::Record, _, _) => "N",
@@ -215,9 +291,51 @@ impl Job {
         }
     }
 
-    /// The job's name (its bookmark's name).
+    /// Whether it runs on a VFO of its own (spec 37.7).
+    pub fn is_own(&self) -> bool {
+        self.vfo == OWN
+    }
+
+    /// The planner's lane: its VFO's name, or `(own) <id>` for a job with
+    /// a VFO of its own (each such job is a lane by itself).
+    pub fn lane(&self) -> String {
+        if self.is_own() {
+            own_lane(self.id)
+        } else {
+            self.vfo.clone()
+        }
+    }
+
+    /// What it tunes to when it ends: a Tune only job has no end, and a job
+    /// with its own VFO leaves nothing (the VFO goes).
+    pub fn after(&self) -> After {
+        if self.records() && !self.is_own() {
+            self.after
+        } else {
+            After::None
+        }
+    }
+
+    /// Whether it needs a 1.0 build: another VFO than Master, or a center
+    /// rule other than the bookmark's frequency (spec 37.9).
+    pub fn needs_multi_vfo(&self) -> bool {
+        self.vfo != MASTER || !self.center || self.center_hz.is_some() || self.turns_off()
+    }
+
+    /// The center it sets when it starts: Some(hz) to set (the fixed one or
+    /// the bookmark's frequency), None to keep the center (`center` off).
+    pub fn wanted_center(&self, bookmark_hz: u64) -> Option<u64> {
+        self.center.then(|| self.center_hz.unwrap_or(bookmark_hz))
+    }
+
+    /// The job's name (its bookmark's name; `Turn off` for a job that
+    /// switches its VFO off).
     pub fn name(&self) -> &str {
-        &self.bookmark.name
+        if self.turns_off() {
+            TURN_OFF
+        } else {
+            &self.bookmark.name
+        }
     }
 
     /// The job's bookmark in `store`, if it still exists.
@@ -235,6 +353,16 @@ impl Job {
             .map(Tuning::of)
             .unwrap_or_else(|| self.tuning.clone())
     }
+}
+
+/// The lane of job `id`'s own VFO.
+pub fn own_lane(id: u64) -> String {
+    format!("{OWN} {id}")
+}
+
+/// The job whose own VFO lane `lane` is, if it is one.
+pub fn own_lane_job(lane: &str) -> Option<u64> {
+    lane.strip_prefix(OWN)?.strip_prefix(' ')?.parse().ok()
 }
 
 #[cfg(test)]

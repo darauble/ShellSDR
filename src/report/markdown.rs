@@ -71,6 +71,23 @@ pub fn day_report(profile: &str, day: &str, p: &Period, events: &[Event], clock:
         md += &format!("| HFDL ground stations received | {n} | |\n");
     }
     md += &format!(
+        "| NAVTEX messages (search and rescue {}, safety {}) | {} | {} |\n",
+        g(keys::NAVTEX_SAR),
+        g(keys::NAVTEX_SAFETY),
+        g(keys::NAVTEX_MESSAGES),
+        gf(keys::NAVTEX_MESSAGES)
+    );
+    if g(keys::NAVTEX_TEXTS) + gf(keys::NAVTEX_TEXTS) > 0 {
+        md += &format!(
+            "| NAVTEX free texts | {} | {} |\n",
+            g(keys::NAVTEX_TEXTS),
+            gf(keys::NAVTEX_TEXTS)
+        );
+    }
+    if let Some(n) = p.max_of(keys::NAVTEX_STATIONS) {
+        md += &format!("| NAVTEX stations received | {n} | |\n");
+    }
+    md += &format!(
         "| FAX pictures | {} | {} |\n",
         g(keys::FAX_PICTURES),
         gf(keys::FAX_PICTURES)
@@ -82,6 +99,15 @@ pub fn day_report(profile: &str, day: &str, p: &Period, events: &[Event], clock:
         g(keys::DIGITAL_PICTURES),
         gf(keys::DIGITAL_PICTURES)
     );
+    if g(keys::RTTY_CHARS) + gf(keys::RTTY_CHARS) > 0 {
+        md += &format!(
+            "| RTTY characters | {} | {} |\n| RTTY messages | {} | {} |\n",
+            g(keys::RTTY_CHARS),
+            gf(keys::RTTY_CHARS),
+            g(keys::RTTY_MESSAGES),
+            gf(keys::RTTY_MESSAGES)
+        );
+    }
     md += &format!(
         "| Recordings | {} files, {} | |\n| Scheduled jobs | {} run, {} skipped | |\n\n",
         g(keys::REC_FILES),
@@ -100,6 +126,8 @@ pub fn day_report(profile: &str, day: &str, p: &Period, events: &[Event], clock:
             for (k, unit) in [
                 (keys::DSC_MESSAGES, " messages"),
                 (keys::HFDL_MESSAGES, " HFDL messages"),
+                (keys::NAVTEX_MESSAGES, " NAVTEX messages"),
+                (keys::NAVTEX_TEXTS, " NAVTEX texts"),
                 (keys::FAX_PICTURES, " fax pictures"),
                 (keys::DIGITAL_PICTURES, " pictures"),
             ] {
@@ -205,6 +233,10 @@ mod tests {
         d.count(&at, keys::HFDL_MESSAGES, 120);
         d.count(&at, "hfdl.emergency", 1);
         d.maximum_apart(&at, keys::HFDL_AIRCRAFT, 41, 41);
+        d.count(&at, keys::NAVTEX_MESSAGES, 30);
+        d.count(&at, keys::NAVTEX_SAR, 1);
+        d.count(&at, keys::NAVTEX_SAFETY, 12);
+        d.maximum_apart(&at, keys::NAVTEX_STATIONS, 4, 4);
         d.count(&at, keys::TIME_APP, 3600);
         d.count_station(&at, "DSC 2", keys::STATION_TIME, 600);
         d.count_station(&at, "DSC 2", keys::DSC_MESSAGES, 380);
@@ -235,6 +267,9 @@ mod tests {
         assert!(md.contains("| DSC messages (distress 2, urgency 0) | 412 | 0 |"));
         assert!(md.contains("| HFDL messages (emergency 1, caution 0) | 120 | 0 |"));
         assert!(md.contains("| HFDL planes seen | 41 | |"));
+        assert!(md.contains("| NAVTEX messages (search and rescue 1, safety 12) | 30 | 0 |"));
+        assert!(md.contains("| NAVTEX stations received | 4 | |"));
+        assert!(!md.contains("NAVTEX free texts"), "none counted");
         assert!(!md.contains("ground stations received"), "none counted");
         assert!(md.contains("| DSC 2 | 0:10:00 | 380 messages |  |"));
         assert!(md.contains("![FAX](</r/fax 1.png>)"), "{md}");

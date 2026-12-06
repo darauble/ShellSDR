@@ -15,7 +15,6 @@ use super::wire::{Codec, Frame, Msg, PROTO, RemoteInput, StartReq, read_frame, w
 use crate::engine::{Command, EngineConfig, EngineHandle, Event, RecTaps};
 use crate::record::recorder::RecSink;
 use crate::source::Capabilities;
-use crate::vfo::types::DataItem;
 
 /// How long a connection or a request may take.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -290,6 +289,7 @@ impl RemoteEngine {
                 spectrum_bins: SPECTRUM_BINS,
                 codec,
                 bitrate: target.bitrate,
+                vfo_name: cfg.vfo_name.clone(),
             },
         })?;
         let codec = match c.wait(START_TIMEOUT, |m| {
@@ -375,7 +375,17 @@ impl RemoteEngine {
                             }
                             Frame::Spectrum(s) => push(Event::Spectrum(s)),
                             Frame::View(v) => push(Event::View(v)),
-                            Frame::Data { pos, items } => push(Event::Data { pos, items }),
+                            Frame::Data { pos, items } => push(Event::Data {
+                                pos,
+                                vfo: None,
+                                items,
+                            }),
+                            Frame::DataVfo { vfo, pos, items } => push(Event::Data {
+                                pos,
+                                vfo: Some(vfo),
+                                items,
+                            }),
+                            Frame::Control(Msg::Meters { meters }) => push(Event::Meters(meters)),
                             Frame::Control(Msg::Stats { stats }) => push(Event::Stats(stats)),
                             Frame::Control(Msg::Meter { meter }) => push(Event::Meter(meter)),
                             Frame::Control(Msg::Notice { text }) => push(Event::Notice(text)),
@@ -447,11 +457,24 @@ impl EngineHandle for RemoteEngine {
             Command::SetVolume(v) => self
                 .volume
                 .store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed),
+            // An older server runs the active VFO only (spec 37.9).
+            Command::SetMix { .. } if !self.link.multi_vfo() => {
+                if !self.link.one_vfo.swap(true, Ordering::Relaxed)
+                    && let Ok(mut i) = self.inbox.lock()
+                {
+                    i.push(Event::Notice(format!(
+                        "Server {}: one VFO (the active one)",
+                        self.link.server_version
+                    )));
+                }
+            }
             cmd => self.send(Msg::Cmd { cmd }),
         }
     }
 
-    fn record(&self, taps: RecTaps) {
+    fn record(&self, _vfo: &str, taps: RecTaps) {
+        // Only the active VFO records over the network (the app sees to
+        // it): the audio received is its.
         // The native recording is the audio as received; a baseband needs
         // the IQ, which stays on the server.
         if taps.baseband.is_some()
@@ -493,7 +516,7 @@ impl EngineHandle for RemoteEngine {
             .unwrap_or_default()
     }
 
-    fn stop(mut self: Box<Self>) -> Vec<DataItem> {
+    fn stop(mut self: Box<Self>) -> Vec<crate::engine::DataBatch> {
         self.quitting.store(true, Ordering::Relaxed);
         self.send(Msg::Stop);
         if let Ok(w) = self.w.lock() {
@@ -507,9 +530,9 @@ impl EngineHandle for RemoteEngine {
         }
         self.poll()
             .into_iter()
-            .flat_map(|e| match e {
-                Event::Data { items, .. } => items,
-                _ => Vec::new(),
+            .filter_map(|e| match e {
+                Event::Data { vfo, items, .. } => Some((vfo, items)),
+                _ => None,
             })
             .collect()
     }
@@ -524,6 +547,8 @@ pub(super) struct LinkAudio {
     /// The bit rate last asked for (0: PCM).
     asked: AtomicU32,
     label: Mutex<String>,
+    /// Several VFOs were asked of a server that runs one.
+    one_vfo: AtomicBool,
 }
 
 impl LinkAudio {
@@ -533,7 +558,13 @@ impl LinkAudio {
             server_version: info.version.clone(),
             asked: AtomicU32::new(asked),
             label: Mutex::new(String::new()),
+            one_vfo: AtomicBool::new(false),
         }
+    }
+
+    /// Whether the server runs several VFOs (`wire::multi_vfo`).
+    pub(super) fn multi_vfo(&self) -> bool {
+        super::wire::multi_vfo(&self.server_version)
     }
 
     /// The codec to ask for at `bitrate` (and remember it was asked).
@@ -561,7 +592,12 @@ impl LinkAudio {
     }
 
     pub(super) fn label(&self) -> String {
-        self.label.lock().map(|l| l.clone()).unwrap_or_default()
+        let l = self.label.lock().map(|l| l.clone()).unwrap_or_default();
+        if self.one_vfo.load(Ordering::Relaxed) {
+            format!("{l}; server {}: one VFO", self.server_version)
+        } else {
+            l
+        }
     }
 
     /// The message changing the audio to `bitrate`, unless the server is
@@ -661,11 +697,13 @@ mod tests {
         i.push(Event::Spectrum(vec![1.0]));
         i.push(Event::Data {
             pos: 0,
+            vfo: None,
             items: Vec::new(),
         });
         i.push(Event::Spectrum(vec![2.0]));
         i.push(Event::Data {
             pos: 1,
+            vfo: None,
             items: Vec::new(),
         });
         assert_eq!(i.events.len(), 3, "data is never dropped");

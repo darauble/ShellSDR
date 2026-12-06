@@ -65,8 +65,15 @@ impl ListView {
         }
         let want = self.selected.unwrap_or_default();
         if self.selected_row().is_none() {
+            // The nearest in time on either side (the earlier on a tie).
             let p = self.visible.partition_point(|&i| self.key_of(i) < want);
-            let i = self.visible[p.min(self.visible.len() - 1)];
+            let after = self.visible.get(p).copied();
+            let before = p.checked_sub(1).map(|q| self.visible[q]);
+            let i = match (before, after) {
+                (Some(b), Some(a)) if self.key_of(a).0 - want.0 < want.0 - self.key_of(b).0 => a,
+                (Some(b), _) => b,
+                (None, a) => a.unwrap_or(last),
+            };
             self.selected = Some(self.key_of(i));
         }
     }
@@ -324,6 +331,25 @@ mod tests {
         assert_eq!(seq(&v), Some(2));
         v.set_distress_only(false);
         assert_eq!(seq(&v), Some(2));
+    }
+
+    #[test]
+    fn a_hidden_selection_moves_to_the_nearer_side_the_earlier_on_a_tie() {
+        let mut v = ListView::new();
+        let list = vec![
+            entry(1, 200, &DISTRESS),
+            entry(2, 300, &SAFETY),
+            entry(3, 380, &SAFETY),
+            entry(4, 400, &DISTRESS),
+        ];
+        v.update(snap(list, 1));
+        v.select_row(2);
+        v.set_distress_only(true);
+        assert_eq!(seq(&v), Some(4), "380 is nearer to 400 than to 200");
+        v.set_distress_only(false);
+        v.select_row(1);
+        v.set_distress_only(true);
+        assert_eq!(seq(&v), Some(1), "300 is as near to both");
     }
 
     #[test]

@@ -14,11 +14,25 @@ use std::path::PathBuf;
 use crate::app::{AppState, PopupTarget, RunState};
 use crate::freq::FreqEntry;
 use crate::schedule::editor::{SchedEditorOutcome, ScheduleEditor};
-use crate::schedule::job::{Job, JobAction};
+use crate::schedule::job::{Job, JobAction, OWN};
 use crate::schedule::module::{SchedRequest, ScheduleModule};
 use crate::schedule::planner::{Effect, Inputs, JobState, Wait};
 use crate::schedule::window::weekday_of_day;
 use crate::ui::popup::ListPopup;
+
+/// The scheduler's tuning in effect (0.4.11): the job whose bookmark it set
+/// by a Tune only fire, a "Then" or a resume, while the VFO stays on it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SchedTuned {
+    pub job_id: u64,
+    /// When it was set (Unix seconds).
+    pub since: u64,
+    /// The Record job it was set after ("Then"), if any.
+    pub after: Option<String>,
+    /// The VFO as it was set: a retune or another type ends it.
+    pub frequency_hz: u64,
+    pub vfo_type: String,
+}
 
 impl AppState {
     // ── Persistence ──────────────────────────────────────────────────────
@@ -65,10 +79,112 @@ impl AppState {
 
     /// The app's switches as the planner sees them.
     pub fn sched_inputs(&self) -> Inputs {
+        let vfos = self.radio.vfos();
         Inputs {
             now: self.now_secs,
             running: self.run == RunState::Running,
-            recording: self.radio.active().recording,
+            recording: vfos
+                .iter()
+                .filter(|v| v.recording || self.sched_holds(v))
+                .map(sched_lane_of)
+                .collect(),
+            vfos: vfos.iter().map(sched_lane_of).collect(),
+            free: crate::vfo::radio::MAX_VFOS.saturating_sub(vfos.len()),
+        }
+    }
+
+    /// Whether a Record job runs on `v` without a recording switched on: a
+    /// type that always writes its messages (DSC, HFDL, NAVTEX) and no
+    /// baseband only holds the tuning for its window (spec 14.7). It runs
+    /// while the VFO keeps the job's type; the user ends it by changing the
+    /// type (or removing a job's own VFO). Without this the planner took
+    /// the missing recording for the user's Stop and skipped the job a
+    /// minute after it started.
+    fn sched_holds(&self, v: &crate::vfo::model::Vfo) -> bool {
+        let sch = &self.schedule.scheduler;
+        let Some(id) = sch.current_on(&sched_lane_of(v)) else {
+            return false;
+        };
+        sch.jobs.iter().find(|j| j.id == id).is_some_and(|j| {
+            j.records()
+                && !j.record_baseband
+                && v.vfo_type == j.tuning.vfo_type
+                && crate::vfo::types::usable(&j.tuning.vfo_type)
+                    .is_some_and(|t| t.native_always_on())
+        })
+    }
+
+    /// The VFO of planner lane `lane`: a VFO's name, or a job's own VFO.
+    pub fn sched_vfo_index(&self, lane: &str) -> Option<usize> {
+        match crate::schedule::job::own_lane_job(lane) {
+            Some(id) => self.radio.job_vfo(id),
+            None => self.radio.index_of(lane),
+        }
+    }
+
+    /// The VFO job `job` runs on now: its VFO, or its own VFO while it
+    /// runs.
+    pub fn sched_job_vfo(&self, job: &Job) -> Option<usize> {
+        self.sched_vfo_index(&job.lane())
+    }
+
+    /// `2 DSC 8M`, `(own)` for a job's own VFO not made, `DSC 8M (gone)`.
+    pub fn sched_job_vfo_label(&self, job: &Job) -> String {
+        match self.sched_job_vfo(job) {
+            Some(i) => format!("{} {}", i + 1, self.radio.vfos()[i].name),
+            None if job.is_own() => OWN.to_string(),
+            None => format!("{} (gone)", job.vfo),
+        }
+    }
+
+    /// Remove the VFOs made for jobs whose run is over (the window ended,
+    /// the user stopped it, the scheduler was switched off or the list
+    /// deactivated).
+    fn sched_drop_own_vfos(&mut self) {
+        let running = self.schedule.scheduler.current_jobs();
+        while let Some(i) = self
+            .radio
+            .vfos()
+            .iter()
+            .position(|v| v.job.is_some_and(|id| !running.contains(&id)))
+        {
+            self.remove_vfo_now(i);
+        }
+    }
+
+    /// The center job `job` would set when it starts, when that moves it
+    /// (spec 37.7): its fixed center or its bookmark's frequency with
+    /// `center` on; off, the bookmark's frequency only when its channel is
+    /// outside the span.
+    pub fn sched_center_for(&self, job: &Job) -> Option<u64> {
+        // A Turn off job never moves the center.
+        if job.turns_off() {
+            return None;
+        }
+        let t = job.resolve_tuning(&self.bookmarks.store);
+        let (lo, hi) = self.freq_band();
+        let hz = t.frequency_hz.clamp(lo, hi);
+        let now = self.center_hz();
+        let rate = self.display_span_hz();
+        let wanted = job.wanted_center(hz).or_else(|| {
+            let outside = (hz as f64 - now as f64).abs() > 0.45 * rate;
+            outside.then_some(hz)
+        })?;
+        // The center follows unless it is locked to a playing file.
+        let (clo, chi) = self.center_band();
+        let c = wanted.clamp(clo, chi);
+        (c != now).then_some(c)
+    }
+
+    /// `N name`: a VFO (or a planner lane) as the scheduler's messages
+    /// name it; `(own)` for a job's own VFO not made yet.
+    pub fn sched_vfo_label(&self, name: &str) -> String {
+        match self.sched_vfo_index(name) {
+            Some(i) => format!("{} {}", i + 1, self.radio.vfos()[i].name),
+            None if crate::schedule::job::own_lane_job(name).is_some() => {
+                crate::schedule::job::OWN.to_string()
+            }
+            None => name.to_string(),
         }
     }
 
@@ -77,25 +193,97 @@ impl AppState {
     /// Tune job that fired last is applied again, starting the source with
     /// Auto start/stop.
     fn sched_resume(&mut self, now: u64) {
+        for r in self.schedule.scheduler.resume(now) {
+            self.sched_resume_one(r);
+        }
+    }
+
+    /// Restore one VFO's tuning in effect.
+    fn sched_resume_one(&mut self, r: crate::schedule::planner::Resumed) {
         use crate::report::model::{Category, Level};
-        let Some((job, at)) = self.schedule.scheduler.resume(now) else {
-            return;
-        };
+        let (job, at) = (r.job, r.at);
         // A Tune job never retunes a running recording (spec 9b).
-        if self.radio.active().recording {
+        if self
+            .radio
+            .vfos()
+            .iter()
+            .find(|v| v.name == job.vfo)
+            .is_none_or(|v| v.recording)
+        {
             return;
         }
         if self.schedule.scheduler.auto_source && self.run != RunState::Running {
             self.run = RunState::Running;
         }
         let when = self.sched_when(at);
+        let how = match &r.after {
+            Some(a) => format!("after {a}"),
+            None => "Tune only".to_string(),
+        };
         self.report_event(
             Level::Info,
             Category::Sched,
-            format!("Resumed {} (Tune only, from {when})", job.name()),
+            format!("Resumed {} ({how}, from {when})", job.name()),
             None,
         );
-        self.start_job(&job);
+        self.tune_to_job(&job, at, r.after);
+    }
+
+    /// Apply `job`'s tuning as a Tune only job does (its action and mute
+    /// are not used) and mark it as the tuning in effect.
+    fn tune_to_job(&mut self, job: &Job, at: u64, after: Option<String>) {
+        let tune = Job {
+            action: JobAction::Tune,
+            mute: false,
+            ..job.clone()
+        };
+        self.start_job(&tune);
+        if let Some(i) = self.radio.index_of(&job.vfo) {
+            self.with_vfo(i, |s| s.mark_tuned(job.id, at, after));
+        }
+    }
+
+    /// Remember the tuning just set as the one in effect.
+    fn mark_tuned(&mut self, job_id: u64, since: u64, after: Option<String>) {
+        let v = self.radio.active();
+        self.sched_tuned = Some(SchedTuned {
+            job_id,
+            since,
+            after,
+            frequency_hz: v.frequency_hz,
+            vfo_type: v.vfo_type.clone(),
+        });
+    }
+
+    /// The scheduler's tuning in effect on the active VFO: set by it and
+    /// the VFO still on it, with no job recording on it.
+    pub fn sched_tuned(&self) -> Option<&SchedTuned> {
+        self.sched_tuned_on(&self.radio.active().name)
+    }
+
+    /// The scheduler's tuning in effect on VFO `name` (spec 37.7: per VFO).
+    pub fn sched_tuned_on(&self, name: &str) -> Option<&SchedTuned> {
+        let v = self.radio.vfos().iter().find(|v| v.name == name)?;
+        let t = if *name == self.radio.active().name {
+            self.sched_tuned.as_ref()
+        } else {
+            self.parked.sched_tuned(name)
+        }?;
+        (self.schedule.scheduler.enabled
+            && self.schedule.scheduler.current_on(name).is_none()
+            && v.frequency_hz == t.frequency_hz
+            && v.vfo_type == t.vfo_type)
+            .then_some(t)
+    }
+
+    /// Whether job `idx` of the list shown is the tuning in effect on its
+    /// VFO.
+    pub fn sched_is_tuned(&self, idx: usize) -> bool {
+        self.schedule.viewing_active()
+            && self.schedule.jobs().get(idx).is_some_and(|j| {
+                self.sched_tuned_on(&j.vfo)
+                    .is_some_and(|t| t.job_id == j.id)
+            })
     }
 
     /// One scheduler step at `now` (Unix seconds).
@@ -104,7 +292,36 @@ impl AppState {
         if self.schedule.take_resume() {
             self.sched_resume(now);
         }
-        let fx = self.schedule.scheduler.tick(self.sched_inputs());
+        let inp = self.sched_inputs();
+        // The center hold (spec 37.7): the centers the jobs would set, and
+        // the VFOs as they are now, for the planner's fit test.
+        let targets: Vec<(u64, Option<u64>)> = self
+            .schedule
+            .scheduler
+            .jobs
+            .iter()
+            .map(|j| (j.id, self.sched_center_for(j)))
+            .collect();
+        let vfos: Vec<crate::vfo::model::Vfo> = self.radio.vfos().to_vec();
+        let rate = self.display_span_hz();
+        let held = |job: &Job, holders: &[crate::schedule::planner::Held]| -> Option<String> {
+            let c = targets.iter().find(|(id, _)| *id == job.id)?.1?;
+            holders.iter().find_map(|(lane, by)| {
+                let (n, v) = vfos
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| sched_lane_of(v) == *lane)?;
+                if v.in_span(c, rate) {
+                    return None;
+                }
+                let name = &v.name;
+                Some(match by {
+                    Some(j) => format!("{j} on {} {name}", n + 1),
+                    None => format!("a recording on {} {name}", n + 1),
+                })
+            })
+        };
+        let fx = self.schedule.scheduler.tick_with(&inp, &held);
         for e in fx {
             match e {
                 Effect::StartSource => self.run = RunState::Running,
@@ -114,6 +331,7 @@ impl AppState {
                     self.report_count(keys::SCHED_RUNS, 1);
                     let what = match job.action {
                         JobAction::Tune => "Tune only".to_string(),
+                        JobAction::Off => "Turn off".to_string(),
                         JobAction::Record => {
                             let mut o = Vec::new();
                             if job.record_native {
@@ -125,50 +343,171 @@ impl AppState {
                             format!("Record {}", o.join(" + "))
                         }
                     };
+                    // A job with a VFO of its own makes it now (spec 37.7).
+                    if job.is_own() && self.radio.job_vfo(job.id).is_none() {
+                        let t = job.resolve_tuning(&self.bookmarks.store);
+                        if let Err(e) = self.radio.add_job_vfo(job.name(), job.id, t.frequency_hz) {
+                            log::warn!("job {}: {e}", job.name());
+                            continue;
+                        }
+                        // Nobody may be at the radio: the log says it.
+                        if self.run == RunState::Running && self.dsp_load > AppState::VFO_LOAD_WARN
+                        {
+                            use crate::report::model::{Category, Level};
+                            self.report_event(
+                                Level::Warning,
+                                Category::Sched,
+                                format!(
+                                    "{}'s own VFO added at DSP load {:.0}%",
+                                    job.name(),
+                                    self.dsp_load * 100.0
+                                ),
+                                None,
+                            );
+                        }
+                    }
+                    let on = if self.radio.vfos().len() > 1 {
+                        format!(" on {}", self.sched_vfo_label(&job.lane()))
+                    } else {
+                        String::new()
+                    };
                     self.report_event(
                         Level::Info,
                         Category::Sched,
-                        format!("Started {} ({what}, {})", job.name(), job.tuning.vfo_type),
+                        format!(
+                            "Started {}{on} ({what}, {})",
+                            job.name(),
+                            job.tuning.vfo_type
+                        ),
                         None,
                     );
                     self.start_job(&job);
-                }
-                Effect::StopJob(action) => {
-                    if action == JobAction::Record {
-                        self.radio.stop_recording();
+                    if let Some(i) = self.sched_vfo_index(&job.lane()) {
+                        self.with_vfo(i, |s| {
+                            if job.records() {
+                                s.sched_tuned = None;
+                            } else {
+                                s.mark_tuned(job.id, now, None);
+                            }
+                        });
                     }
+                }
+                Effect::StopJob(action, vfo) => {
+                    if action == JobAction::Record
+                        && let Some(i) = self.sched_vfo_index(&vfo)
+                    {
+                        self.with_vfo(i, |s| s.radio.stop_recording());
+                    }
+                }
+                Effect::Then(job, after) => {
+                    use crate::report::model::{Category, Level};
+                    self.report_event(
+                        Level::Info,
+                        Category::Sched,
+                        format!(
+                            "Then {} (after {after}, {})",
+                            job.name(),
+                            job.tuning.vfo_type
+                        ),
+                        None,
+                    );
+                    self.tune_to_job(&job, now, Some(after));
+                }
+                Effect::TurnOff(job) => self.sched_turn_off(&job),
+                Effect::Missed(job, why) => {
+                    use crate::report::model::{Category, Level};
+                    let on = self.sched_vfo_label(&job.lane());
+                    self.report_event(
+                        Level::Warning,
+                        Category::Sched,
+                        format!("Missed {} on {on}: center held by {why}", job.name()),
+                        None,
+                    );
                 }
             }
         }
-        if self.schedule.scheduler.current_job().is_none() {
-            // Once no job runs, give the VFO its own mute and recorder type
-            // back.
-            if let Some(m) = self.sched_prev_muted.take() {
-                self.radio.set_muted(m);
+        self.sched_drop_own_vfos();
+        // Once no job runs on a VFO, give it its own mute, recorder choice
+        // and type back.
+        for i in 0..self.radio.vfos().len() {
+            let name = self.radio.vfos()[i].name.clone();
+            if self.schedule.scheduler.current_on(&name).is_some() {
+                continue;
             }
-            if !self.radio.active().recording
-                && let Some(t) = self.sched_prev_rec.take()
-            {
-                self.radio.set_rec_choice(t);
-            }
-            if !self.radio.active().recording
-                && let Some(t) = self.sched_prev_type.take()
-            {
-                self.radio.set_type(&t);
-            }
+            self.with_vfo(i, |s| {
+                if let Some(m) = s.sched_prev_muted.take() {
+                    s.radio.set_muted(m);
+                }
+                if !s.radio.active().recording
+                    && let Some(t) = s.sched_prev_rec.take()
+                {
+                    s.radio.set_rec_choice(t);
+                }
+                if !s.radio.active().recording
+                    && let Some(t) = s.sched_prev_type.take()
+                {
+                    s.radio.set_type(&t);
+                }
+                if !s.radio.active().recording && std::mem::take(&mut s.sched_prev_disabled) {
+                    s.radio.set_enabled(i, false);
+                }
+            });
         }
     }
 
-    /// Tune the Master VFO to the job's bookmark (center and VFO on its
-    /// frequency, its mode and settings), apply the job's mute, and start
-    /// recording for a Record job.
-    // NOTE(step 6): with one VFO the active VFO is Master; target Master
-    // explicitly once secondary VFOs exist.
+    /// A Turn off job fired (0.4.38): switch its VFO off, unless it records
+    /// (the planner does not fire it then) or is off already.
+    fn sched_turn_off(&mut self, job: &Job) {
+        use crate::report::model::{Category, Level, keys};
+        let Some(i) = self.sched_vfo_index(&job.lane()) else {
+            return;
+        };
+        let v = &self.radio.vfos()[i];
+        if !v.enabled || v.recording {
+            return;
+        }
+        self.report_count(keys::SCHED_RUNS, 1);
+        let on = self.sched_vfo_label(&job.lane());
+        self.radio.set_enabled(i, false);
+        self.report_event(
+            Level::Info,
+            Category::Sched,
+            format!("Turned off {on}"),
+            None,
+        );
+    }
+
+    /// Start `job` on its VFO: the center as the job wants it (spec 37.7),
+    /// then its VFO tuned to the bookmark (type, settings, frequency), the
+    /// job's mute, and recording for a Record job.
     fn start_job(&mut self, job: &Job) {
-        let t = job.resolve_tuning(&self.bookmarks.store);
+        let Some(i) = self.sched_vfo_index(&job.lane()) else {
+            return;
+        };
         if self.global_editing {
             self.global_editing = false;
             self.center_freq.cancel();
+        }
+        if let Some(center) = self.sched_center_for(job) {
+            let old = self.center_hz();
+            self.center_freq = FreqEntry::new(center);
+            let rate = self.display_span_hz();
+            self.radio.center_moved(old, center, rate);
+        }
+        self.with_vfo(i, |s| s.start_job_on_vfo(job));
+    }
+
+    /// Tune the active VFO (the job's, lent by `with_vfo`) to the job's
+    /// bookmark, apply the job's mute, and start recording for a Record
+    /// job.
+    fn start_job_on_vfo(&mut self, job: &Job) {
+        let t = job.resolve_tuning(&self.bookmarks.store);
+        // A disabled VFO is enabled for the run (spec 37.7): a Record job
+        // disables it again when it ends, a Tune only job has no end.
+        let i = self.radio.active_index();
+        if !self.radio.active().enabled {
+            self.radio.set_enabled(i, true);
+            self.sched_prev_disabled = job.records();
         }
         // The bookmark's type for the run (spec 13.8): the VFO's own type is
         // restored when no job runs any more.
@@ -181,14 +520,6 @@ impl AppState {
         }
         let (lo, hi) = self.freq_band();
         let hz = t.frequency_hz.clamp(lo, hi);
-        let old = self.center_hz();
-        // The center follows unless it is locked to a playing file.
-        let (clo, chi) = self.center_band();
-        let center = hz.clamp(clo, chi);
-        if center != old {
-            self.center_freq = FreqEntry::new(center);
-            self.radio.reproject_to_center(old, center);
-        }
         self.radio.active_mut_freq(hz);
         // Back-to-back jobs: keep the mute and type from before the first.
         if job.mute {
@@ -213,6 +544,8 @@ impl AppState {
                 self.sched_prev_rec.get_or_insert(prev);
                 self.rec_error = None;
             }
+            // Never started as a job: the planner turns the VFO off.
+            JobAction::Off => {}
             JobAction::Tune => {
                 // Tune only has no end (spec 14.7): its type is not restored.
                 self.sched_prev_type = None;
@@ -222,6 +555,13 @@ impl AppState {
                     self.radio.set_rec_choice(t);
                 }
             }
+        }
+        // A job's own VFO goes when the job ends: nothing to restore.
+        if self.radio.active().job.is_some() {
+            self.sched_prev_rec = None;
+            self.sched_prev_type = None;
+            self.sched_prev_muted = None;
+            self.sched_prev_disabled = false;
         }
     }
 
@@ -233,21 +573,26 @@ impl AppState {
             SchedRequest::None => {}
             SchedRequest::OpenPage => self.open_page(crate::ui::page::WorkOwner::Schedule),
             SchedRequest::Add => {
-                self.sched_editor = Some(ScheduleEditor::new_add(
-                    self.schedule.local_time,
-                    self.utc_offset_min,
-                ));
+                let mut ed = ScheduleEditor::new_add(self.schedule.local_time, self.utc_offset_min);
+                ed.after_jobs = self.sched_after_jobs(None);
+                // a new job takes the active VFO (spec 37.7)
+                ed.vfo = self.radio.active().name.clone();
+                ed.vfos = self.sched_vfo_choices();
+                self.sched_editor = Some(ed);
                 // A bookmark is required: offer the picker at once.
                 self.open_sched_bookmark_picker();
             }
             SchedRequest::Edit(i) => {
                 if let Some(job) = self.schedule.jobs().get(i) {
-                    self.sched_editor = Some(ScheduleEditor::new_edit(
+                    let mut ed = ScheduleEditor::new_edit(
                         i,
                         job,
                         self.schedule.local_time,
                         self.utc_offset_min,
-                    ));
+                    );
+                    ed.after_jobs = self.sched_after_jobs(Some(job.id));
+                    ed.vfos = self.sched_vfo_choices();
+                    self.sched_editor = Some(ed);
                 }
             }
             SchedRequest::Move(i) => {
@@ -336,6 +681,12 @@ impl AppState {
                     );
                     ed.original = None;
                     ed.title = "Copy scheduled job".to_string();
+                    ed.after_jobs = self.sched_after_jobs(None);
+                    ed.vfos = self.sched_vfo_choices();
+                    // a copy is often for another VFO: start on its row
+                    if ed.vfos.len() > 1 {
+                        ed.select_field(crate::schedule::editor::SchedEditorField::Vfo);
+                    }
                     self.sched_editor = Some(ed);
                 }
             }
@@ -353,52 +704,116 @@ impl AppState {
         }
     }
 
-    /// Open the bookmark picker for the schedule editor: every bookmark of
-    /// every list, "List: Name (kHz)", the editor's current one (or the
-    /// bookmark selected in the Bookmarks module) highlighted.
+    /// The jobs a "Then" may name: the list shown's, but `exclude` (the
+    /// job edited), as "1400 DSC 4" in the module's clock.
+    fn sched_after_jobs(&self, exclude: Option<u64>) -> Vec<(u64, String)> {
+        self.schedule
+            .jobs()
+            .iter()
+            .filter(|j| Some(j.id) != exclude && !j.turns_off())
+            .map(|j| {
+                let w = if self.schedule.local_time {
+                    j.window.shifted(self.utc_offset_min)
+                } else {
+                    j.window
+                };
+                (j.id, format!("{} {}", j.time_label(&w), j.name()))
+            })
+            .collect()
+    }
+
+    /// Open the bookmark picker for the schedule editor on one list (0.4.42):
+    /// the list of the editor's bookmark, else the Bookmarks module's list,
+    /// else the first with bookmarks.
     pub fn open_sched_bookmark_picker(&mut self) {
         let Some(ed) = &mut self.sched_editor else {
             return;
         };
         let store = &self.bookmarks.store;
-        let mut pick = Vec::new();
-        let mut items = Vec::new();
-        for (l, list) in store.lists.iter().enumerate() {
-            for (i, b) in list.bookmarks.iter().enumerate() {
-                pick.push((l, i));
-                items.push(format!(
-                    "{}: {} ({} kHz)",
-                    list.name,
-                    b.name,
-                    crate::ui::bookmark_view::khz_label(b.frequency_hz)
-                ));
-            }
-        }
-        if items.is_empty() {
+        if store.lists.iter().all(|l| l.bookmarks.is_empty()) {
             ed.error = Some("No bookmarks: add one in Bookmarks first".to_string());
             return;
         }
-        let current = match &ed.bookmark {
-            Some(r) => pick.iter().position(|&(l, i)| {
-                store.lists[l].name == r.list && store.lists[l].bookmarks[i].name == r.name
-            }),
-            None => match (self.bookmarks.list_index(), self.bookmarks.selected()) {
-                (Some(l), Some(i)) => pick.iter().position(|p| *p == (l, i)),
-                _ => None,
-            },
+        let l = ed
+            .bookmark
+            .as_ref()
+            .and_then(|r| store.list_index(&r.list))
+            .or(self.bookmarks.list_index())
+            .filter(|&l| !store.lists[l].bookmarks.is_empty())
+            .or_else(|| store.lists.iter().position(|l| !l.bookmarks.is_empty()))
+            .unwrap_or(0);
+        self.open_sched_bookmarks_of(l);
+    }
+
+    /// The bookmark picker on list `l`: with several lists a `List:` row
+    /// first (ENTER chooses another list, Left / Right step through them),
+    /// then the list's bookmarks "Name (kHz)", the editor's current one (or
+    /// the one selected in the Bookmarks module) highlighted.
+    pub fn open_sched_bookmarks_of(&mut self, l: usize) {
+        let store = &self.bookmarks.store;
+        let Some(list) = store.lists.get(l) else {
+            return;
         };
+        let mut pick = Vec::new();
+        let mut items = Vec::new();
+        if store.lists.len() > 1 {
+            pick.push(None);
+            items.push(format!("◂ List: {} ▸", list.name));
+        }
+        let first = pick.len();
+        for (i, b) in list.bookmarks.iter().enumerate() {
+            pick.push(Some((l, i)));
+            items.push(format!(
+                "{} ({} kHz)",
+                b.name,
+                crate::ui::bookmark_view::khz_label(b.frequency_hz)
+            ));
+        }
+        if list.bookmarks.is_empty() {
+            pick.push(None);
+            items.push("(no bookmarks in this list)".to_string());
+        }
+        let current = self
+            .sched_editor
+            .as_ref()
+            .and_then(|ed| ed.bookmark.as_ref())
+            .filter(|r| r.list == list.name)
+            .and_then(|r| list.bookmarks.iter().position(|b| b.name == r.name))
+            .or_else(|| {
+                (self.bookmarks.list_index() == Some(l))
+                    .then(|| self.bookmarks.selected())
+                    .flatten()
+            });
         self.popup = Some(ListPopup::new(
             "Which bookmark?",
             items,
-            current.unwrap_or(0),
+            first + current.unwrap_or(0),
         ));
         self.popup_target = Some(PopupTarget::ScheduleBookmark);
         self.sched_pick = pick;
+        self.sched_pick_list = l;
     }
 
-    /// The picker confirmed entry `idx`: fill the editor from that bookmark.
+    /// The picker confirmed row `idx`: fill the editor from that bookmark;
+    /// the `List:` row asks for another list, an empty list's line keeps
+    /// the picker open.
     pub(crate) fn sched_pick_confirm(&mut self, idx: usize) {
-        let Some(&(l, i)) = self.sched_pick.get(idx) else {
+        let Some(&pick) = self.sched_pick.get(idx) else {
+            return;
+        };
+        let Some((l, i)) = pick else {
+            let store = &self.bookmarks.store;
+            if idx == 0 && store.lists.len() > 1 {
+                let names = store
+                    .lists
+                    .iter()
+                    .map(|l| format!("{} ({})", l.name, l.bookmarks.len()))
+                    .collect();
+                self.popup = Some(ListPopup::new("Which list?", names, self.sched_pick_list));
+                self.popup_target = Some(PopupTarget::ScheduleBookmarkList);
+            } else {
+                self.open_sched_bookmarks_of(self.sched_pick_list);
+            }
             return;
         };
         let store = &self.bookmarks.store;
@@ -424,20 +839,378 @@ impl AppState {
             SchedEditorOutcome::Open => {}
             SchedEditorOutcome::Cancel => self.sched_editor = None,
             SchedEditorOutcome::PickBookmark => self.open_sched_bookmark_picker(),
-            SchedEditorOutcome::Apply => {
+            SchedEditorOutcome::PickThen => {
+                let Some(ed) = &self.sched_editor else {
+                    return;
+                };
+                let opts = ed.after_options();
+                let cur = opts.iter().position(|a| *a == ed.after).unwrap_or(0);
+                let items = opts.iter().map(|a| ed.after_option_label(*a)).collect();
+                self.popup = Some(ListPopup::new("Then, when it ends", items, cur));
+                self.popup_target = Some(PopupTarget::ScheduleThen);
+            }
+            SchedEditorOutcome::PickVfo => {
+                let Some(ed) = &self.sched_editor else {
+                    return;
+                };
+                let names = ed.vfo_options();
+                let cur = names.iter().position(|n| *n == ed.vfo).unwrap_or(0);
+                let mut items: Vec<String> = ed
+                    .vfos
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (n, t))| format!("{} {n} ({t})", i + 1))
+                    .collect();
+                if names.len() > items.len() {
+                    items.push(format!("{OWN}: a VFO of its own for the run"));
+                }
+                self.popup = Some(ListPopup::new("Run it on VFO", items, cur));
+                self.popup_target = Some(PopupTarget::ScheduleVfo);
+            }
+            SchedEditorOutcome::Fit => {
+                let fit = self.sched_editor.as_ref().map(|ed| self.sched_fit(ed));
                 let Some(ed) = &mut self.sched_editor else {
                     return;
                 };
-                match ed.build() {
-                    Ok(job) => {
+                match fit {
+                    Some(Ok((hz, left_out))) => {
+                        ed.set_center_hz(Some(hz));
+                        ed.error = (!left_out.is_empty()).then(|| {
+                            format!("Fit this job alone: {} left out", left_out.join(", "))
+                        });
+                    }
+                    Some(Err(e)) => ed.error = Some(e),
+                    None => {}
+                }
+            }
+            SchedEditorOutcome::Apply => {
+                let Some(ed) = &self.sched_editor else {
+                    return;
+                };
+                let checked = ed.build().and_then(|job| {
+                    let warn = self.sched_check(&job, ed.original)?;
+                    Ok((job, warn))
+                });
+                match checked {
+                    Ok((job, warn)) => {
                         let original = ed.original;
                         self.schedule.save_job(original, job);
                         self.sched_editor = None;
+                        if let Some(w) = warn {
+                            self.show_notice(w);
+                        }
                     }
-                    Err(e) => ed.error = Some(e),
+                    Err(e) => {
+                        if let Some(ed) = &mut self.sched_editor {
+                            ed.error = Some(e);
+                        }
+                    }
                 }
             }
         }
+    }
+
+    // ── VFOs and the center in the editor (1.0.0, spec 37.7) ─────────────
+
+    /// The VFOs a job may run on: (name, type label), in panel order.
+    fn sched_vfo_choices(&self) -> Vec<(String, String)> {
+        self.radio
+            .vfos()
+            .iter()
+            .map(|v| (v.name.clone(), v.vfo_type.clone()))
+            .collect()
+    }
+
+    /// The enabled Record jobs of the active list on other VFOs whose
+    /// windows overlap `job`'s (not `job` itself, `original` in the list
+    /// shown).
+    fn sched_overlapping(&self, job: &Job, original: Option<usize>) -> Vec<Job> {
+        if !job.records() {
+            return Vec::new();
+        }
+        let own = original
+            .and_then(|i| self.schedule.jobs().get(i))
+            .map(|j| j.id);
+        self.schedule
+            .jobs()
+            .iter()
+            .filter(|o| Some(o.id) != own && o.lane() != job.lane())
+            .filter(|o| o.can_fire() && o.records() && o.window.overlaps(&job.window))
+            .cloned()
+            .collect()
+    }
+
+    /// The Tune only watches on other VFOs in effect when `job` next
+    /// starts (spec 37.7): per lane with no Record job overlapping `job`,
+    /// the Tune only job that fired last before that start (within a
+    /// week). They hold nothing, but `[Fit]` takes them in and the editor
+    /// and the page say when `job` moves them out of span.
+    fn sched_watches(&self, job: &Job, original: Option<usize>) -> Vec<Job> {
+        let now = self.now_secs;
+        let Some(at) = job
+            .fire_window()
+            .occurrence_at(now)
+            .or_else(|| job.fire_window().next_start_after(now))
+        else {
+            return Vec::new();
+        };
+        let own = original
+            .and_then(|i| self.schedule.jobs().get(i))
+            .map(|j| j.id);
+        let records = self.sched_overlapping(job, original);
+        let mut best: Vec<(String, u64, &Job)> = Vec::new();
+        if job.turns_off() {
+            return Vec::new();
+        }
+        for o in self.schedule.jobs() {
+            let lane = o.lane();
+            if Some(o.id) == own
+                || lane == job.lane()
+                || !o.can_fire()
+                || !o.tunes()
+                || records.iter().any(|r| r.lane() == lane)
+            {
+                continue;
+            }
+            let Some(t) = o.fire_window().last_start_at_or_before(at) else {
+                continue;
+            };
+            if at - t > 7 * 86_400 {
+                continue;
+            }
+            match best.iter_mut().find(|(l, ..)| *l == lane) {
+                Some(b) if b.1 < t => *b = (lane, t, o),
+                Some(_) => {}
+                None => best.push((lane, t, o)),
+            }
+        }
+        best.into_iter().map(|(.., o)| o.clone()).collect()
+    }
+
+    /// `moves 2 DSC 8M out of span`: the watches `job` pushes out of span
+    /// ("" when none).
+    pub fn sched_moves_words(&self, job: &Job, original: Option<usize>) -> String {
+        let rate = self.display_span_hz();
+        let c = self.sched_center_of(job);
+        let out: Vec<String> = self
+            .sched_watches(job, original)
+            .iter()
+            .filter(|o| {
+                !o.resolve_tuning(&self.bookmarks.store)
+                    .as_vfo()
+                    .in_span(c, rate)
+            })
+            .map(|o| self.sched_vfo_label(&o.lane()))
+            .collect();
+        if out.is_empty() {
+            String::new()
+        } else {
+            format!("moves {} out of span", out.join(", "))
+        }
+    }
+
+    /// The center `job` runs at: its wanted center, else the current one.
+    fn sched_center_of(&self, job: &Job) -> u64 {
+        self.sched_center_for(job)
+            .unwrap_or_else(|| self.center_hz())
+    }
+
+    /// `[Fit]`: a center for this job and the overlapping jobs on other
+    /// VFOs (spec 37.7), and the jobs left out when they cannot all fit.
+    fn sched_fit(
+        &self,
+        ed: &crate::schedule::editor::ScheduleEditor,
+    ) -> Result<(u64, Vec<String>), String> {
+        if ed.bookmark.is_none() {
+            return Err("Choose a bookmark".into());
+        }
+        let mut probe = ed.clone();
+        probe.center = false;
+        let job = probe.build()?;
+        let range = |t: &crate::schedule::job::Tuning| {
+            let v = t.as_vfo();
+            let (a, b) = v.channel_extent();
+            (v.frequency_hz as f64 + a, v.frequency_hz as f64 + b)
+        };
+        let mut overlapping = self.sched_overlapping(&job, ed.original);
+        overlapping.extend(self.sched_watches(&job, ed.original));
+        let others: Vec<(String, (f64, f64))> = overlapping
+            .iter()
+            .map(|o| {
+                let t = o.resolve_tuning(&self.bookmarks.store);
+                (
+                    format!("{} on {}", o.name(), self.sched_vfo_label(&o.lane())),
+                    range(&t),
+                )
+            })
+            .collect();
+        let own = range(&job.resolve_tuning(&self.bookmarks.store));
+        let usable = 2.0 * crate::vfo::model::SPAN_USE * self.display_span_hz();
+        let mut ranges = vec![own];
+        ranges.extend(others.iter().map(|(_, r)| *r));
+        let lo = ranges.iter().map(|r| r.0).fold(f64::MAX, f64::min);
+        let hi = ranges.iter().map(|r| r.1).fold(f64::MIN, f64::max);
+        let (ranges, left_out) = if hi - lo <= usable {
+            (ranges, Vec::new())
+        } else {
+            (vec![own], others.into_iter().map(|(n, _)| n).collect())
+        };
+        Ok((fit_center(&ranges, usable), left_out))
+    }
+
+    /// Whether a job may be saved (spec 37.7): Err refuses it, Ok(Some)
+    /// saves it with a warning.
+    fn sched_check(&self, job: &Job, original: Option<usize>) -> Result<Option<String>, String> {
+        if job.turns_off() {
+            return Ok(None);
+        }
+        let rate = self.display_span_hz();
+        let t = job.resolve_tuning(&self.bookmarks.store);
+        if let Some(c) = job.center_hz.filter(|_| job.center)
+            && !t.as_vfo().in_span(c, rate)
+        {
+            return Err(format!(
+                "{} does not fit the span at {} Hz",
+                job.name(),
+                crate::schedule::editor::hz_grouped(c)
+            ));
+        }
+        let others = self.sched_overlapping(job, original);
+        if job.record_baseband
+            && let Some(o) = others.iter().find(|o| o.record_baseband)
+        {
+            return Err(format!(
+                "Baseband already recorded by {} on {}",
+                o.name(),
+                self.sched_vfo_label(&o.lane())
+            ));
+        }
+        let c = self.sched_center_of(job);
+        let out: Vec<String> = others
+            .iter()
+            .filter(|o| {
+                !o.resolve_tuning(&self.bookmarks.store)
+                    .as_vfo()
+                    .in_span(c, rate)
+            })
+            .map(|o| format!("{} on {}", o.name(), self.sched_vfo_label(&o.lane())))
+            .collect();
+        Ok((!out.is_empty())
+            .then(|| format!("! Saved, but out of span while it runs: {}", out.join(", "))))
+    }
+
+    /// `!` on job `idx` of the list shown: it overlaps another job on its
+    /// VFO, or its center would put an overlapping job on another VFO out
+    /// of span (spec 37.7).
+    pub fn sched_clash(&self, idx: usize) -> bool {
+        if !self.schedule.viewing_active() {
+            return false;
+        }
+        if self.schedule.scheduler.conflicts(idx) {
+            return true;
+        }
+        let Some(job) = self.schedule.jobs().get(idx).filter(|j| j.can_fire()) else {
+            return false;
+        };
+        let rate = self.display_span_hz();
+        let c = self.sched_center_of(job);
+        self.sched_overlapping(job, Some(idx)).iter().any(|o| {
+            !o.resolve_tuning(&self.bookmarks.store)
+                .as_vfo()
+                .in_span(c, rate)
+        })
+    }
+
+    /// Job `idx`'s conflicts in words: `! overlaps 0615 X on this VFO;
+    /// NAVTEX on 1 Master out of span` ("" without any).
+    pub fn sched_clash_words(&self, idx: usize) -> String {
+        if !self.sched_clash(idx) {
+            return String::new();
+        }
+        let jobs = self.schedule.jobs();
+        let job = &jobs[idx];
+        let mut parts: Vec<String> = jobs
+            .iter()
+            .enumerate()
+            .filter(|(i, o)| {
+                *i != idx
+                    && o.lane() == job.lane()
+                    && o.can_fire()
+                    && o.records()
+                    && job.records()
+                    && o.window.overlaps(&job.window)
+            })
+            .map(|(_, o)| format!("overlaps {} on this VFO", o.name()))
+            .collect();
+        let rate = self.display_span_hz();
+        let c = self.sched_center_of(job);
+        for o in self.sched_overlapping(job, Some(idx)) {
+            if !o
+                .resolve_tuning(&self.bookmarks.store)
+                .as_vfo()
+                .in_span(c, rate)
+            {
+                parts.push(format!(
+                    "{} on {} out of span",
+                    o.name(),
+                    self.sched_vfo_label(&o.lane())
+                ));
+            }
+        }
+        format!("! {}", parts.join("; "))
+    }
+
+    /// The editor's `Span:` line: for each other VFO with a job overlapping
+    /// this one, whether it stays in span at this job's center.
+    pub fn sched_editor_span(&self) -> String {
+        let Some(ed) = &self.sched_editor else {
+            return String::new();
+        };
+        if ed.bookmark.is_none() {
+            return String::new();
+        }
+        let Ok(job) = ed.build() else {
+            return String::new();
+        };
+        if job.turns_off() {
+            return String::new();
+        }
+        let rate = self.display_span_hz();
+        let c = self.sched_center_of(&job);
+        let mut parts = Vec::new();
+        let own = job.resolve_tuning(&self.bookmarks.store);
+        if !own.as_vfo().in_span(c, rate) {
+            parts.push("this channel out of span".to_string());
+        }
+        for o in self.sched_overlapping(&job, ed.original) {
+            let t = o.resolve_tuning(&self.bookmarks.store);
+            let label = self.sched_vfo_label(&o.lane());
+            parts.push(if t.as_vfo().in_span(c, rate) {
+                format!("{label} ok")
+            } else {
+                format!(
+                    "{label} {} out of span",
+                    crate::ui::bookmark_view::khz_label(t.frequency_hz)
+                )
+            });
+        }
+        for o in self.sched_watches(&job, ed.original) {
+            let t = o.resolve_tuning(&self.bookmarks.store);
+            let label = self.sched_vfo_label(&o.lane());
+            parts.push(if t.as_vfo().in_span(c, rate) {
+                format!("{label} ok")
+            } else {
+                format!("moves {label} out of span")
+            });
+        }
+        if parts.is_empty() {
+            return if job.records() {
+                "no other VFO records then".to_string()
+            } else {
+                String::new()
+            };
+        }
+        parts.join("; ")
     }
 
     // ── Display text ─────────────────────────────────────────────────────
@@ -466,10 +1239,15 @@ impl AppState {
         if !crate::schedule::window::clock_valid(self.now_secs) {
             return "Clock not set: waiting".to_string();
         }
-        if let Some(id) = s.current_job()
-            && let Some(j) = s.jobs.iter().find(|j| j.id == id)
+        let cur = s.current_jobs();
+        if let Some(j) = cur
+            .first()
+            .and_then(|id| s.jobs.iter().find(|j| j.id == *id))
         {
-            return format!("REC {}", j.name());
+            return match cur.len() {
+                1 => format!("REC {}", j.name()),
+                n => format!("REC {} +{}", j.name(), n - 1),
+            };
         }
         match s.next_start(self.now_secs) {
             Some((i, t)) => format!("Next {} {}", self.sched_when(t), s.jobs[i].name()),
@@ -485,9 +1263,22 @@ impl AppState {
                 _ => format!("List not active (active: {})", self.schedule.active_name()),
             };
         }
+        if self.sched_is_tuned(idx)
+            && let Some(t) = self.sched_tuned()
+        {
+            let after = t
+                .after
+                .as_ref()
+                .map_or(String::new(), |a| format!(" (after {a})"));
+            return format!("Tuned since {}{after}", self.sched_when(t.since));
+        }
         let inp = self.sched_inputs();
-        match self.schedule.scheduler.job_state(idx, inp) {
+        match self.schedule.scheduler.job_state(idx, &inp) {
             JobState::Off => "Off".to_string(),
+            JobState::VfoGone => match self.schedule.jobs().get(idx) {
+                Some(j) => format!("Never: VFO {} gone", j.vfo),
+                None => "Never".to_string(),
+            },
             JobState::Unavailable => match self.schedule.jobs().get(idx) {
                 Some(j) => format!("Never: {} not in this build", j.tuning.vfo_type),
                 None => "Never".to_string(),
@@ -500,12 +1291,53 @@ impl AppState {
                 Wait::ManualRecording => "Waits: manual recording".to_string(),
                 Wait::SourceStopped => "Waits: source stopped".to_string(),
                 Wait::OtherJob => "Waits: another job".to_string(),
+                Wait::CenterHeld(by) => format!("Waits: center held by {by}"),
+                Wait::NoFreeVfo => {
+                    let max = crate::vfo::radio::MAX_VFOS;
+                    format!("Waits: no free VFO ({max} of {max})")
+                }
                 Wait::Retry(t) => {
                     format!("Source failed: retry {}s", t.saturating_sub(self.now_secs))
                 }
             },
             JobState::Idle { next: Some(t) } => format!("Next {}", self.sched_when(t)),
             JobState::Idle { next: None } => "Never (no day checked)".to_string(),
+        }
+    }
+
+    /// "   Then: ▲ Previous Tune (now DSC 1)" for job `idx` of the list
+    /// shown, "" without a Then.
+    pub fn sched_then_label(&self, idx: usize) -> String {
+        use crate::schedule::job::After;
+        let Some(job) = self.schedule.jobs().get(idx) else {
+            return String::new();
+        };
+        let jobs = self.schedule.jobs();
+        let name = |id: u64| {
+            jobs.iter()
+                .find(|j| j.id == id)
+                .map(|j| j.name().to_string())
+        };
+        match job.after() {
+            After::None => String::new(),
+            After::PrevTune => {
+                // The one its next (or open) occurrence would go back to.
+                let now = self.now_secs;
+                let occ = job
+                    .window
+                    .occurrence_at(now)
+                    .or_else(|| job.window.next_start_after(now))
+                    .unwrap_or(now);
+                let probe = crate::schedule::planner::Scheduler::new(jobs.to_vec(), false);
+                match probe.then_target(job, occ) {
+                    Some(t) => format!("   Then: ▲ Previous Tune (now {})", t.name()),
+                    None => "   Then: ▲ Previous Tune (none found)".to_string(),
+                }
+            }
+            After::Job(id) => match name(id) {
+                Some(n) if id != job.id => format!("   Then: ↴ {n}"),
+                _ => "   Then: ↴ (job gone: stays)".to_string(),
+            },
         }
     }
 
@@ -536,13 +1368,54 @@ impl AppState {
     }
 }
 
+/// A center for the channels `ranges` (absolute Hz, all fitting in
+/// `usable`): the midpoint of their extremes, moved off any channel so no
+/// VFO sits on the center's DC spike when there is room, in whole kHz.
+pub fn fit_center(ranges: &[(f64, f64)], usable: f64) -> u64 {
+    let lo = ranges.iter().map(|r| r.0).fold(f64::MAX, f64::min);
+    let hi = ranges.iter().map(|r| r.1).fold(f64::MIN, f64::max);
+    let mid = (lo + hi) / 2.0;
+    let fits = |c: f64| lo >= c - usable / 2.0 && hi <= c + usable / 2.0;
+    let clear = |c: f64| !ranges.iter().any(|r| c >= r.0 && c <= r.1);
+    let khz = |c: f64| (c / 1000.0).round() * 1000.0;
+    if clear(khz(mid)) && fits(khz(mid)) {
+        return khz(mid) as u64;
+    }
+    // The edges of the channels, 1 kHz off, nearest to the midpoint first.
+    let mut cands: Vec<f64> = ranges
+        .iter()
+        .flat_map(|r| {
+            [
+                (r.0 / 1000.0).floor() * 1000.0 - 1000.0,
+                (r.1 / 1000.0).ceil() * 1000.0 + 1000.0,
+            ]
+        })
+        .collect();
+    cands.sort_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs()));
+    cands
+        .into_iter()
+        .find(|c| clear(*c) && fits(*c))
+        .unwrap_or(khz(mid))
+        .max(0.0) as u64
+}
+
+/// The planner's lane of VFO `v`: its name, or `(own) <id>` for a job's
+/// own VFO.
+fn sched_lane_of(v: &crate::vfo::model::Vfo) -> String {
+    match v.job {
+        Some(id) => crate::schedule::job::own_lane(id),
+        None => v.name.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::fit_center;
     use crate::app::{AppState, PopupTarget, RunState};
     use crate::bookmarks::model::{Bookmark, BookmarkList, BookmarkStore};
     use crate::record::RecType;
     use crate::schedule::editor::SchedEditorOutcome;
-    use crate::schedule::job::JobAction;
+    use crate::schedule::job::{Job, JobAction, OWN};
     use crate::schedule::module::SchedRequest;
     use crate::vfo::model::Mode;
 
@@ -559,6 +1432,60 @@ mod tests {
             settings: crate::bookmarks::model::voice_part(Mode::Usb, Some(2_400.0), None),
             ..Bookmark::default()
         }
+    }
+
+    #[test]
+    fn the_bookmark_picker_shows_one_list_and_switches_lists() {
+        let mut s = state_with_bookmark();
+        let mut store = s.bookmarks.store.clone();
+        let mut general = BookmarkList::new("General");
+        for (n, f) in [("Alpha", 6_000_000), ("Beta", 7_000_000)] {
+            general.bookmarks.push(Bookmark {
+                name: n.into(),
+                frequency_hz: f,
+                ..navtex()
+            });
+        }
+        store.lists.push(general);
+        store.lists.push(BookmarkList::new("Empty"));
+        s.bookmarks.replace_store(store);
+        s.schedule_request(SchedRequest::Add);
+        let items = |s: &AppState| s.popup.as_ref().unwrap().items.clone();
+        assert_eq!(s.popup_target, Some(PopupTarget::ScheduleBookmark));
+        let shown = items(&s);
+        assert_eq!(shown[0], "◂ List: Ships ▸");
+        assert_eq!(shown.len(), 2, "only Ships' bookmark: {shown:?}");
+        assert_eq!(s.popup.as_ref().unwrap().cursor, 1, "on the bookmark");
+        // Right: the next list
+        s.popup_side(1);
+        assert_eq!(items(&s)[0], "◂ List: General ▸");
+        assert_eq!(items(&s)[2], "Beta (7000 kHz)");
+        s.popup_side(1);
+        assert_eq!(items(&s)[1], "(no bookmarks in this list)");
+        // the empty line keeps the picker
+        s.popup.as_mut().unwrap().cursor = 1;
+        s.popup_confirm();
+        assert_eq!(s.popup_target, Some(PopupTarget::ScheduleBookmark));
+        // ENTER on the List row: choose a list, Esc goes back
+        s.popup.as_mut().unwrap().cursor = 0;
+        s.popup_confirm();
+        assert_eq!(s.popup_target, Some(PopupTarget::ScheduleBookmarkList));
+        assert_eq!(items(&s), ["Ships (1)", "General (2)", "Empty (0)"]);
+        s.popup_cancel();
+        assert_eq!(items(&s)[0], "◂ List: Empty ▸");
+        s.popup.as_mut().unwrap().cursor = 0;
+        s.popup_confirm();
+        s.popup.as_mut().unwrap().cursor = 1;
+        s.popup_confirm();
+        assert_eq!(items(&s)[0], "◂ List: General ▸");
+        s.popup.as_mut().unwrap().cursor = 2;
+        s.popup_confirm();
+        let r = s.sched_editor.as_ref().unwrap().bookmark.clone().unwrap();
+        assert_eq!((r.list.as_str(), r.name.as_str()), ("General", "Beta"));
+        // reopened: on the editor's bookmark's list and row
+        s.open_sched_bookmark_picker();
+        assert_eq!(items(&s)[0], "◂ List: General ▸");
+        assert_eq!(s.popup.as_ref().unwrap().cursor, 2);
     }
 
     fn state_with_bookmark() -> AppState {
@@ -626,6 +1553,339 @@ mod tests {
     }
 
     #[test]
+    fn a_job_with_its_own_vfo_makes_it_records_and_removes_it() {
+        let mut s = state_with_bookmark();
+        s.center_freq = crate::freq::FreqEntry::new(520_000);
+        s.radio.active_mut_freq(521_000);
+        add_navtex_job(&mut s, RecType::Audio);
+        let mut j = s.schedule.jobs()[0].clone();
+        j.vfo = OWN.into();
+        j.center = false;
+        s.schedule.save_job(Some(0), j);
+        let id = s.schedule.jobs()[0].id;
+        s.schedule_tick(MON + 6 * H);
+        assert_eq!(s.radio.vfos().len(), 2, "its VFO is made");
+        let v = &s.radio.vfos()[1];
+        assert_eq!((v.name.as_str(), v.job), ("NAVTEX", Some(id)));
+        assert_eq!(
+            (v.frequency_hz, v.recording, v.collapsed),
+            (518_000, true, true)
+        );
+        assert_eq!(s.radio.active().name, "Master", "not made active");
+        assert!(!s.radio.active().recording);
+        assert!(
+            !s.to_config().vfo.contains_key("NAVTEX"),
+            "never saved in the profile"
+        );
+        assert_eq!(s.sched_job_vfo_label(&s.schedule.jobs()[0]), "2 NAVTEX");
+        s.schedule_tick(MON + 6 * H + 60);
+        assert!(s.radio.vfos()[1].recording, "it goes on");
+        // the window ends: the VFO goes
+        s.schedule_tick(MON + 6 * H + 30 * 60);
+        assert_eq!(s.radio.vfos().len(), 1);
+        assert_eq!(s.sched_job_vfo_label(&s.schedule.jobs()[0]), OWN);
+        // next week the user removes it: asked, and the run is skipped
+        s.schedule_tick(MON + 6 * H + 7 * 24 * H);
+        assert_eq!(s.radio.vfos().len(), 2);
+        s.radio.focus_vfo(1);
+        s.sync_slots();
+        assert_eq!(s.radio.manage_kinds(), &[0, 2], "no [Rename]");
+        s.ask_remove_vfo();
+        assert_eq!(
+            s.popup.as_ref().unwrap().title,
+            "This VFO belongs to job 0600 NAVTEX: stop the job?"
+        );
+        s.popup.as_mut().unwrap().cursor = 1;
+        s.popup_confirm();
+        assert_eq!(s.radio.vfos().len(), 1);
+        s.schedule_tick(MON + 6 * H + 7 * 24 * H + 60);
+        assert_eq!(s.radio.vfos().len(), 1, "skipped: not made again");
+    }
+
+    #[test]
+    fn a_job_with_its_own_vfo_waits_for_a_free_vfo() {
+        let mut s = state_with_bookmark();
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        for n in ["A", "B", "C"] {
+            s.radio.add_vfo(n, c, r).unwrap();
+        }
+        s.radio.focus_vfo(0);
+        s.sync_slots();
+        add_navtex_job(&mut s, RecType::Audio);
+        let mut j = s.schedule.jobs()[0].clone();
+        j.vfo = OWN.into();
+        s.schedule.save_job(Some(0), j);
+        s.schedule_tick(MON + 6 * H);
+        assert_eq!(s.radio.vfos().len(), 4);
+        assert_eq!(s.sched_job_status(0), "Waits: no free VFO (4 of 4)");
+        s.radio.remove_vfo(3).unwrap();
+        s.schedule_tick(MON + 6 * H + 60);
+        assert_eq!(s.radio.vfos()[3].job, Some(s.schedule.jobs()[0].id));
+        assert!(s.radio.vfos()[3].recording);
+    }
+
+    #[test]
+    fn a_turn_off_job_switches_its_vfo_off_unless_it_records() {
+        let mut s = state_with_bookmark();
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Ship", c, r).unwrap();
+        s.radio.focus_vfo(0);
+        s.sync_slots();
+        // a Tune only job switches Ship on at 0600, a Turn off job off at 0800
+        add_navtex_job(&mut s, RecType::Audio);
+        let mut tune = s.schedule.jobs()[0].clone();
+        tune.vfo = "Ship".into();
+        tune.action = JobAction::Tune;
+        s.schedule.save_job(Some(0), tune);
+        let off = Job {
+            action: JobAction::Off,
+            bookmark: Default::default(),
+            tuning: Default::default(),
+            window: crate::schedule::window::Window::new(800, 801, [true; 7]),
+            vfo: "Ship".into(),
+            ..Job::default()
+        };
+        s.schedule.save_job(None, off);
+        s.radio.set_enabled(1, false);
+        s.schedule_tick(MON + 6 * H);
+        assert!(s.radio.vfos()[1].enabled, "on for the Tune only job");
+        let center = s.center_hz();
+        s.schedule_tick(MON + 8 * H);
+        assert!(!s.radio.vfos()[1].enabled, "off at 0800");
+        assert_eq!(s.center_hz(), center, "the center stays");
+        assert!(s.radio.vfos()[0].enabled, "Master untouched");
+        // the next day the user records on Ship over 0800: it stays on
+        s.schedule_tick(MON + 30 * H);
+        assert!(s.radio.vfos()[1].enabled);
+        s.radio.focus_vfo(1);
+        s.toggle_recording();
+        assert!(s.radio.vfos()[1].recording);
+        s.radio.focus_vfo(0);
+        s.schedule_tick(MON + 32 * H);
+        assert!(s.radio.vfos()[1].enabled && s.radio.vfos()[1].recording);
+    }
+
+    #[test]
+    fn a_job_on_another_vfo_records_there_while_the_user_stays_on_master() {
+        let mut s = state_with_bookmark();
+        // the user listens near 518 kHz on Master; Ship is the job's VFO
+        s.center_freq = crate::freq::FreqEntry::new(520_000);
+        s.radio.active_mut_freq(521_000);
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Ship", c, r).unwrap();
+        s.radio.focus_vfo(0);
+        s.sync_slots();
+        add_navtex_job(&mut s, RecType::Audio);
+        assert_eq!(
+            s.schedule.jobs()[0].vfo,
+            "Master",
+            "a new job takes the active VFO"
+        );
+        let mut j = s.schedule.jobs()[0].clone();
+        j.vfo = "Ship".into();
+        j.center = false;
+        s.schedule.save_job(Some(0), j);
+        s.schedule_tick(MON + 6 * H);
+        let (m, ship) = (&s.radio.vfos()[0], &s.radio.vfos()[1]);
+        assert_eq!(s.radio.active().name, "Master", "the active VFO stays");
+        assert_eq!((m.frequency_hz, m.recording), (521_000, false));
+        assert_eq!((ship.frequency_hz, ship.recording), (518_000, true));
+        assert_eq!(s.center_hz(), 520_000, "518 kHz fits: the center stays");
+        // switching VFOs is not the user stopping the job
+        s.radio.focus_vfo(1);
+        s.schedule_tick(MON + 6 * H + 60);
+        s.radio.focus_vfo(0);
+        s.schedule_tick(MON + 6 * H + 120);
+        assert!(s.radio.vfos()[1].recording);
+        assert_eq!(
+            s.schedule.scheduler.current_on("Ship"),
+            Some(s.schedule.jobs()[0].id)
+        );
+        s.schedule_tick(MON + 6 * H + 30 * 60);
+        assert!(!s.radio.vfos()[1].recording, "Ship's recording ends");
+        assert_eq!(s.radio.active().name, "Master");
+        // a renamed VFO keeps its jobs
+        s.radio.focus_vfo(1);
+        s.radio.rename_vfo(1, "Coast").unwrap();
+        s.schedule.rename_vfo("Ship", "Coast");
+        assert_eq!(s.schedule.jobs()[0].vfo, "Coast");
+        // a disabled VFO is enabled for the run and disabled after it
+        s.radio.set_enabled(1, false);
+        s.schedule_tick(MON + 6 * H + 7 * 24 * H);
+        assert!(s.radio.vfos()[1].enabled && s.radio.vfos()[1].recording);
+        s.schedule_tick(MON + 6 * H + 7 * 24 * H + 30 * 60);
+        assert!(!s.radio.vfos()[1].enabled, "back off");
+        // removed: the job never fires
+        s.radio.focus_vfo(0);
+        s.radio.remove_vfo(1).unwrap();
+        assert_eq!(s.sched_job_status(0), "Never: VFO Coast gone");
+    }
+
+    #[test]
+    fn fit_center_takes_the_midpoint_off_the_channels() {
+        // two channels 100 kHz apart: the midpoint is clear
+        assert_eq!(
+            fit_center(
+                &[(8_414_000.0, 8_415_000.0), (8_514_000.0, 8_515_000.0)],
+                1e6
+            ),
+            8_465_000
+        );
+        // one channel: moved just off it
+        assert_eq!(fit_center(&[(518_000.0, 520_400.0)], 1e6), 517_000);
+        // no room to move: the midpoint stays
+        assert_eq!(
+            fit_center(&[(0.0, 1_000.0), (1_000.0, 2_000.0)], 2_100.0),
+            1_000
+        );
+    }
+
+    #[test]
+    fn a_tune_watch_on_another_vfo_is_named_when_a_job_moves_it_out() {
+        let mut s = state_with_bookmark();
+        s.now_secs = MON;
+        let mut far = navtex();
+        far.name = "Far".into();
+        far.frequency_hz = 14_200_000;
+        let mut store = s.bookmarks.store.clone();
+        store.lists[0].bookmarks.push(far);
+        s.bookmarks.replace_store(store);
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Ship", c, r).unwrap();
+        s.radio.focus_vfo(0);
+        s.sync_slots();
+        // a Tune only watch on Master at 0600
+        add_navtex_job(&mut s, RecType::Audio);
+        let mut j = s.schedule.jobs()[0].clone();
+        j.action = JobAction::Tune;
+        s.schedule.save_job(Some(0), j);
+        // Far on Ship at 0700 sets the center to its bookmark
+        s.schedule_request(SchedRequest::Add);
+        let far_i = s
+            .sched_pick
+            .iter()
+            .position(|p| p.is_some_and(|(_, i)| i == 1))
+            .unwrap();
+        s.popup = None;
+        s.sched_pick_confirm(far_i);
+        let ed = s.sched_editor.as_mut().unwrap();
+        ed.set_vfo_index(1);
+        for (t, v) in [(&mut ed.start, "0700"), (&mut ed.end, "0730")] {
+            t.set(v);
+        }
+        assert_eq!(s.sched_editor_span(), "moves 1 Master out of span");
+        s.sched_editor_outcome(SchedEditorOutcome::Fit);
+        assert_eq!(
+            s.sched_editor.as_ref().unwrap().error.as_deref(),
+            Some("Fit this job alone: NAVTEX on 1 Master left out")
+        );
+        s.sched_editor_outcome(SchedEditorOutcome::Apply);
+        assert!(s.sched_editor.is_none(), "a watch holds nothing: saved");
+        let i = s
+            .schedule
+            .jobs()
+            .iter()
+            .position(|j| j.name() == "Far")
+            .unwrap();
+        let far = s.schedule.jobs()[i].clone();
+        assert_eq!(
+            s.sched_moves_words(&far, Some(i)),
+            "moves 1 Master out of span"
+        );
+        assert!(!s.sched_clash(i), "not a conflict");
+    }
+
+    #[test]
+    fn the_editor_fits_checks_and_names_the_other_vfos() {
+        let mut s = state_with_bookmark();
+        let mut far = navtex();
+        far.name = "Far".into();
+        far.frequency_hz = 14_200_000;
+        let mut store = s.bookmarks.store.clone();
+        store.lists[0].bookmarks.push(far);
+        s.bookmarks.replace_store(store);
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Ship", c, r).unwrap();
+        s.radio.focus_vfo(0);
+        s.sync_slots();
+        // job 1: NAVTEX on Master, baseband
+        add_navtex_job(&mut s, RecType::Baseband);
+        // job 2: Far on Ship at the same time
+        s.schedule_request(SchedRequest::Add);
+        let far_i = s
+            .sched_pick
+            .iter()
+            .position(|p| p.is_some_and(|(_, i)| i == 1))
+            .unwrap();
+        s.popup = None;
+        s.sched_pick_confirm(far_i);
+        let ed = s.sched_editor.as_mut().unwrap();
+        ed.set_vfo_index(1);
+        for (t, v) in [(&mut ed.start, "0600"), (&mut ed.end, "0630")] {
+            t.set(v);
+        }
+        assert_eq!(s.sched_editor_span(), "1 Master 518 out of span");
+        // Fit: they cannot share the span, so this job alone
+        s.sched_editor_outcome(SchedEditorOutcome::Fit);
+        let ed = s.sched_editor.as_ref().unwrap();
+        assert!(
+            ed.center_hz()
+                .is_some_and(|h| h.abs_diff(14_200_000) < 5_000)
+        );
+        assert_eq!(
+            ed.error.as_deref(),
+            Some("Fit this job alone: NAVTEX on 1 Master left out")
+        );
+        // a fixed center away from its own channel is refused
+        let ed = s.sched_editor.as_mut().unwrap();
+        ed.set_center_hz(Some(9_000_000));
+        s.sched_editor_outcome(SchedEditorOutcome::Apply);
+        let ed = s.sched_editor.as_mut().unwrap();
+        assert_eq!(
+            ed.error.as_deref(),
+            Some("Far does not fit the span at 9 000 000 Hz")
+        );
+        // the baseband is the whole span's: one job records it
+        ed.set_center_hz(None);
+        ed.record_baseband = true;
+        s.sched_editor_outcome(SchedEditorOutcome::Apply);
+        let ed = s.sched_editor.as_mut().unwrap();
+        assert_eq!(
+            ed.error.as_deref(),
+            Some("Baseband already recorded by NAVTEX on 1 Master")
+        );
+        // saved with a warning
+        ed.record_baseband = false;
+        s.sched_editor_outcome(SchedEditorOutcome::Apply);
+        assert!(s.sched_editor.is_none());
+        assert_eq!(s.popup_target, Some(PopupTarget::Notice));
+        assert_eq!(
+            s.popup.as_ref().unwrap().title,
+            "! Saved, but out of span while it runs: NAVTEX on 1 Master"
+        );
+        let j = s
+            .schedule
+            .jobs()
+            .iter()
+            .find(|j| j.name() == "Far")
+            .unwrap();
+        assert_eq!(j.vfo, "Ship");
+        // both are marked `!`: neither fits the other's center
+        assert!(s.sched_clash(0) && s.sched_clash(1));
+        let far = s
+            .schedule
+            .jobs()
+            .iter()
+            .position(|j| j.name() == "Far")
+            .unwrap();
+        assert_eq!(s.sched_clash_words(far), "! NAVTEX on 1 Master out of span");
+        assert!(
+            !s.schedule.scheduler.conflicts(0),
+            "not an overlap on one VFO"
+        );
+    }
+
+    #[test]
     fn switching_the_scheduler_on_tunes_back_to_the_current_tune_job() {
         use crate::schedule::module::SchedSetting;
         let mut s = state_with_bookmark();
@@ -675,10 +1935,90 @@ mod tests {
         assert_eq!(s.radio.active().mode, Mode::Usb);
         assert!(!s.radio.active().recording, "tune only");
         assert_eq!(s.sched_summary(), "Next Tu 06:00 UTC NAVTEX");
-        assert_eq!(s.sched_job_status(0), "Next Tu 06:00 UTC");
+        assert_eq!(
+            s.sched_job_status(0),
+            "Tuned since Mo 06:00 UTC",
+            "the tuning in effect (0.4.11)"
+        );
+        assert!(s.sched_is_tuned(0));
         assert!(s.sched_job_details(0).starts_with("0600 "), "no end");
         s.schedule_tick(MON + 6 * H + 30 * 60);
         assert_eq!(s.run, RunState::Running, "left on for listening");
+        // A retune ends it.
+        s.radio.active_mut_freq(7_040_000);
+        assert!(!s.sched_is_tuned(0));
+        assert_eq!(s.sched_job_status(0), "Next Tu 06:00 UTC");
+    }
+
+    #[test]
+    fn a_record_job_then_tunes_back_to_the_previous_tune_job() {
+        use crate::schedule::job::{After, Job};
+        use crate::schedule::window::Window;
+        let mut s = state_with_bookmark();
+        add_navtex_job(&mut s, RecType::Audio);
+        // DSC at 05:00 (tune only), then NAVTEX 06:00-06:30 records.
+        let dsc = Job {
+            id: 9,
+            action: JobAction::Tune,
+            bookmark: crate::schedule::job::BookmarkRef {
+                list: "Ships".into(),
+                name: "DSC".into(),
+            },
+            tuning: crate::schedule::job::Tuning {
+                frequency_hz: 2_187_500,
+                ..s.schedule.scheduler.jobs[0].tuning.clone()
+            },
+            window: Window::new(500, 501, [true; 7]),
+            ..Job::default()
+        };
+        s.schedule.scheduler.jobs.insert(0, dsc);
+        s.schedule.scheduler.jobs[1].after = After::PrevTune;
+        assert_eq!(s.sched_then_label(1), "   Then: ▲ Previous Tune (now DSC)");
+        s.schedule_tick(MON + 5 * H);
+        assert!(s.sched_is_tuned(0));
+        s.schedule_tick(MON + 6 * H);
+        assert!(s.radio.active().recording);
+        assert!(!s.sched_is_tuned(0), "the recording is in effect");
+        s.schedule_tick(MON + 6 * H + 30 * 60);
+        assert!(!s.radio.active().recording);
+        assert_eq!(s.radio.active().frequency_hz, 2_187_500, "back on DSC");
+        assert_eq!(s.run, RunState::Running, "left on for it");
+        assert!(s.sched_is_tuned(0));
+        assert_eq!(
+            s.sched_job_status(0),
+            "Tuned since Mo 06:30 UTC (after NAVTEX)"
+        );
+    }
+
+    #[test]
+    fn the_editor_offers_then_choices_and_saves_one() {
+        use crate::schedule::editor::SchedEditorField;
+        use crate::schedule::job::After;
+        let mut s = state_with_bookmark();
+        add_navtex_job(&mut s, RecType::Audio);
+        add_navtex_job(&mut s, RecType::Audio);
+        let other = s.schedule.jobs()[1].id;
+        s.schedule_request(SchedRequest::Edit(0));
+        let ed = s.sched_editor.as_mut().unwrap();
+        assert_eq!(ed.after_jobs, [(other, "0600-0630 NAVTEX".to_string())]);
+        ed.select_field(SchedEditorField::Then);
+        assert_eq!(ed.choice_label(SchedEditorField::Then), "◂ None: stay ▸");
+        ed.horizontal(1);
+        assert_eq!(ed.after, After::PrevTune);
+        let out = ed.enter();
+        s.sched_editor_outcome(out);
+        assert_eq!(s.popup_target, Some(PopupTarget::ScheduleThen));
+        s.popup.as_mut().unwrap().down();
+        s.popup_confirm();
+        assert_eq!(s.sched_editor.as_ref().unwrap().after, After::Job(other));
+        s.sched_editor_outcome(SchedEditorOutcome::Apply);
+        assert_eq!(s.schedule.jobs()[0].after, After::Job(other));
+        // Tune only: Then is disabled and not saved.
+        s.schedule_request(SchedRequest::Edit(0));
+        let ed = s.sched_editor.as_mut().unwrap();
+        ed.activate(SchedEditorField::TuneOnly);
+        assert!(!ed.is_enabled(SchedEditorField::Then));
+        assert_eq!(ed.build().unwrap().after, After::None);
     }
 
     #[test]
@@ -820,17 +2160,17 @@ mod tests {
     fn a_job_of_an_unknown_type_never_fires_and_says_why() {
         let mut s = state_with_bookmark();
         add_navtex_job(&mut s, RecType::Audio);
-        s.schedule.scheduler.jobs[0].tuning.vfo_type = "NAVTEX".into();
-        s.bookmarks.store.lists[0].bookmarks[0].vfo_type = "NAVTEX".into();
+        s.schedule.scheduler.jobs[0].tuning.vfo_type = "ALE".into();
+        s.bookmarks.store.lists[0].bookmarks[0].vfo_type = "ALE".into();
         s.schedule_tick(MON + 6 * H);
         assert!(!s.radio.active().recording);
         assert_eq!(s.run, RunState::Stopped, "no auto start either");
-        assert_eq!(s.sched_job_status(0), "Never: NAVTEX not in this build");
+        assert_eq!(s.sched_job_status(0), "Never: ALE not in this build");
     }
 
     #[test]
     fn an_unknown_type_bookmark_cannot_be_picked_for_a_job() {
-        let mut s = state_with_typed_bookmark("NAVTEX");
+        let mut s = state_with_typed_bookmark("ALE");
         s.schedule_request(SchedRequest::Add);
         s.popup_confirm();
         let ed = s.sched_editor.as_ref().unwrap();
@@ -873,8 +2213,120 @@ mod tests {
             !v.recording,
             "the messages are always recorded: no file to write"
         );
+        // it holds the tuning for the whole window, not one minute
+        s.schedule_tick(MON + 6 * H + 60);
+        s.schedule_tick(MON + 6 * H + 15 * 60);
+        assert_eq!(s.radio.active().vfo_type, "DSC", "still the job's");
+        assert_eq!(s.sched_job_status(0), "REC until Mo 06:30 UTC");
         s.schedule_tick(MON + 6 * H + 30 * 60);
         assert_eq!(s.radio.active().vfo_type, "Voice", "restored at the end");
+    }
+
+    #[test]
+    fn a_message_job_on_its_own_vfo_keeps_it_for_the_window() {
+        // SVO Olympia (NAVTEX) on (own) next to DSC 4 on Master, the
+        // user's 2026-11-30 schedule: its VFO went a minute after it came.
+        let mut s = state_with_dsc_bookmark();
+        add_navtex_job(&mut s, RecType::Audio);
+        let mut j = s.schedule.jobs()[0].clone();
+        j.vfo = OWN.into();
+        j.center = false;
+        s.schedule.save_job(Some(0), j);
+        s.schedule_tick(MON + 6 * H);
+        assert_eq!(s.radio.vfos().len(), 2, "its VFO is made");
+        assert!(!s.radio.vfos()[1].recording, "the messages need no file");
+        for m in [1, 2, 15, 29] {
+            s.schedule_tick(MON + 6 * H + m * 60);
+            assert_eq!(s.radio.vfos().len(), 2, "still there at +{m} min");
+        }
+        assert!(s.sched_job_status(0).starts_with("REC until"));
+        // the user changes its type: the job is over, its VFO goes
+        s.with_vfo(1, |s| s.radio.set_type("Voice"));
+        s.schedule_tick(MON + 6 * H + 29 * 60 + 30);
+        assert_eq!(s.radio.vfos().len(), 1);
+        assert!(s.sched_job_status(0).starts_with("Skipped"));
+    }
+
+    #[test]
+    fn tune_only_watches_on_other_vfos_give_way_and_come_back() {
+        use crate::schedule::job::{After, BookmarkRef, Job, Tuning};
+        use crate::schedule::window::Window;
+        let mut s = AppState {
+            run: RunState::Running,
+            ..Default::default()
+        };
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("A", c, r).unwrap();
+        s.radio.add_vfo("B", c, r).unwrap();
+        s.radio.focus_vfo(0);
+        s.sync_slots();
+        let job = |name: &str, hz: u64, ty: &str, vfo: &str, start: u16, end: u16| Job {
+            bookmark: BookmarkRef {
+                list: "Ships".into(),
+                name: name.into(),
+            },
+            tuning: Tuning {
+                frequency_hz: hz,
+                vfo_type: ty.into(),
+                ..Tuning::default()
+            },
+            window: Window::new(start, end, [true; 7]),
+            action: JobAction::Tune,
+            vfo: vfo.into(),
+            ..Job::default()
+        };
+        let navtex = crate::vfo::types::NAVTEX;
+        // Master listens at 500 kHz; A watches 518 kHz and sets the
+        // center; B watches 490 kHz and keeps it.
+        s.schedule
+            .save_job(None, job("Home", 500_000, "Voice", "Master", 540, 540));
+        s.schedule
+            .save_job(None, job("NAVTEX 518", 518_000, navtex, "A", 545, 545));
+        let mut b = job("NAVTEX 490", 490_000, navtex, "B", 546, 546);
+        b.center = false;
+        s.schedule.save_job(None, b);
+        // a Record job on Master far away, then back to the previous Tune
+        let mut kbc = job("KBC", 15_770_000, "Voice", "Master", 700, 800);
+        kbc.action = JobAction::Record;
+        kbc.after = After::PrevTune;
+        s.schedule.save_job(None, kbc);
+        for m in [5 * 60 + 40, 5 * 60 + 45, 5 * 60 + 46] {
+            s.schedule_tick(MON + m * 60);
+        }
+        let in_span = |s: &AppState, i: usize| {
+            s.radio.vfos()[i].audible_in(s.center_hz(), s.display_span_hz())
+        };
+        assert_eq!(s.center_hz(), 518_000, "A set the center, B kept it");
+        assert_eq!(s.radio.vfos()[1].vfo_type, navtex);
+        assert_eq!(s.radio.vfos()[2].frequency_hz, 490_000);
+        assert!(in_span(&s, 1) && in_span(&s, 2));
+        // [Fit] for B's Tune only job takes in the watches then in effect
+        let bi = s
+            .schedule
+            .jobs()
+            .iter()
+            .position(|j| j.name() == "NAVTEX 490")
+            .unwrap();
+        s.schedule_request(SchedRequest::Edit(bi));
+        s.sched_editor.as_mut().unwrap().center = true;
+        s.sched_editor_outcome(SchedEditorOutcome::Fit);
+        let ed = s.sched_editor.as_ref().unwrap();
+        assert_eq!(ed.error, None, "all fit");
+        let fit = ed.center_hz().unwrap();
+        assert!((490_000..=518_000).contains(&fit), "{fit}");
+        assert_eq!(s.sched_editor_span(), "1 Master ok; 2 A ok");
+        s.sched_editor = None;
+        // the Record job takes the center away: the watches are out of
+        // span, nobody skipped
+        s.schedule_tick(MON + 7 * H);
+        assert_eq!(s.center_hz(), 15_770_000);
+        assert!(!in_span(&s, 1) && !in_span(&s, 2));
+        // it ends: Previous Tune on Master brings the center back
+        s.schedule_tick(MON + 8 * H);
+        assert_eq!(s.center_hz(), 500_000);
+        assert!(in_span(&s, 1) && in_span(&s, 2), "the watches are back");
+        assert_eq!(s.radio.vfos()[1].vfo_type, navtex);
+        assert_eq!(s.radio.vfos()[2].vfo_type, navtex);
     }
 
     #[test]

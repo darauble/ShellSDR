@@ -1,0 +1,274 @@
+khz,letter,call,name,country,navarea,lat,lon,lang,range_nm,status
+518,T,OST,Oostende Radio,Belgium,I,51.1825,2.8078,English,55,Operational
+518,V,OST,Oostende (Thames),Belgium,I,51.1825,2.8078,English,150,Operational
+518,U,ESA,Tallinn,Estonia,I,59.464,24.357,English,250,Operational
+518,A,FRC,Cross Corsen,France,I,48.476,-5.053,English,300,Operational
+518,S,DDH47,Pinneberg,Germany,I,53.675,9.8083,English,250,Operational
+518,R,,Reykjavik Radio (Saudanes),Iceland,I,66.1862,-18.952,English,450,Operational
+518,X,TFA,Reykjavik Radio (Grindavik),Iceland,I,63.8332,-22.4507,English,450,Operational
+518,W,,Valentia,Ireland,I,51.9333,-10.35,English,400,Operational
+518,Q,EJM,Malin Head,Ireland,I,55.3633,-7.3398,English,400,Operational
+518,P,,Netherlands Coastguard,Netherlands,I,52.9177,4.739,English,250,Operational
+518,L,LGO,Rogaland Radio,Norway,I,58.6487,5.6097,English,450,Operational
+518,N,LGD,Orlandet,Norway,I,63.6617,9.5467,English,450,Operational
+518,M,,Jeloya,Norway,I,59.4347,10.5913,English,200,Operational
+518,H,SAH,Bjuroklubb,Sweden,I,64.4618,21.5912,English,300,Operational
+518,J,SAA,Gislovshammar,Sweden,I,55.4897,14.3145,English,300,Operational
+518,I,SAG,Grimeton,Sweden,I,57.1053,12.3893,English,300,Operational
+518,G,GOC,Cullercoats,United Kingdom,I,55.0748,-1.4632,English,300,Operational
+518,O,GPK,Portpatrick,United Kingdom,I,54.844,-5.1245,English,300,Operational
+518,E,GNI,Niton,United Kingdom,I,50.5863,-1.2548,English,300,Operational
+518,K,GNI,Niton (for France),United Kingdom,I,50.5863,-1.2548,English,300,Operational
+518,D,OXJ,Torshavn Radio,Faroes,I,62.0145,-6.7908,English,300,Operational
+518,U,D4A,Sao Vicente Radio,Cape Verde,II,16.854,-25.0023,English,250,Non Operational
+518,S,,Lagos,Nigeria,II,6.3998,3.3818,English,250,Planned
+518,H,,Oron,Nigeria,II,4.8002,8.2557,English,250,Planned
+518,F,,Azores (S. Miguel),Portugal,II,37.8083,-25.5533,English,300,Operational
+518,R,CTV,Penalva (Lisbon),Portugal,II,38.6033,-9.03,English,300,Operational
+518,P,,Porto Santo (Madeira),Portugal,II,33.095,-16.34,English,300,Operational
+518,C,,Dakar,Senegal,II,14.7708,-17.34,English,200,Non Operational
+518,D,EAR,Coruna,Spain,II,43.3672,-8.4522,English,300,Operational
+518,G,EAC,Tarifa,Spain,II,36.0422,-5.5563,English,300,Operational
+518,I,,Las Palmas,Spain,II,28.4328,-16.3362,English,450,Operational
+518,B,7TA,Ain Taya Radio,Algeria,III,36.8038,3.2605,English,200,Operational
+518,R,,Baku (Chilov),Azerbaijan,III,40.3272,50.6122,English,200,Operational
+518,J,LZW,Varna Radio,Bulgaria,III,43.0668,27.7865,English,350,Operational
+518,Q,9AS,Split (Hvar Is),Croatia,III,43.1757,16.423,English,200,Operational
+518,M,,Cyprus Radio,Cyprus,III,34.738,32.6587,English,200,Operational
+518,N,SUH,Alexandria,Egypt,III,31.2,29.8667,English,350,Operational
+518,W,FRL,CROSS La Garde,France,III,43.1043,5.9915,English,250,Operational
+518,H,SVH,Irakleio,Greece,III,35.3222,25.7487,English,400,Operational
+518,K,SVK,Kerkyra,Greece,III,39.6072,19.8912,English,400,Operational
+518,L,SVL,Limnos,Greece,III,39.9068,25.1807,English,400,Operational
+518,G,,Fereydoonkenar Radio,Iran,III,36.7,52.55,English,250,Operational
+518,P,4XO,RCC Haifa,Israel,III,32.915,35.1183,English,200,Operational
+518,R,IAR,La Maddalena,Italy,III,41.2203,9.3928,English,320,Operational
+518,U,IAR,Mondolfo,Italy,III,43.7418,13.1388,English,320,Operational
+518,V,IAR,Sellia Marina,Italy,III,38.8702,16.7177,English,320,Operational
+518,S,,Surt,Libya,III,31.2,16.59,English,320,Planned
+518,O,9HD,Malta Radio,Malta,III,35.8382,14.4897,English,400,Operational
+518,T,9HD,Malta Radio (for Tunisia),Malta,III,35.8382,14.4897,English,400,Operational
+518,A,UDN,Novorossiysk,Russian Federation,III,44.6,37.9667,English,300,Operational
+518,W,,Astrakhan,Russian Federation,III,45.7833,47.55,English,250,Operational
+518,X,EAV,Cabo La Nao,Spain,III,38.7178,0.1758,English,220,Operational
+518,T,,Kelibia,Tunisia,III,36.8013,11.0382,English,270,Non Operational
+518,D,TAH,Istanbul,Turkey,III,41.0667,28.95,English,400,Operational
+518,E,TAF,Samsun,Turkey,III,41.3833,36.1833,English,400,Operational
+518,F,,Antalya,Turkey,III,36.15,32.4333,English,400,Operational
+518,I,TAN,Izmir,Turkey,III,38.2667,26.2667,English,400,Operational
+518,C,UTT,Odessa,Ukraine,III,46.3775,30.7475,English,250,Operational
+518,G,,Berdyansk,Ukraine,III,46.6362,36.762,English,250,Operational
+518,B,ZBM,Bermuda,Bermuda,IV,32.3512,-64.6577,English,280,Operational
+518,C,VCK,Moisie,Canada,IV,50.1958,-66.1123,English,300,Operational
+518,H,,Ferndale,Canada,IV,44.937,-81.2333,English,300,Operational
+518,P,XLJ,Pass Lake,Canada,IV,48.5633,-88.6562,English,300,Operational
+518,Q,VOO,Port Caledonia,Canada,IV,46.1858,-59.8962,English,300,Operational
+518,U,VAR-3,Chebogue,Canada,IV,43.7442,-66.122,English,300,Operational
+518,O,VON,Robin Hood Bay,Canada,IV,47.6108,-52.6697,English,300,Operational
+518,X,,Cartwright,Canada,IV,53.7087,-57.0225,English,300,Operational
+518,T,VFF,Iqaluit,Canada,IV,63.7303,-68.545,English,300,Operational
+518,C,,Santa Marta,Colombia,IV,11.0555,-74.2183,English,300,Under trial
+518,H,JPC,Curacao,Curacao,IV,12.1718,-68.8637,English,400,Operational
+518,W,OXI,Kook Island (Nuuk),Greenland,IV,64.0667,-52.0167,English,300,Operational
+518,M,,Simiutaq,Greenland,IV,60.6833,-46.5833,English,300,Operational
+518,A,NMA,Miami,United States,IV,25.6233,-80.3895,English,240,Operational
+518,F,NMF,Boston,United States,IV,41.7137,-70.5045,English,200,Operational
+518,G,NMG,New Orleans,United States,IV,29.8847,-89.9455,English,200,Operational
+518,N,NMN,Portsmouth,United States,IV,36.7287,-76.01,English,280,Operational
+518,R,NMR,Isabella,United States,IV,18.4667,-67.072,English,200,Operational
+518,E,,Charleston,United States,IV,32.8445,-79.95,English,200,Operational
+518,M,L3K,Ushuaia,Argentina,VI,-54.8,-68.3,English,280,Operational
+518,N,L3D,Rio Gallegos,Argentina,VI,-51.6167,-69.2,English,280,Operational
+518,O,L2W,Comodoro Rivadavia,Argentina,VI,-45.8417,-67.4733,English,280,Operational
+518,P,L2l,Bahia Blanca,Argentina,VI,-38.8667,-62.1,English,280,Operational
+518,Q,L2P,Mar del Plata,Argentina,VI,-38.05,-57.5333,English,280,Operational
+518,R,,Buenos Aires,Argentina,VI,-35.4833,-57.1667,English,280,Operational
+518,F,CWM27,La Paloma,Uruguay,VI,-34.6667,-54.15,English,280,Non Operational
+518,B,V5W,Walvis Bay,Namibia,VII,-23.05,14.6167,English,378,Non Operational
+518,C,ZSC,Cape Town Radio,South Africa,VII,-33.6828,18.7182,English,300,Operational
+518,I,ZSO,Port Elizabeth Radio,South Africa,VII,-34.0367,25.5562,English,300,Operational
+518,O,ZSD,Durban Radio,South Africa,VII,-29.8058,30.8158,English,300,Operational
+518,U,,Cape Columbine,South Africa,VII,-32.8258,17.8495,English,300,Planned
+518,G,WNB,Mumbai,India,VIII,19.0833,72.8333,English,250,Non Operational
+518,P,VWM,Chennai,India,VIII,13.1333,80.1667,English,250,Non Operational
+518,H,,Veraval,India,VIII,20.91,70.3833,English,250,Under trial
+518,J,,Vengurla Point,India,VIII,15.8533,73.6167,English,250,Under trial
+518,L,,Muttam Point,India,VIII,8.1233,77.3183,English,250,Under trial
+518,O,,Porto Novo,India,VIII,11.5033,79.77,English,250,Under trial
+518,Q,,Vakalpudi,India,VIII,17.0133,82.285,English,250,Under trial
+518,S,,Balasore,India,VIII,21.4867,86.9167,English,250,Under trial
+518,V,,Keating Point,India,VIII,9.2567,92.775,English,250,Under trial
+518,C,MAU,Mauritius,Mauritius,VIII,-20.1675,57.4782,English,400,Operational
+518,T,,Mahe,Seychelles,VIII,-4.6553,55.473,English,400,Operational
+518,B,A9M,Hamala,Bahrain,IX,26.1588,50.4725,English,300,Operational
+518,X,SUZ,Serapeum (Ismailia),Egypt,IX,30.4667,32.3667,English,400,Operational
+518,V,SUK,Kosseir,Egypt,IX,26.1,34.2833,English,400,Operational
+518,F,,Abbas Radio,Iran,IX,27.1,56.05,English,300,Operational
+518,A,EQM,Bushehr,Iran,IX,28.9833,50.8167,English,300,Operational
+518,M,A4M,Wattayah,Oman,IX,23.6128,58.5043,English,400,Non Operational
+518,D,,Salalah,Oman,IX,17.0317,54.2612,English,400,Planned
+518,P,ASK,Karachi,Pakistan,IX,24.8795,67.1657,English,400,Non Operational
+518,H,HZH,Jeddah,Saudi Arabia,IX,21.3833,39.1667,English,390,Non Operational
+518,M,XSI,Sanya,China,XI,18.2915,109.3633,English,250,Operational
+518,N,XSO,Guangzhou,China,XI,23.1593,113.5133,English,250,Operational
+518,O,XSL,Fuzhou,China,XI,25.9993,119.4417,English,250,Operational
+518,Q,XSG,Shanghai,China,XI,31.1132,121.5465,English,250,Operational
+518,R,XSZ,Dalian,China,XI,38.8448,121.5182,English,250,Operational
+518,D,,Pyongyang,DPR Korea,XI,38.993,125.7155,English,200,Operational
+518,E,,Hamhung,DPR Korea,XI,39.8333,127.6837,English,200,Operational
+518,A,PNK,Jayapura,Indonesia,XI,-2.5188,140.7217,English,300,Operational
+518,B,PKE,Ambon,Indonesia,XI,-3.6947,128.198,English,300,Operational
+518,D,,Makassar,Indonesia,XI,-5.0815,119.4972,English,300,Operational
+518,E,PKX,Jakarta,Indonesia,XI,-6.1192,106.863,English,300,Operational
+518,K,JNX,Kushiro,Japan,XI,42.9558,144.5895,English,400,Operational
+518,J,JNL,Otaru,Japan,XI,43.3255,140.4472,English,400,Operational
+518,I,,Yokohama,Japan,XI,35.2425,139.9213,English,400,Operational
+518,H,JNR,Moji,Japan,XI,34.015,130.935,English,400,Operational
+518,G,JNB,Naha,Japan,XI,26.0912,127.6687,English,400,Operational
+518,U,9MG,Penang,Malaysia,XI,5.4263,100.4067,English,350,Operational
+518,T,9WW,Miri,Malaysia,XI,4.4403,114.0252,English,350,Operational
+518,S,9WH 21,Sandakan,Malaysia,XI,5.8975,118.004,English,350,Operational
+518,J,DZS,Manila,Philippines,XI,14.5555,121.065,English,320,Non Operational
+518,R,,Davao,Philippines,XI,7.1217,125.657,English,320,Planned
+518,V,,Jukbyeon,Republic of Korea,XI,37.0575,129.4283,English,200,Operational
+518,W,,Byeonsan,Republic of Korea,XI,35.597,126.4863,English,200,Operational
+518,C,9VG,Singapore POCC,Singapore,XI,1.3442,103.9725,English,400,Operational
+518,F,HAS,Bangkok Radio,Thailand,XI,13.0245,100.02,English,400,Operational
+518,V,NRV,Guam,United States,XI,13.477,144.835,English,250,Operational
+518,X,,Ho Chi Minh Radio,Viet Nam,XI,10.39,107.1402,English,400,Operational
+518,K,XVT,Da Nang Radio,Viet Nam,XI,16.0555,108.157,English,400,Operational
+518,L,VRX,"Hong Kong, China",China,XI,22.2095,114.255,English,400,Operational
+518,D,VAJ,Digby Island,Canada,XII,54.3008,-130.4028,English,300,Operational
+518,H,XLK835,Amphitrite Point,Canada,XII,48.9213,-125.5397,English,300,Operational
+518,O,,Punta Soldado,Colombia,XII,3.8095,-77.1803,English,300,Planned
+518,L,,Ayora,Ecuador,XII,-0.7172,-90.3272,English,400,Non Operational
+518,C,NMC,San Francisco,United States,XII,37.9255,-122.7312,English,350,Operational
+518,J,NOJ,Kodiak,United States,XII,57.7772,-152.5287,English,200,Operational
+518,X,NOJ,Kodiak,United States,XII,57.7772,-152.5287,English,200,Operational
+518,O,NMO,Honolulu,United States,XII,21.435,-158.1442,English,350,Operational
+518,Q,NMO,Cambria,United States,XII,35.5187,-121.06,English,350,Operational
+518,W,NMW,Astoria,United States,XII,46.2067,-123.9563,English,216,Operational
+518,B,UFO,Kholmsk,Russian Federation,XIII,47.0333,142.05,English,300,Operational
+518,C,UBA2,Petropavlovsk-Kamchatskiy,Russian Federation,XIII,53.0,158.6667,English,300,Operational
+518,A,UIK,Vladivostok,Russian Federation,XIII,43.3833,131.9,English,230,Operational
+518,G,,Okhotsk,Russian Federation,XIII,59.3667,143.2,English,300,Operational
+518,D,UIB,Magadan,Russian Federation,XIII,59.6833,150.15,English,120,Operational
+518,A,CBA,Antofagasta,Chile,XV,-23.4912,-70.4232,English,400,Operational
+518,B,CBV,Valparaiso,Chile,XV,-32.8062,-71.4872,English,400,Operational
+518,C,CBT,Talcahuano,Chile,XV,-36.6292,-73.1168,English,400,Operational
+518,D,,Puerto Montt,Chile,XV,-41.7843,-73.8792,English,400,Operational
+518,E,CBM,Magallanes,Chile,XV,-52.9283,-70.8903,English,400,Operational
+518,F,CBY,Isla de Pascua,Chile,XV,-27.1475,-109.3768,English,400,Non Operational
+518,S,OBY2,Paita,Peru,XVI,-5.1,-81.1167,English,250,Operational
+518,U,OBC3,Callao,Peru,XVI,-12.03,-77.13,English,250,Operational
+518,W,OBF4,Mollendo,Peru,XVI,-17.005,-72.0317,English,250,Operational
+518,I,,Upernavik,Greenland,XVIII,72.7833,-56.15,English,300,Operational
+518,B,LGP,Bodo Radio,Norway,XIX,67.2692,14.4228,English,450,Operational
+518,C,LGV,Vardo Radio,Norway,XIX,70.3712,31.0972,English,450,Operational
+518,A,LGS,Svalbard (Isfjord),Norway,XIX,78.057,13.6098,English,450,Operational
+518,K,UHS,Murmansk,Russian Federation,XX,68.7667,32.9667,English,300,Operational
+518,L,UGE,Arkhangelsk,Russian Federation,XX,64.85,40.2833,English,300,Operational
+518,Q,,Tiksi,Russian Federation,XXI,71.6333,128.8333,English,300,Seasonal
+490,B,OST,Oostende Radio,Belgium,I,51.1825,2.8078,Dutch,55,Operational
+490,L,DDH47,Pinneberg,Germany,I,53.675,9.8083,German,250,Operational
+490,K,TFA,Reykjavik Radio (Grindavik),Iceland,I,63.8332,-22.4507,Icelandic,450,Operational
+490,E,,Reykjavik Radio (Saudanes),Iceland,I,66.1862,-18.952,Icelandic,450,Operational
+490,A,EJM,Malin Head,Ireland,I,55.3633,-7.3398,English,400,Operational
+490,U,GOC,Cullercoats,United Kingdom,I,55.0748,-1.4632,English,300,Operational
+490,C,GPK,Portpatrick,United Kingdom,I,54.844,-5.1245,English,300,Operational
+490,I,GNI,Niton,United Kingdom,I,50.5863,-1.2548,English,300,Operational
+490,T,GNI,Niton (for France),United Kingdom,I,50.5863,-1.2548,French,300,Operational
+490,P,D4A,Sao Vicente Radio,Cape Verde,II,16.854,-25.0023,Portuguese,250,Non Operational
+490,E,FRC,Ouessant,France,II,48.476,-5.053,French,300,Operational
+490,L,,Lagos,Nigeria,II,6.3998,3.3818,,250,Non Operational
+490,O,,Oron,Nigeria,II,4.8002,8.2557,,250,Non Operational
+490,J,,Azores (S. Miguel),Portugal,II,37.8083,-25.5533,Portuguese,300,Operational
+490,G,CTV,Penalva (Lisbon),Portugal,II,38.6033,-9.03,Portuguese,300,Operational
+490,M,,Porto Santo (Madeira),Portugal,II,33.095,-16.34,Portuguese,300,Operational
+490,M,,Dakar,Senegal,II,14.7708,-17.34,French,200,Non Operational
+490,W,EAR,Coruna,Spain,II,43.3672,-8.4522,Spanish,300,Operational
+490,T,EAC,Tarifa,Spain,II,36.0422,-5.5563,Spanish,300,Operational
+490,A,,Las Palmas,Spain,II,28.4328,-16.3362,Spanish,450,Operational
+490,K,7TA,Ain Taya Radio,Algeria,III,36.8038,3.2605,French,200,Operational
+490,M,,Baku (Chilov),Azerbaijan,III,40.3272,50.6122,Azerbaijan,200,Operational
+490,S,FRL,CROSS La Garde,France,III,43.1043,5.9915,French,250,Operational
+490,G,,Poti,Georgia,III,42.1328,41.661,English,350,Operational
+490,Q,SVH,Irakleio,Greece,III,35.3222,25.7487,Greek,400,Operational
+490,P,SVK,Kerkyra,Greece,III,39.6072,19.8912,Greek,400,Operational
+490,R,SVL,Limnos,Greece,III,39.9068,25.1807,Greek,400,Operational
+490,J,,Fereydoonkenar Radio,Iran,III,36.7,52.55,Farsi,250,Operational
+490,I,IAR,La Maddalena,Italy,III,41.2203,9.3928,Italian,320,Operational
+490,E,IAR,Mondolfo,Italy,III,43.7418,13.1388,Italian,320,Operational
+490,W,IAR,Sellia Marina,Italy,III,38.8702,16.7177,Italian,320,Operational
+490,N,,Piombino,Italy,III,42.9227,10.5408,English,320,Operational
+490,L,YOI,Constanta Radio,Romania,III,44.1,28.6333,Romanian,400,Operational
+490,M,EAV,Cabo La Nao,Spain,III,38.7178,0.1758,Spanish,220,Operational
+490,K,,Lattakia Radio,Syria,III,35.5355,35.775,,,Operational
+490,A,TAF,Samsun,Turkey,III,41.3833,36.1833,Turkish,400,Operational
+490,B,TAH,Istanbul,Turkey,III,41.0667,28.95,Turkish,400,Operational
+490,C,TAN,Izmir,Turkey,III,38.2667,26.2667,Turkish,400,Operational
+490,D,,Antalya,Turkey,III,36.15,32.4333,Turkish,400,Operational
+490,X,UTT,Odessa,Ukraine,III,46.3775,30.7475,English,250,Operational
+490,U,,Berdyansk,Ukraine,III,46.6362,36.762,English,250,Operational
+490,D,VCK,Moisie,Canada,IV,50.1958,-66.1122,French,300,Operational
+490,J,VOO,Port Caledonia,Canada,IV,46.1858,-59.8962,French,300,Operational
+490,V,VAR-3,Chebogue,Canada,IV,43.7442,-66.122,French,300,Operational
+490,S,VFF,Iqaluit,Canada,IV,63.7303,-68.545,French,300,Operational
+490,K,,Santa Marta,Colombia,IV,11.0555,-74.2183,Spanish,300,Planned
+490,A,L3K,Ushuaia,Argentina,VI,-54.8,-68.3,Spanish,280,Operational
+490,B,L3D,Rio Gallegos,Argentina,VI,-51.6167,-69.2,Spanish,280,Operational
+490,C,L2W,Comodoro Rivadavia,Argentina,VI,-45.8417,-67.4733,Spanish,280,Operational
+490,D,L2l,Bahia Blanca,Argentina,VI,-38.8667,-62.1,Spanish,280,Operational
+490,E,L2P,Mar del Plata,Argentina,VI,-38.05,-57.5333,Spanish,280,Operational
+490,F,,Buenos Aires,Argentina,VI,-35.4833,-57.1667,Spanish,280,Operational
+490,A,CWM27,La Paloma,Uruguay,VI,-34.6667,-54.15,Spanish,280,Non Operational
+490,P,,Veraval,India,VIII,20.91,70.3833,,250,Planned
+490,R,,Vengurla Point,India,VIII,15.8533,73.6167,,250,Planned
+490,T,,Muttam Point,India,VIII,8.1233,77.3183,,250,Planned
+490,E,,Porto Novo,India,VIII,11.5033,79.77,,250,Planned
+490,G,,Vakalpudi,India,VIII,17.0133,82.285,,250,Planned
+490,I,,Balasore,India,VIII,21.4867,86.9167,,250,Planned
+490,K,,Keating Point,India,VIII,9.2567,92.775,,250,Planned
+490,M,,Mahe,Seychelles,VIII,-4.6553,55.473,Creole,400,Operational
+490,I,,Abbas Radio,Iran,IX,27.1,56.05,Farsi,300,Operational
+490,D,EQM,Bushehr Radio,Iran,IX,28.9833,50.8167,Farsi,300,Operational
+490,F,A4M,Wattayah,Oman,IX,23.6128,58.5043,Arabic,400,Planned
+490,V,,Salalah,Oman,IX,17.0317,54.2612,Arabic,400,Planned
+486,A,XSI,Sanya,China,XI,18.2915,109.3633,Chinese,250,Under trial
+486,D,,Zhanjiang,China,XI,21.1597,110.3637,Chinese,250,Under trial
+486,B,XSO,Guangzhou,China,XI,23.1593,113.5133,Chinese,250,Under trial
+486,C,XSL,Fuzhou,China,XI,25.9993,119.4417,Chinese,250,Under trial
+486,E,XSG,Shanghai,China,XI,31.1132,121.5465,Chinese,250,Under trial
+486,S,,Tianjin,China,XI,39.0398,117.4492,Chinese,250,Under trial
+486,F,XSZ,Dalian,China,XI,38.8448,121.5182,Chinese,250,Under trial
+490,A,,Pyongyang,DPR Korea,XI,38.993,125.7155,Korean,200,Operational
+490,B,,Hamhung,DPR Korea,XI,39.8333,127.6837,Korean,200,Operational
+424,K,JNX,Kushiro,Japan,XI,42.9558,144.5895,Japanese,400,Operational
+424,J,JNL,Otaru,Japan,XI,43.3255,140.4472,Japanese,400,Operational
+424,I,,Yokohama,Japan,XI,35.2425,139.9213,Japanese,400,Operational
+424,H,JNR,Moji,Japan,XI,34.015,130.935,Japanese,400,Operational
+424,G,JNB,Naha,Japan,XI,26.0913,127.6688,Japanese,400,Operational
+490,I,,Puerto Princesa,Philippines,XI,9.7393,118.7333,Tagalog,320,Planned
+490,J,,Jukbyeon,Republic of Korea,XI,37.0575,129.4283,Korean,200,Operational
+490,K,,Byeonsan,Republic of Korea,XI,35.597,126.4863,Korean,200,Operational
+490,F,XVT,Da Nang Radio,Viet Nam,XI,16.0555,108.157,Vietnamese,400,Operational
+490,V,,Vung Tau Radio,Viet Nam,XI,10.39,107.1402,Vietnamese,400,Operational
+490,C,,Punta Soldado,Colombia,XII,3.8095,-77.1803,Spanish,300,Planned
+490,A,,Ayora,Ecuador,XII,-0.7172,-90.3272,Spanish,400,Non Operational
+490,G,CBA,Antofagasta,Chile,XV,-23.4912,-70.4232,Spanish,400,Operational
+490,H,CBV,Valparaiso,Chile,XV,-32.8062,-71.4872,Spanish,400,Operational
+490,I,CBT,Talcahuano,Chile,XV,-36.6292,-73.1168,Spanish,400,Operational
+490,J,,Puerto Montt,Chile,XV,-41.7843,-73.8792,Spanish,400,Operational
+490,K,CBM,Magallanes,Chile,XV,-52.9283,-70.8903,Spanish,400,Operational
+490,L,CBY,Isla de Pascua,Chile,XV,-27.1475,-109.3768,Spanish,400,Non Operational
+4209.5,X,SUZ,Serapeum (Ismalia),Egypt,IX,30.4667,32.25,,,
+4209.5,P,,Ohi-lung (Keelung),Taiwan,XI,25.1333,121.75,,,
+4209.5,P,,Linyuan,Taiwan,XI,22.4833,120.4167,,,
+4209.5,V,XSX,Chi-lung (Keelung),Taiwan,XI,25.1333,121.75,,,
+4209.5,X,,Linyuan,Taiwan,XI,22.4833,120.4167,,,
+4209.5,M,TAH,Istanbul,Turkey,III,41.0667,28.95,,,
+4209.5,W,,Haiphong,Vietnam,XI,20.7333,106.7333,,,
+0,,SVO,Olympia Radio,Greece,III,37.6467,21.63,,,
+0,,UAT,Moscow Radio,Russia,XIII,55.7558,37.6173,,,
+0,,L2C,Buenos Aires (Prefectura Naval),Argentina,VI,-34.6037,-58.3816,,,
+0,,XSG,Shanghai Radio,China,XI,31.2304,121.4737,,,

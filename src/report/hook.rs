@@ -27,6 +27,8 @@ pub struct HookFilter {
     pub dsc: bool,
     /// HFDL emergency and caution alerts.
     pub hfdl: bool,
+    /// NAVTEX search and rescue messages (subject D).
+    pub navtex: bool,
     /// Health warnings (disk, temperature, throttling, the clock, nothing
     /// decoded, the noise floor).
     pub health: bool,
@@ -38,6 +40,7 @@ impl HookFilter {
             (Level::Error, _) => self.errors,
             (Level::Warning, Category::Dsc) => self.dsc || self.warnings,
             (Level::Warning, Category::Hfdl) => self.hfdl || self.warnings,
+            (Level::Warning, Category::Navtex) => self.navtex || self.warnings,
             (Level::Warning, Category::Health) => self.health || self.warnings,
             (Level::Warning, _) => self.warnings,
             (Level::Info, _) => false,
@@ -184,6 +187,7 @@ mod tests {
             warnings: false,
             dsc: true,
             hfdl: true,
+            navtex: true,
             health: false,
         };
         assert!(f.wants(&ev(Level::Error, Category::Rec, "x")));

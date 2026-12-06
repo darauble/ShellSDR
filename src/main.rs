@@ -12,6 +12,12 @@ use shellsdr::{config, ui};
 fn main() {
     let args = Cli::parse();
 
+    // The status page's child process (spec 49.9): nothing else of
+    // ShellSDR runs in it.
+    if args.status_server {
+        std::process::exit(shellsdr::status::child::run());
+    }
+
     // Route SoapySDR/driver native logging (e.g. sdrplay's `[INFO] devIdx: ...`
     // lines) into the Rust `log` crate so they never hit stdout/stderr and
     // corrupt the ratatui display. We install no `log` logger, so these
@@ -21,6 +27,7 @@ fn main() {
     unsafe {
         std::env::set_var("SOAPY_SDR_LOG_LEVEL", "0");
     }
+    #[cfg(feature = "soapy")]
     soapysdr::configure_logging();
 
     #[cfg(not(feature = "gui"))]
@@ -80,6 +87,16 @@ fn main() {
         AppState::with_real_source()
     };
     state.set_theme_registry(registry);
+    // Bandplans from the same kind of search path (spec 29).
+    let (plans, plan_errors) = shellsdr::bandplan::load(&shellsdr::bandplan::search_dirs(
+        resource_env.as_deref(),
+        Some(&base_dir),
+        &cwd,
+    ));
+    for e in &plan_errors {
+        eprintln!("warning: bandplan load: {e}");
+    }
+    state.bandplan.set_plans(plans);
     // Bookmarks are shared by all instances (one file in the config dir),
     // loaded before the per-instance view settings select a list.
     let bookmarks = shellsdr::bookmarks::model::StoreFile::with_legacy(

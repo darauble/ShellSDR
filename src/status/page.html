@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101010">
+<meta name="referrer" content="no-referrer">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg">
+<title>ShellSDR</title>
+<style>
+/* The colours are the running ShellSDR's theme (/api/theme, spec 49.5). */
+:root {
+  --bg: #101010; --text: #FFFFFF; --dim: #808080; --accent: #FFFF00;
+  --border: #808080; --border-focused: #FFFF00; --field-idle: #808080;
+  --field-selected: #FFFFFF; --editing-fg: #000000; --editing-bg: #FFFF00;
+  --off-note: #585858;
+  /* fixed as in the terminal: distress red, urgency yellow, health dots */
+  --alarm: #E03030; --warn: #E0C030; --ok: #40C040;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 14px/1.35 "DejaVu Sans Mono", "Roboto Mono", ui-monospace, monospace;
+  -webkit-text-size-adjust: 100%; }
+body { display: flex; flex-direction: column; max-width: 640px; margin: 0 auto; }
+.top { padding: 8px 10px; display: flex; align-items: center; gap: 8px;
+  border-bottom: 1px solid var(--border); padding-top: max(8px, env(safe-area-inset-top)); }
+.top .host { font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top .sub { color: var(--dim); font-size: 12px; white-space: nowrap; }
+.top .age { margin-left: auto; color: var(--dim); font-size: 12px; white-space: nowrap; }
+.top .back { color: var(--accent); cursor: pointer; padding-right: 4px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none;
+  background: var(--off-note); }
+.dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); }
+.dot.alarm { background: var(--alarm); }
+.banner { background: var(--warn); color: #000; padding: 5px 10px; font-size: 12px;
+  font-family: system-ui, sans-serif; display: none; }
+.banner.on { display: block; }
+main { flex: 1; overflow-y: auto; padding: 6px 8px 10px; display: flex;
+  flex-direction: column; gap: 6px; -webkit-overflow-scrolling: touch; }
+.tabs { display: flex; border-top: 1px solid var(--border);
+  padding-bottom: env(safe-area-inset-bottom); }
+.tabs button { flex: 1; text-align: center; padding: 8px 0 10px; color: var(--field-idle);
+  font: inherit; font-size: 12px; background: none; border: 0; cursor: pointer; }
+.tabs button b { display: block; font-size: 17px; font-weight: normal; }
+.tabs button.on { color: var(--accent); }
+.badge { background: var(--alarm); color: #fff; border-radius: 8px; padding: 0 5px;
+  font-size: 10px; margin-left: 2px; }
+fieldset.blk { margin: 0; padding: 4px 8px 6px; border: 1px solid var(--border);
+  border-radius: 0; min-width: 0; }
+fieldset.blk.focus { border-color: var(--border-focused); }
+fieldset.blk > legend { padding: 0 3px; color: var(--text); }
+fieldset.blk.focus > legend { color: var(--border-focused); }
+.kv { display: flex; justify-content: space-between; gap: 8px; }
+.kv > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kv > :last-child { text-align: right; flex: none; }
+.dim { color: var(--dim); } .acc { color: var(--accent); }
+.off { color: var(--off-note); }
+.alarmtxt { color: var(--alarm); font-weight: bold; } .warntxt { color: var(--warn); }
+.small { font-size: 12px; }
+.rec { color: var(--alarm); }
+.vfo { display: grid; grid-template-columns: auto 1fr auto; gap: 0 8px; align-items: baseline;
+  padding: 1px 0; }
+.vfo .name { color: var(--field-selected); }
+.vfo .name.act { color: var(--accent); }
+.vfo .meta { grid-column: 1 / -1; color: var(--dim); font-size: 12px; }
+.vfo .f { font-weight: bold; }
+.lvl { display: inline-block; width: 40px; height: 6px; background: #ffffff18;
+  position: relative; vertical-align: middle; }
+.lvl > i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); }
+canvas.wf { width: 100%; height: 72px; display: block; image-rendering: pixelated;
+  background: #000; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { border: 1px solid var(--field-idle); color: var(--field-idle); padding: 2px 9px;
+  font: inherit; font-size: 12px; background: none; cursor: pointer; }
+.chip.on { background: var(--editing-bg); color: var(--editing-fg); border-color: var(--editing-bg); }
+.feed { display: flex; flex-direction: column; gap: 7px; }
+.item { border-left: 3px solid var(--border); padding: 2px 0 2px 7px; }
+.item.distress { border-left-color: var(--alarm); }
+.item.urgency { border-left-color: var(--warn); }
+.item .h { display: flex; gap: 6px; font-size: 12px; color: var(--dim); }
+.item .h .t { margin-left: auto; }
+.item .tag { color: var(--accent); }
+.item .x { overflow-wrap: anywhere; }
+.item img { display: block; margin-top: 4px; max-width: 100%; width: 220px;
+  border: 1px solid var(--border); cursor: pointer; background: #000; }
+.lane { display: grid; grid-template-columns: 84px 1fr; gap: 4px; align-items: center;
+  font-size: 12px; white-space: nowrap; margin: 2px 0; }
+.lane > span { overflow: hidden; text-overflow: ellipsis; }
+.track { position: relative; height: 16px; background: #ffffff0d; }
+.track span { position: absolute; top: 2px; bottom: 2px; min-width: 2px;
+  background: var(--field-idle); opacity: .75; }
+.track span.run { background: var(--accent); opacity: 1; }
+.track .now { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--border-focused); }
+.hours { display: flex; justify-content: space-between; padding-left: 88px; font-size: 11px;
+  color: var(--dim); }
+.job { display: grid; grid-template-columns: 56px 1fr; gap: 1px 8px; font-size: 13px;
+  padding: 4px 0; border-bottom: 1px dotted var(--border); }
+.job .w { color: var(--dim); font-size: 12px; grid-column: 2; }
+.job.run .s { color: var(--accent); }
+.job.done, .job.dis { color: var(--off-note); }
+.log { font-size: 12px; display: flex; flex-direction: column; gap: 3px; }
+.log div { display: grid; grid-template-columns: 40px 52px 1fr; gap: 6px; }
+.log .x { overflow-wrap: anywhere; }
+.lv-warning { color: var(--warn); } .lv-error { color: var(--alarm); } .lv-info { color: var(--dim); }
+.btn { display: block; text-align: center; border: 1px solid var(--field-selected);
+  color: var(--field-selected); padding: 9px; background: none; font: inherit; cursor: pointer;
+  width: 100%; }
+.btn.prim { background: var(--editing-bg); color: var(--editing-fg); border-color: var(--editing-bg); }
+.row2 { display: flex; gap: 8px; }
+input.field { width: 100%; border: 1px solid var(--field-idle); padding: 8px; font: inherit;
+  color: var(--field-selected); background: transparent; }
+input.field:focus { outline: none; background: var(--editing-bg); color: var(--editing-fg);
+  border-color: var(--editing-bg); }
+.lbl { font-size: 12px; color: var(--dim); margin: 8px 0 3px; }
+.bigpic { width: 100%; display: block; border: 1px solid var(--border); background: #000;
+  touch-action: pinch-zoom; }
+.empty { color: var(--dim); padding: 10px 2px; }
+.nav { display: flex; justify-content: space-between; align-items: center; }
+.nav button { background: none; border: 0; color: var(--accent); font: inherit; padding: 4px 10px;
+  cursor: pointer; }
+.nav button:disabled { color: var(--off-note); }
+</style>
+</head>
+<body>
+<div class="top" id="top"><span class="dot" id="dot"></span><span class="host" id="host">ShellSDR</span><span class="sub" id="sub"></span><span class="age" id="age"></span></div>
+<div class="banner" id="banner"></div>
+<main id="main"><div class="empty">Loading…</div></main>
+<nav class="tabs" id="tabs">
+  <button data-tab="now"><b>◉</b>Now</button>
+  <button data-tab="activity"><b>≡</b>Activity<span id="badge"></span></button>
+  <button data-tab="schedule"><b>▦</b>Schedule</button>
+  <button data-tab="log"><b>☰</b>Log</button>
+</nav>
+<script>
+"use strict";
+// ── state ──────────────────────────────────────────────────────────────
+const S = {
+  token: "", tab: "now", snap: null, snapAt: 0, run: "", seq: 0, events: [],
+  rows: [], rowSpan: 0, theme: null, offlineSince: 0, needToken: false,
+  filter: "all", logLevels: { info: false, warning: true, error: true }, logBack: 0,
+  logDay: null, logEvents: [], picture: null, seen: 0,
+};
+const ACTIVITY = ["DSC", "HFDL", "NAVTEX", "FAX", "DIGITAL"];
+const store = {
+  get(k) { try { return localStorage.getItem("shellsdr." + k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem("shellsdr." + k, v); } catch (e) {} },
+};
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// the token: from the address (#t=...) once, then kept on this phone
+(function () {
+  const m = location.hash.match(/[#&]t=([^&]+)/);
+  if (m) { S.token = decodeURIComponent(m[1]); store.set("token", S.token);
+    history.replaceState(null, "", location.pathname + location.search); }
+  else S.token = store.get("token") || "";
+  // a tab in the address (`/?tab=log`) opens it
+  S.tab = new URLSearchParams(location.search).get("tab") || store.get("tab") || "now";
+  if (!["now", "activity", "schedule", "log"].includes(S.tab)) S.tab = "now";
+  S.filter = store.get("filter") || "all";
+  S.seen = +(store.get("seen") || 0);
+})();
+
+// ── times in the receiver's clock ──────────────────────────────────────
+const off = () => (S.snap ? S.snap.offset_min : 0) * 60;
+const clock = t => new Date((t + off()) * 1000).toISOString().slice(11, 16);
+const dayOf = t => new Date((t + off()) * 1000).toISOString().slice(0, 10);
+const dayStart = t => Math.floor((t + off()) / 86400) * 86400 - off();
+function dur(s) {
+  s = Math.max(0, Math.floor(s)); const d = Math.floor(s / 86400), h = Math.floor(s / 3600) % 24,
+    m = Math.floor(s / 60) % 60;
+  return d ? `${d}d ${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}` : `${h}:${String(m).padStart(2, "0")}`;
+}
+function bytes(n) {
+  if (n == null) return "–";
+  if (n < 1e6) return (n / 1e3).toFixed(0) + " kB";
+  if (n < 1e9) return (n / 1e6).toFixed(0) + " MB";
+  return (n / 1e9).toFixed(1) + " GB";
+}
+const khz = k => (Math.round(k * 100) / 100).toString();
+
+// ── network ────────────────────────────────────────────────────────────
+async function api(path) {
+  const h = S.token ? { Authorization: "Bearer " + S.token } : {};
+  const r = await fetch(path, { headers: h, cache: "no-store" });
+  if (r.status === 401) { const e = new Error("token"); e.auth = true; throw e; }
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+const picUrl = (seq, w) => `/api/picture/${seq}?${w ? "w=" + w + "&" : ""}token=${encodeURIComponent(S.token)}`;
+
+async function loadTheme() {
+  try { const t = await api("/api/theme"); if (t && t.ui) applyTheme(t); } catch (e) {}
+}
+function applyTheme(t) {
+  S.theme = t; const s = document.documentElement.style;
+  for (const [k, v] of Object.entries(t.ui)) if (v) s.setProperty("--" + k.replace(/_/g, "-"), v);
+  if (t.bg) { s.setProperty("--bg", t.bg);
+    document.querySelector('meta[name="theme-color"]').content = t.bg; }
+}
+
+async function poll() {
+  if (document.hidden) return;
+  const before = [S.seq, S.needToken, !!S.offlineSince, !!S.snap].join();
+  try {
+    const snap = await api("/api/snapshot");
+    S.needToken = false;
+    if (snap.run !== S.run) {
+      // ShellSDR started again: its events are numbered anew
+      const first = !S.run; S.run = snap.run; S.seq = 0; S.events = [];
+      const stored = store.get("run");
+      if (stored !== snap.run) { store.set("run", snap.run); if (!first || stored) S.seen = 0; }
+      loadTheme();
+    }
+    if (snap.ready) { if (!S.snap || snap.now !== S.snap.now) S.snapAt = Date.now(); S.snap = snap; }
+    if (snap.theme && S.theme && snap.theme !== S.theme.name) loadTheme();
+    let more = true;
+    while (more) {
+      const ev = await api(`/api/events?since=${S.seq}&limit=500`);
+      if (ev.run !== S.run) break;
+      for (const e of ev.events) if (e.seq > S.seq) { S.events.push(e); S.seq = e.seq; }
+      more = ev.more;
+    }
+    if (S.events.length > 5000) S.events.splice(0, S.events.length - 5000);
+    if (S.offlineSince) { S.offlineSince = 0; }
+    if (!S.theme) loadTheme();
+  } catch (e) {
+    if (e.auth) { S.needToken = true; }
+    else if (!S.offlineSince) S.offlineSince = Date.now();
+  }
+  // a list with pictures is redrawn only when something came
+  const quiet = (S.tab === "activity" || S.picture) && before === [S.seq, S.needToken, !!S.offlineSince, !!S.snap].join();
+  if (quiet) renderTop(); else render();
+}
+
+async function pollSpectrum() {
+  if (document.hidden || S.tab !== "now" || S.needToken || S.picture) return;
+  try {
+    const sp = await api("/api/spectrum");
+    if (!sp.db || !sp.db.length) return;
+    if (sp.span_hz !== S.rowSpan || (S.rows[0] && S.rows[0].length !== sp.db.length)) S.rows = [];
+    S.rowSpan = sp.span_hz; S.rowCenter = sp.center_hz;
+    S.rows.unshift(sp.db); if (S.rows.length > 72) S.rows.pop();
+    drawWaterfall();
+  } catch (e) {}
+}
+
+// ── drawing ────────────────────────────────────────────────────────────
+function hex(h) { return [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)); }
+function grad(stops, x) {
+  x = Math.max(0, Math.min(1, x));
+  const p = x * (stops.length - 1), i = Math.min(Math.floor(p), stops.length - 2), f = p - i;
+  const a = stops[i], b = stops[i + 1];
+  return [0, 1, 2].map(k => Math.round(a[k] + (b[k] - a[k]) * f));
+}
+function drawWaterfall() {
+  const c = $("wf"); if (!c || !S.rows.length) return;
+  const w = S.rows[0].length, h = 72; c.width = w; c.height = h;
+  const g = c.getContext("2d"), img = g.createImageData(w, h);
+  const stops = ((S.theme && S.theme.waterfall) || ["#000000", "#005078", "#00C8C8", "#FFFF00", "#FF0000"]).map(hex);
+  const all = S.rows.flat().slice().sort((a, b) => a - b);
+  const lo = all[Math.floor(all.length * 0.2)], hi = Math.max(all[all.length - 1], lo + 20);
+  for (let y = 0; y < Math.min(h, S.rows.length); y++) {
+    const row = S.rows[y];
+    for (let x = 0; x < w; x++) {
+      const [R, G, B] = grad(stops, (row[x] - lo) / (hi - lo)), o = (y * w + x) * 4;
+      img.data[o] = R; img.data[o + 1] = G; img.data[o + 2] = B; img.data[o + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  const lab = $("wflab");
+  if (lab && S.rowSpan) {
+    const a = (S.rowCenter - S.rowSpan / 2) / 1e3, b = (S.rowCenter + S.rowSpan / 2) / 1e3;
+    lab.innerHTML = `<span>${khz(a)}</span><span>${khz(S.rowCenter / 1e3)}</span><span>${khz(b)}</span>`;
+  }
+}
+
+function healthDot() {
+  const s = S.snap; if (!s) return "";
+  const now = s.now, p = s.health.problem;
+  const alarmUnseen = S.events.some(e => e.seq > S.seen && isDistress(e));
+  if (alarmUnseen || (p && p.level === "error" && now - p.time < 3600)) return "alarm";
+  if (p && now - p.time < 3600) return "warn";
+  return s.health.running ? "ok" : "";
+}
+const isDistress = e => /DISTRESS|MAYDAY|EMERGENCY/i.test(e.text) && e.level !== "info";
+const isUrgency = e => /URGENCY|PAN.?PAN|CAUTION/i.test(e.text) && e.level !== "info";
+const unseenAlerts = () => S.events.filter(e => e.seq > S.seen && e.level !== "info" && ACTIVITY.includes(e.cat)).length;
+
+function renderTop() {
+  const s = S.snap;
+  $("dot").className = "dot " + healthDot();
+  $("host").textContent = s ? s.host : "ShellSDR";
+  const sub = { now: s ? s.version : "", activity: "Activity", schedule: "Schedule", log: "Log" }[S.tab];
+  $("sub").textContent = sub || "";
+  // how long since ShellSDR last moved its clock forward (not the fetch)
+  const age = s ? Math.max(0, Math.round((Date.now() - S.snapAt) / 1000) - 1) : null;
+  $("age").textContent = s ? (age <= 3 ? "live" : age < 120 ? age + " s ago" : Math.round(age / 60) + " min ago") : "";
+  const b = $("banner");
+  if (S.offlineSince) {
+    const when = s ? clock(s.now) : "";
+    b.textContent = `No connection to ${s ? s.host : "ShellSDR"}${when ? " since " + when : ""} · showing the last data · retrying`;
+    b.classList.add("on");
+  } else b.classList.remove("on");
+  const n = unseenAlerts();
+  $("badge").innerHTML = n ? `<span class="badge">${n}</span>` : "";
+  for (const t of document.querySelectorAll("#tabs button")) t.classList.toggle("on", t.dataset.tab === S.tab);
+}
+
+function render() {
+  renderTop();
+  const m = $("main");
+  if (S.needToken) return renderConnect(m);
+  if (S.picture) return renderPicture(m);
+  if (!S.snap) { m.innerHTML = `<div class="empty">${S.offlineSince ? "Cannot reach ShellSDR." : "Waiting for ShellSDR…"}</div>`; return; }
+  ({ now: renderNow, activity: renderActivity, schedule: renderSchedule, log: renderLog })[S.tab](m);
+}
+
+function renderConnect(m) {
+  m.innerHTML = `<fieldset class="blk focus"><legend>Connect</legend>
+    <div class="lbl">Token</div><input class="field" id="tok" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(S.token)}">
+    <div class="lbl">It is shown in ShellSDR: Report, Settings, Status page. Kept in this phone's browser.</div>
+    <div style="margin-top:10px"><button class="btn prim" id="go">Connect</button></div></fieldset>`;
+  $("go").onclick = () => { S.token = $("tok").value.trim(); store.set("token", S.token); S.needToken = false; poll(); };
+}
+
+function renderNow(m) {
+  const s = S.snap, h = s.health;
+  const p = h.problem;
+  const probCls = p && s.now - p.time < 3600 ? (p.level === "error" ? "alarmtxt" : "warntxt") : "dim";
+  const clk = h.clock == null ? "" : h.clock ? "clock ✓" : `<span class="warntxt">clock ✗</span>`;
+  const cpu = [h.temp_c != null ? `CPU ${Math.round(h.temp_c)} °C` : "", h.dsp != null ? `DSP ${Math.round(h.dsp * 100)} %` : ""].filter(Boolean).join(" · ");
+  let html = `<fieldset class="blk focus"><legend>Health</legend>
+    <div class="kv"><span>Up ${dur(h.up_s)}</span><span>Source ${dur(h.source_s)}</span></div>
+    <div class="kv"><span>${esc(h.source || h.kind)}</span><span class="${h.running ? "acc" : "dim"}">${h.running ? "running" : "stopped"}</span></div>
+    ${cpu || clk ? `<div class="kv"><span>${cpu}</span><span>${clk}</span></div>` : ""}
+    ${h.disk_free != null ? `<div class="kv"><span>Disk ${bytes(h.disk_free)} free</span><span class="dim">${h.days_left != null ? "~" + Math.round(h.days_left) + " days" : ""}</span></div>` : ""}
+    ${h.throttled ? `<div class="warntxt small">${esc(h.throttled)}</div>` : ""}
+    ${h.drops ? `<div class="warntxt small">${h.drops} IQ blocks dropped</div>` : ""}
+    ${p ? `<div class="${probCls} small">${p.level === "error" ? "!!" : "!"} ${clock(p.time)} ${esc(p.text)}</div>` : ""}
+  </fieldset>`;
+  if (h.running && s.span_hz) {
+    html += `<fieldset class="blk"><legend>Spectrum</legend><canvas class="wf" id="wf"></canvas>
+      <div class="kv small dim" id="wflab"></div></fieldset>`;
+  }
+  html += `<fieldset class="blk"><legend>VFOs (${s.vfos.length})</legend>`;
+  for (const v of s.vfos) {
+    const bits = [];
+    if (!v.enabled) bits.push("off");
+    else if (!v.in_span) bits.push("out of span");
+    if (v.mode) bits.push(esc(v.mode));
+    if (v.level != null && v.enabled) bits.push(`<span class="lvl"><i style="width:${Math.round(Math.min(1, v.level) * 100)}%"></i></span>${v.decoding ? " decoding" : ""}`);
+    if (v.muted) bits.push("muted");
+    if (v.recording) bits.push(`<span class="rec">● REC</span>`);
+    html += `<div class="vfo"><span class="name${v.active ? " act" : ""}">${v.n} ${esc(v.name)}</span><span class="${v.enabled ? "" : "off"}">${esc(v.type)}</span><span class="f${v.enabled ? "" : " off"}">${khz(v.khz)}</span>
+      <span class="meta">${bits.join(" · ")}</span></div>`;
+  }
+  html += `</fieldset>`;
+  const sc = s.schedule, run = sc.jobs.filter(j => j.running);
+  const next = sc.jobs.filter(j => !j.running && j.next && j.enabled).sort((a, b) => a.next - b.next).slice(0, 2);
+  html += `<fieldset class="blk"><legend>Schedule${sc.enabled ? "" : " (off)"}: ${esc(sc.list)}</legend>`;
+  for (const j of run) html += `<div class="kv"><span class="acc">▶ ${esc(j.name)}</span><span class="dim">${j.end ? "to " + clock(j.end) : ""}</span></div>`;
+  for (const j of next) html += `<div class="kv"><span>${esc(j.name)} <span class="dim small">${esc(j.vfo)}</span></span><span class="dim">${dayOf(j.next) === dayOf(s.now) ? "" : dayOf(j.next).slice(5) + " "}${clock(j.next)}</span></div>`;
+  if (!run.length && !next.length) html += `<div class="dim">nothing planned</div>`;
+  html += `</fieldset>`;
+  m.innerHTML = html;
+  drawWaterfall();
+}
+
+function itemHtml(e) {
+  const cls = isDistress(e) ? "distress" : isUrgency(e) || e.level !== "info" ? "urgency" : "";
+  const txt = isDistress(e) ? "alarmtxt" : cls === "urgency" ? "warntxt" : "";
+  const img = e.file ? `<img loading="lazy" src="${picUrl(e.seq, 440)}" data-seq="${e.seq}" alt="picture">` : "";
+  return `<div class="item ${cls}"><div class="h"><span class="tag">${esc(e.cat)}</span><span class="t">${dayOf(e.time) === dayOf(S.snap.now) ? "" : dayOf(e.time).slice(5) + " "}${clock(e.time)}</span></div>
+    <div class="x ${txt}">${esc(e.text)}</div>${img}</div>`;
+}
+
+function renderActivity(m) {
+  if (S.events.length) { S.seen = Math.max(S.seen, S.events[S.events.length - 1].seq); store.set("seen", S.seen); renderTop(); }
+  const chips = [["all", "All"], ["DSC", "DSC"], ["NAVTEX", "NAVTEX"], ["HFDL", "HFDL"], ["pictures", "Pictures"]];
+  const keep = e => ACTIVITY.includes(e.cat) && (S.filter === "all" || (S.filter === "pictures" ? !!e.file : e.cat === S.filter));
+  const list = S.events.filter(keep).slice(-300).reverse();
+  m.innerHTML = `<div class="chips">${chips.map(([k, l]) => `<button class="chip${S.filter === k ? " on" : ""}" data-f="${k}">${l}</button>`).join("")}</div>
+    <div class="feed">${list.map(itemHtml).join("") || `<div class="empty">Nothing decoded yet. DSC distress and urgency, HFDL and NAVTEX alerts and every finished picture come here.</div>`}</div>`;
+  for (const b of m.querySelectorAll(".chip")) b.onclick = () => { S.filter = b.dataset.f; store.set("filter", S.filter); render(); };
+  for (const i of m.querySelectorAll("img[data-seq]")) i.onclick = () => openPicture(+i.dataset.seq);
+}
+
+function openPicture(seq) { S.picture = seq; history.pushState({ pic: seq }, ""); render(); }
+window.onpopstate = () => { if (S.picture) { S.picture = null; render(); } };
+function renderPicture(m) {
+  const pics = S.events.filter(e => e.file), i = pics.findIndex(e => e.seq === S.picture);
+  const e = pics[i];
+  if (!e) { S.picture = null; return render(); }
+  $("sub").textContent = ""; $("host").innerHTML = `<span class="back" id="back">◂</span>${esc(e.cat)} ${clock(e.time)}`;
+  $("back").onclick = () => history.back();
+  m.innerHTML = `<img class="bigpic" src="${picUrl(e.seq, 1600)}" alt="picture">
+    <div class="small dim">${esc(e.text)}<br>${esc(e.file)}</div>
+    <div class="row2"><button class="btn" id="older" ${i <= 0 ? "disabled" : ""}>◂ Older</button><button class="btn" id="newer" ${i >= pics.length - 1 ? "disabled" : ""}>Newer ▸</button></div>`;
+  $("older").onclick = () => { if (i > 0) { S.picture = pics[i - 1].seq; render(); } };
+  $("newer").onclick = () => { if (i < pics.length - 1) { S.picture = pics[i + 1].seq; render(); } };
+}
+
+function renderSchedule(m) {
+  const s = S.snap, sc = s.schedule, d0 = dayStart(s.now), pos = t => ((t - d0) / 864).toFixed(2);
+  const lanes = [...new Set(sc.jobs.filter(j => j.enabled).map(j => j.vfo))];
+  let html = `<fieldset class="blk"><legend>Today ${dayOf(s.now)}${sc.enabled ? "" : " (scheduler off)"}</legend>`;
+  for (const lane of lanes) {
+    html += `<div class="lane"><span>${esc(lane)}</span><div class="track">`;
+    for (const j of sc.jobs.filter(j => j.enabled && j.vfo === lane))
+      for (const [a, b] of j.today) {
+        const st = Math.max(a, d0), en = Math.min(Math.max(b, a + 60), d0 + 86400);
+        html += `<span class="${j.running && a <= s.now && s.now < b ? "run" : ""}" style="left:${pos(st)}%;width:${((en - st) / 864).toFixed(2)}%"></span>`;
+      }
+    html += `<div class="now" style="left:${pos(s.now)}%"></div></div></div>`;
+  }
+  if (!lanes.length) html += `<div class="dim">No jobs in ${esc(sc.list)}.</div>`;
+  else html += `<div class="hours"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>`;
+  html += `</fieldset><div>`;
+  const order = j => j.running ? 0 : j.enabled && j.next ? 1 : 2;
+  const jobs = sc.jobs.slice().sort((a, b) => order(a) - order(b) || (a.next || 9e12) - (b.next || 9e12));
+  for (const j of jobs) {
+    const cls = j.running ? "run" : j.enabled ? "" : "dis";
+    const when = j.running ? "▶ now" : j.enabled && j.next ? (dayOf(j.next) === dayOf(s.now) ? clock(j.next) : dayOf(j.next).slice(5)) : "off";
+    const what = j.action === "Off" ? "Turn VFO off" : `${khz(j.khz)} ${esc(j.type)} · ${j.action === "Tune" ? "Tune only" : "Record"}`;
+    html += `<div class="job ${cls}"><span class="s">${when}</span><span>${esc(j.name)}</span>
+      <span class="w">${esc(j.vfo)} · ${what} · ${esc(j.window)}${j.days ? " " + esc(j.days) : ""} · ${j.repeat === "Once" ? "once" : "weekly"}</span></div>`;
+  }
+  if (!jobs.length) html += `<div class="empty">The list ${esc(sc.list)} has no jobs.</div>`;
+  m.innerHTML = html + `</div>`;
+}
+
+async function loadLogDay() {
+  const today = dayOf(S.snap.now);
+  const d = new Date(today + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() - S.logBack);
+  const day = d.toISOString().slice(0, 10);
+  if (S.logBack === 0) { S.logDay = null; S.logEvents = []; return; }
+  if (S.logDay === day) return;
+  try { const r = await api("/api/log?day=" + day); S.logDay = day; S.logEvents = r.events; }
+  catch (e) { S.logDay = day; S.logEvents = []; }
+}
+
+function renderLog(m) {
+  const s = S.snap, t = s.today;
+  const today = dayOf(s.now), d0 = dayStart(s.now);
+  const events = S.logBack === 0 ? S.events.filter(e => e.time >= d0) : S.logEvents;
+  const shown = events.filter(e => S.logLevels[e.level]).slice().reverse();
+  const day = S.logBack === 0 ? "Today" : (S.logDay || "…");
+  let html = "";
+  if (S.logBack === 0) {
+    html += `<fieldset class="blk"><legend>Today</legend>${t.work.length ? t.work.map(l => `<div style="white-space:pre">${esc(l)}</div>`).join("") : `<div class="dim">nothing decoded yet</div>`}
+      <div class="kv small dim"><span>${t.warnings} warnings</span><span>${t.errors} errors</span></div></fieldset>`;
+  }
+  html += `<div class="nav"><button id="prev">◂</button><span>${day}</span><button id="next" ${S.logBack === 0 ? "disabled" : ""}>▸</button></div>
+    <div class="chips">${[["error", "Errors"], ["warning", "Warnings"], ["info", "Info"]].map(([k, l]) => `<button class="chip${S.logLevels[k] ? " on" : ""}" data-l="${k}">${l}</button>`).join("")}</div>
+    <div class="log">${shown.map(e => `<div><span>${clock(e.time)}</span><span class="lv-${e.level}">${esc(e.cat)}</span><span class="x">${esc(e.text)}</span></div>`).join("") || `<div class="dim">nothing</div>`}</div>`;
+  m.innerHTML = html;
+  for (const b of m.querySelectorAll(".chip")) b.onclick = () => { S.logLevels[b.dataset.l] = !S.logLevels[b.dataset.l]; render(); };
+  $("prev").onclick = async () => { S.logBack++; await loadLogDay(); render(); };
+  $("next").onclick = async () => { S.logBack = Math.max(0, S.logBack - 1); await loadLogDay(); render(); };
+}
+
+// ── wiring ─────────────────────────────────────────────────────────────
+for (const b of document.querySelectorAll("#tabs button")) b.onclick = () => {
+  S.tab = b.dataset.tab; store.set("tab", S.tab); S.picture = null; render();
+  if (S.tab === "now") pollSpectrum();
+};
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { poll(); pollSpectrum(); } });
+poll();
+setInterval(poll, 3000);
+setInterval(pollSpectrum, 1000);
+setInterval(renderTop, 1000);
+</script>
+</body>
+</html>

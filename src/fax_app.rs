@@ -148,8 +148,11 @@ impl AppState {
     pub fn work_area_view_shown(&self) -> bool {
         self.dsc_view_shown()
             || self.hfdl_view_shown()
+            || self.navtex_view_shown()
             || self.fax_view_shown()
             || self.digital_view_shown()
+            || self.rtty_view_shown()
+            || self.voice_view_shown()
             || self.page_shown()
     }
 
@@ -269,6 +272,18 @@ impl AppState {
             .into_iter()
             .partition(|i| matches!(i, DataItem::HfdlFrame { .. } | DataItem::HfdlStatus { .. }));
         self.hfdl_receive(hfdl, now);
+        let (drm, other): (Vec<_>, Vec<_>) = other
+            .into_iter()
+            .partition(|i| matches!(i, DataItem::DrmStatus(_)));
+        self.drm_receive(drm, now);
+        let (navtex, other): (Vec<_>, Vec<_>) = other
+            .into_iter()
+            .partition(|i| matches!(i, DataItem::NavtexText { .. }));
+        self.navtex_receive(navtex, now);
+        let (rtty, other): (Vec<_>, Vec<_>) = other
+            .into_iter()
+            .partition(|i| matches!(i, DataItem::RttyText { .. }));
+        self.rtty_receive(rtty, now);
         self.dsc_receive(other, now);
         if fax.is_empty() {
             return;
@@ -292,7 +307,10 @@ impl AppState {
         let v = self.radio.active();
         let naming = RecNaming {
             dir: dir.to_path_buf(),
-            template: v.rec_template.clone(),
+            template: match self.rec_clash_prefix() {
+                Some(p) => format!("{p}_{}", v.rec_template),
+                None => v.rec_template.clone(),
+            },
             vfo_name: v.name.clone(),
             freq_hz: v.frequency_hz as f64,
         };

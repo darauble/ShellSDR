@@ -58,6 +58,14 @@ impl FreqEntry {
         }
     }
 
+    /// Tune to `hz` from outside (a click, a retune), keeping the digit
+    /// cursor where the user left it and dropping any pending edit.
+    pub fn retune(&mut self, hz: u64) {
+        self.committed_hz = hz;
+        self.working_hz = hz;
+        self.dirty = false;
+    }
+
     /// The value currently shown (working value while editing).
     pub fn display_hz(&self) -> u64 {
         self.working_hz

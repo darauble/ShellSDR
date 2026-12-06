@@ -170,8 +170,9 @@ pub struct HfdlUi {
     pub menu: Option<(usize, usize)>,
     /// The latest notice and when it goes away (Unix seconds).
     pub notice: Option<(String, u64)>,
-    /// The VFO frequency the channels were counted at.
-    pub vfo_hz: u64,
+    /// The HFDL VFOs' frequencies the channels were counted at (1.0.0:
+    /// every HFDL VFO's channels are in the one box).
+    pub vfo_hz: Vec<u64>,
 }
 
 /// How long a notice stays (s).
@@ -198,14 +199,14 @@ impl AppState {
     /// HFDL, stop it when it stops being one, follow the message folder,
     /// the menus' settings and the location; with `tick`, the periodic work.
     pub fn sync_hfdl(&mut self, now: i64, tick: bool) {
-        if !self.hfdl_active() {
+        // One service for every HFDL VFO (1.0.0): it lives while any is.
+        let Some(settings) = self.type_vfo(HFDL).map(|v| v.type_settings()) else {
             if self.hfdl.is_some() {
                 self.hfdl = None;
                 self.hfdl_ui.menu = None;
             }
             return;
-        }
-        let settings = self.radio.active().type_settings();
+        };
         let rec = std::path::PathBuf::from(crate::app::expand_home(self.rec_dir_of(HFDL)));
         let dir = crate::vfo::types::hfdl::message_dir(&settings, &rec);
         let prefs = HfdlPrefs::from_settings(&settings);
@@ -235,7 +236,15 @@ impl AppState {
                 }
             }
         }
-        let vfo = self.radio.active().frequency_hz;
+        let a = self.radio.active_index();
+        let vfo: Vec<u64> = self
+            .radio
+            .vfos()
+            .iter()
+            .enumerate()
+            .filter(|(i, v)| v.vfo_type == HFDL && (*i == a || v.enabled))
+            .map(|(_, v)| v.frequency_hz)
+            .collect();
         if self.hfdl_ui.vfo_hz != vfo {
             self.hfdl_ui.vfo_hz = vfo;
             if let Some(s) = self.hfdl.as_mut() {
@@ -825,12 +834,15 @@ impl AppState {
 }
 
 impl AppState {
-    /// Set the user's location (shared by DSC and HFDL; saved with the
+    /// Set the user's location (shared by DSC, HFDL and NAVTEX; saved with the
     /// configuration).
     pub fn set_location(&mut self, loc: Option<(f64, f64)>) {
         self.location = loc;
         if let Some(h) = self.hfdl.as_mut() {
             h.set_location(loc);
+        }
+        if let Some(n) = self.navtex.as_mut() {
+            n.set_location(loc);
         }
         if self.dsc_active()
             && let Some(d) = self.dsc.as_ref()

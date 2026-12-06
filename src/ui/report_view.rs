@@ -80,6 +80,16 @@ pub fn work_lines(p: &Period) -> Vec<String> {
         v.push(format!(" HFDL    {hfdl:>4} msgs{extra}"));
         v.push(format!("         {planes:>4} planes, {gs} stations"));
     }
+    let nav = p.get(keys::NAVTEX_MESSAGES) + p.get(keys::NAVTEX_TEXTS);
+    if nav > 0 {
+        let sar = p.get(keys::NAVTEX_SAR);
+        let extra = if sar > 0 {
+            format!(" ({sar} SAR)")
+        } else {
+            String::new()
+        };
+        v.push(format!(" NAVTEX  {nav:>4} msgs{extra}"));
+    }
     let fax = p.get(keys::FAX_PICTURES);
     if fax > 0 {
         v.push(format!(" FAX     {fax:>4} pictures"));
@@ -145,6 +155,15 @@ pub fn panel_rows(state: &AppState) -> Vec<(String, RowKind)> {
     if let Some((free, days)) = state.report_seen.disk {
         let days = days.map_or(String::new(), |d| format!(" (~{d:.0} days)"));
         rows.push((format!("Disk {} free{days}", bytes(free)), RowKind::Text));
+    }
+    if state.report_config.status_page {
+        let (text, problem) = state.status_line();
+        let kind = if problem {
+            RowKind::Problem
+        } else {
+            RowKind::Text
+        };
+        rows.push((format!("Status page: {text}"), kind));
     }
     if let Some(e) = r.last_problem() {
         let clock = r.clock(state.utc_offset_min);

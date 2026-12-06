@@ -1,10 +1,12 @@
 //! Theme discovery and loading from the filesystem, with embedded fallback.
 //!
 //! Step 3.6a. Themes are loaded from a search path of directories; the first
-//! occurrence of a given theme name wins. The embedded built-ins are always
-//! included last so the app always has Default and Retro. New `*.json` files
+//! occurrence of a given name wins. The embedded built-ins are always
+//! included last so the app always has the shipped ones. New `*.json` files
 //! dropped into any search directory are picked up at the next start (or when
-//! the registry is rebuilt).
+//! the registry is rebuilt). Since 0.4.9 (spec 29) a file is one of three
+//! kinds by its name: `*.waterfall.json` waterfall colors, `*.bandplan.json`
+//! bandplan colors, any other `*.json` a UI theme.
 //!
 //! Search directories, highest priority first:
 //!   1. `$SHELLSDR_RESOURCE_DIR/themes` (explicit override, dev/testing)
@@ -16,8 +18,18 @@
 
 use std::path::{Path, PathBuf};
 
-use super::theme::{Theme, ThemeRegistry};
-use super::theme_spec::ThemeSpec;
+use super::theme::{
+    BandplanTheme, Theme, ThemeRegistry, WaterfallTheme, builtin_parts, builtin_ui,
+};
+use super::theme_spec::{BandplanSpec, ThemeSpec, WaterfallSpec};
+
+/// What a theme directory holds.
+#[derive(Debug, Default)]
+pub struct Loaded {
+    pub themes: Vec<Theme>,
+    pub waterfalls: Vec<WaterfallTheme>,
+    pub bandplans: Vec<BandplanTheme>,
+}
 
 /// Compute the ordered theme search directories.
 pub fn theme_search_dirs(
@@ -38,15 +50,43 @@ pub fn theme_search_dirs(
     dirs
 }
 
-/// Load every `*.json` theme from `dir` (non-recursive). Invalid files are
-/// skipped (with the error returned alongside for optional reporting). Returns
-/// (themes, errors).
-pub fn load_dir(dir: &Path) -> (Vec<Theme>, Vec<String>) {
-    let mut themes = Vec::new();
+/// Parse one file by its kind into `out`.
+fn load_file(path: &Path, text: &str, out: &mut Loaded) -> Result<(), String> {
+    let file = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let err = |e: super::theme_spec::ThemeParseError| e.to_string();
+    if file.ends_with(".waterfall.json") {
+        let w = WaterfallSpec::from_json(text)
+            .and_then(|w| w.to_waterfall())
+            .map_err(err)?;
+        out.waterfalls.push(w);
+    } else if file.ends_with(".bandplan.json") {
+        let b = BandplanSpec::from_json(text)
+            .and_then(|b| b.to_bandplan())
+            .map_err(err)?;
+        out.bandplans.push(b);
+    } else {
+        let spec = ThemeSpec::from_json(text).map_err(err)?;
+        // An old theme's own waterfall is also offered on its own.
+        if let Some(w) = spec.legacy_waterfall().map_err(err)? {
+            out.waterfalls.push(w);
+        }
+        out.themes.push(spec.to_theme().map_err(err)?);
+    }
+    Ok(())
+}
+
+/// Load every `*.json` theme part from `dir` (non-recursive). Invalid files
+/// are skipped (with the error returned alongside for optional reporting).
+/// Returns (parts, errors).
+pub fn load_dir(dir: &Path) -> (Loaded, Vec<String>) {
+    let mut out = Loaded::default();
     let mut errors = Vec::new();
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
-        Err(_) => return (themes, errors), // missing dir is not an error
+        Err(_) => return (out, errors), // missing dir is not an error
     };
     let mut paths: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -54,15 +94,14 @@ pub fn load_dir(dir: &Path) -> (Vec<Theme>, Vec<String>) {
         .collect();
     paths.sort(); // deterministic order
     for path in paths {
-        match std::fs::read_to_string(&path) {
-            Ok(s) => match ThemeSpec::from_json(&s).and_then(|spec| spec.to_theme()) {
-                Ok(t) => themes.push(t),
-                Err(e) => errors.push(format!("{}: {e}", path.display())),
-            },
-            Err(e) => errors.push(format!("{}: {e}", path.display())),
+        let res = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|s| load_file(&path, &s, &mut out));
+        if let Err(e) = res {
+            errors.push(format!("{}: {e}", path.display()));
         }
     }
-    (themes, errors)
+    (out, errors)
 }
 
 /// Build the theme registry: disk themes from the search dirs first (so a user
@@ -70,18 +109,25 @@ pub fn load_dir(dir: &Path) -> (Vec<Theme>, Vec<String>) {
 /// then the embedded built-ins as the guaranteed fallback. De-duplication by
 /// name keeps the first occurrence, so earlier (higher-priority) dirs win.
 pub fn build_registry(search_dirs: &[PathBuf]) -> (ThemeRegistry, Vec<String>) {
-    let mut themes = Vec::new();
+    let mut all = Loaded::default();
     let mut errors = Vec::new();
     for dir in search_dirs {
-        let (mut ts, mut errs) = load_dir(dir);
-        themes.append(&mut ts);
+        let (mut l, mut errs) = load_dir(dir);
+        all.themes.append(&mut l.themes);
+        all.waterfalls.append(&mut l.waterfalls);
+        all.bandplans.append(&mut l.bandplans);
         errors.append(&mut errs);
     }
     // Embedded built-ins last: only used if not already provided by a file of
     // the same name.
-    themes.push(Theme::builtin_default());
-    themes.push(Theme::builtin_retro());
-    (ThemeRegistry::from_themes(themes), errors)
+    let (mut w, mut b) = builtin_parts();
+    all.themes.extend(builtin_ui());
+    all.waterfalls.append(&mut w);
+    all.bandplans.append(&mut b);
+    (
+        ThemeRegistry::from_parts(all.themes, all.waterfalls, all.bandplans),
+        errors,
+    )
 }
 
 #[cfg(test)]
@@ -103,8 +149,8 @@ mod tests {
 
     #[test]
     fn missing_dir_yields_no_themes_no_error() {
-        let (themes, errors) = load_dir(Path::new("/definitely/not/here"));
-        assert!(themes.is_empty());
+        let (loaded, errors) = load_dir(Path::new("/definitely/not/here"));
+        assert!(loaded.themes.is_empty());
         assert!(errors.is_empty());
     }
 
@@ -142,6 +188,36 @@ mod tests {
             ratatui::style::Color::Rgb(0xAB, 0xCD, 0xEF)
         );
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn files_are_sorted_into_their_kinds() {
+        let dir = std::env::temp_dir().join(format!("shellsdr-kinds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("sea.waterfall.json"),
+            r##"{"name": "Sea", "waterfall": ["#000010", "#00FFFF"]}"##,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("sea.bandplan.json"),
+            r##"{"name": "Sea", "text": "#FFFFFF", "other": "#808080",
+                "types": {"marine": "#00FFFF"}}"##,
+        )
+        .unwrap();
+        let (mut reg, errors) = build_registry(std::slice::from_ref(&dir));
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(!reg.names().contains(&"Sea".to_string()), "not a UI theme");
+        assert!(reg.select_waterfall(Some("Sea")));
+        assert!(reg.select_bandplan(Some("Sea")));
+        let t = reg.current();
+        assert_eq!(t.waterfall, vec![(0, 0, 0x10), (0, 0xFF, 0xFF)]);
+        // opacity defaults to SDR++'s 100 over black
+        assert_eq!(
+            t.bandplan.of("marine").0,
+            ratatui::style::Color::Rgb(0, 100, 100)
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

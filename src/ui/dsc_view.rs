@@ -19,6 +19,8 @@ use crate::ui::theme::Theme;
 
 /// Height of the status box (border, header, the channel row, border).
 const STATUS_HEIGHT: u16 = 4;
+/// The most channel rows the status box shows (a DSC VFO each, 1.0.0).
+const MAX_CHANNEL_ROWS: u16 = 4;
 
 /// The view's regions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,8 +45,19 @@ impl DscLayout {
     }
 }
 
-/// Lay out the view in `area` (inside the VFO view's frame).
+/// Lay out the view in `area` (inside the VFO view's frame), one channel.
 pub fn layout(area: Rect, detail_open: bool, how: DetailLayout, banner: bool) -> DscLayout {
+    layout_n(area, detail_open, how, banner, 1)
+}
+
+/// Lay out the view with a status row for each of `channels` DSC VFOs.
+pub fn layout_n(
+    area: Rect,
+    detail_open: bool,
+    how: DetailLayout,
+    banner: bool,
+    channels: usize,
+) -> DscLayout {
     let row = |y: u16, h: u16| Rect::new(area.x, y, area.width, h);
     let bottom = area.y + area.height;
     let menu = row(area.y, 1.min(area.height));
@@ -61,7 +74,8 @@ pub fn layout(area: Rect, detail_open: bool, how: DetailLayout, banner: bool) ->
         *y += h;
         r
     };
-    let status = take(&mut y, STATUS_HEIGHT);
+    let extra = (channels.max(1) as u16).min(MAX_CHANNEL_ROWS) - 1;
+    let status = take(&mut y, STATUS_HEIGHT + extra);
     let banner = if banner {
         take(&mut y, 1)
     } else {
@@ -115,7 +129,8 @@ pub fn layout_for(area: Rect, state: &AppState) -> DscLayout {
         Some(s) => (s.prefs().detail_layout, s.alert().is_some()),
         None => (DetailLayout::Auto, false),
     };
-    layout(area, state.dsc_ui.detail_open, how, banner)
+    let n = crate::dsc_app::dsc_channels(state).len();
+    layout_n(area, state.dsc_ui.detail_open, how, banner, n)
 }
 
 /// The detail text's lines wrapped to `width`.
@@ -307,62 +322,78 @@ fn render_status(frame: &mut Frame, r: Rect, state: &AppState, theme: &Theme) {
         cell("Status", sw),
         cell("Level", lw)
     );
-    let v = state.radio.active();
     let source = state
         .source
         .source_label()
         .unwrap_or_else(|| "No source".to_string());
-    let meter = state.dsc_ui.meter.filter(|_| live);
     let lookup = state.dsc.as_ref().is_some_and(|s| s.lookup_pending());
-    let (status, hot) = match meter {
-        None => ("idle", false),
-        Some(m) if m.decoding => ("DECODING...", true),
-        _ if lookup => ("API_REQ...", true),
-        Some(m) if m.level > 0.6 => ("activity", false),
-        Some(_) => ("silent", false),
-    };
-    let level = meter.map_or(0.0, |m| m.level.clamp(0.0, 1.0));
-    let bars = (level * lw as f32).round() as usize;
-    let status_style = if hot {
+    let channels = crate::dsc_app::dsc_channels(state);
+    let several = channels.len() > 1;
+    let mut lines = vec![Line::from(Span::styled(
+        cell(&header, w),
         Style::default()
-            .fg(Color::Black)
-            .bg(Color::Yellow)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        theme.text_style()
-    };
-    let lines = vec![
-        Line::from(Span::styled(
-            cell(&header, w),
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD),
+    ))];
+    for ch in channels.iter().take(MAX_CHANNEL_ROWS as usize) {
+        let meter = ch.meter.filter(|_| live);
+        let (status, hot) = match meter {
+            None => ("idle", false),
+            Some(m) if m.decoding => ("DECODING...", true),
+            _ if lookup => ("API_REQ...", true),
+            Some(m) if m.level > 0.6 => ("activity", false),
+            Some(_) => ("silent", false),
+        };
+        let level = meter.map_or(0.0, |m| m.level.clamp(0.0, 1.0));
+        let bars = (level * lw as f32).round() as usize;
+        let status_style = if hot {
             Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(vec![
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            theme.text_style()
+        };
+        // Several DSC VFOs: each row names its VFO.
+        let src = if several {
+            format!("{}: {source}", ch.name)
+        } else {
+            source.clone()
+        };
+        let row_style = if ch.active && several {
+            theme.text_style().add_modifier(Modifier::BOLD)
+        } else {
+            theme.text_style()
+        };
+        lines.push(Line::from(vec![
             Span::styled(
                 format!(
                     "{} {} ",
-                    cell(&crate::dsc_app::channel_label(v.frequency_hz), cw),
-                    cell(&source, srcw)
+                    cell(&crate::dsc_app::channel_label(ch.hz), cw),
+                    cell(&src, srcw)
                 ),
-                theme.text_style(),
+                row_style,
             ),
             Span::styled(cell(status, sw), status_style),
             Span::styled(
                 format!(" {}", cell(&"|".repeat(bars), lw)),
                 theme.text_style(),
             ),
-        ]),
-    ];
+        ]));
+    }
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// Column widths of the message list for `w` columns: (time, sev+ecc,
-/// source, format, category, from, to, subject); zero = not shown.
-fn columns(w: usize) -> [usize; 8] {
-    let base = [8, 3, 0, 4, 8, 9, 9, 0];
+/// source, format, category, from, to, subject, km); zero = not shown.
+/// The km column (the calling station's distance) comes before the source.
+fn columns(w: usize) -> [usize; 9] {
+    let base = [8, 3, 0, 4, 8, 9, 9, 0, 0];
     let mut c = base;
-    let used = |c: &[usize; 8]| c.iter().filter(|x| **x > 0).map(|x| x + 1).sum::<usize>();
+    let used = |c: &[usize; 9]| c.iter().filter(|x| **x > 0).map(|x| x + 1).sum::<usize>();
+    if used(&c) + 6 <= w {
+        c[8] = 5;
+    }
     if used(&c) + 12 <= w {
         c[2] = 11;
     }
@@ -411,9 +442,9 @@ fn render_list(frame: &mut Frame, r: Rect, state: &AppState, theme: &Theme, hits
     let w = inner.width as usize;
     let c = columns(w);
     let heads = [
-        "TIME", "S", "SRC", "FMT", "CATEGORY", "FROM", "TO", "SUBJECT",
+        "TIME", "S", "SRC", "FMT", "CATEGORY", "FROM", "TO", "SUBJECT", "   KM",
     ];
-    let join = |cells: [String; 8]| {
+    let join = |cells: [String; 9]| {
         cells
             .iter()
             .zip(c)
@@ -447,6 +478,7 @@ fn render_list(frame: &mut Frame, r: Rect, state: &AppState, theme: &Theme, hits
                 lr.from,
                 lr.to,
                 lr.subject,
+                format!("{:>5}", lr.km),
             ]),
             w,
         );
@@ -697,9 +729,11 @@ mod tests {
     #[test]
     fn columns_drop_source_and_subject_when_narrow() {
         let narrow = columns(44);
-        assert_eq!(narrow[2], 0, "no SRC");
+        assert_eq!((narrow[2], narrow[8]), (0, 0), "no SRC, no KM");
+        let mid = columns(54);
+        assert_eq!((mid[2], mid[8]), (0, 5), "KM before SRC");
         let wide = columns(100);
-        assert_eq!(wide[2], 11);
+        assert_eq!((wide[2], wide[8]), (11, 5));
         assert!(wide[7] >= 8, "SUBJECT takes the rest");
     }
 

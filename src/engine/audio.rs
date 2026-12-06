@@ -110,6 +110,42 @@ pub fn output_sample(s: f32, volume: f32) -> f32 {
     }
 }
 
+/// Linear resampling of the mono stream from `from` Hz to `to` Hz (a
+/// pass-through when they are equal). Audio is speech and decoder tones
+/// band-limited well below either Nyquist, so linear is enough.
+struct Resampler {
+    step: f64,
+    pos: f64,
+    a: f32,
+    b: f32,
+}
+
+impl Resampler {
+    fn new(from: u32, to: u32) -> Self {
+        Self {
+            step: from as f64 / to.max(1) as f64,
+            pos: 1.0,
+            a: 0.0,
+            b: 0.0,
+        }
+    }
+
+    /// The next output sample, pulling input samples from `pull` as needed.
+    fn next(&mut self, mut pull: impl FnMut() -> f32) -> f32 {
+        if self.step == 1.0 {
+            return pull();
+        }
+        while self.pos >= 1.0 {
+            self.a = self.b;
+            self.b = pull();
+            self.pos -= 1.0;
+        }
+        let s = self.a + (self.b - self.a) * self.pos as f32;
+        self.pos += self.step;
+        s
+    }
+}
+
 /// Owns the cpal stream; dropping it stops playback.
 pub struct AudioOutput {
     _stream: cpal::Stream,
@@ -146,23 +182,36 @@ impl AudioOutput {
 
         let supported = device.default_output_config().map_err(|e| e.to_string())?;
         let channels = supported.channels() as usize;
+        let native = supported.sample_rate().0;
 
-        let config = cpal::StreamConfig {
-            channels: supported.channels(),
-            sample_rate: cpal::SampleRate(sample_rate),
-            buffer_size: cpal::BufferSize::Default,
-        };
-
-        let err_fn = |e| eprintln!("audio stream error: {e}");
-        let stream = device
-            .build_output_stream(
+        // The requested rate when the device takes it (PipeWire and ALSA
+        // convert), else the device's own rate with the samples resampled
+        // here: Windows' shared-mode WASAPI takes only its mix rate (spec 56).
+        let mut rates = vec![sample_rate];
+        if native != sample_rate {
+            rates.push(native);
+        }
+        let mut last_err = String::new();
+        let mut stream = None;
+        for rate in rates {
+            let config = cpal::StreamConfig {
+                channels: supported.channels(),
+                sample_rate: cpal::SampleRate(rate),
+                buffer_size: cpal::BufferSize::Default,
+            };
+            let rx = rx.clone();
+            let volume = Arc::clone(&volume);
+            let mut rs = Resampler::new(sample_rate, rate);
+            let err_fn = |e| eprintln!("audio stream error: {e}");
+            match device.build_output_stream(
                 &config,
                 move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
                     let vol = f32::from_bits(volume.load(Ordering::Relaxed));
                     // Fill frame by frame; one mono sample fans out to all
                     // channels. Silence on underrun.
                     for frame in out.chunks_mut(channels) {
-                        let s = output_sample(rx.try_recv().unwrap_or(0.0), vol);
+                        let s = rs.next(|| rx.try_recv().unwrap_or(0.0));
+                        let s = output_sample(s, vol);
                         for ch in frame.iter_mut() {
                             *ch = s;
                         }
@@ -170,8 +219,15 @@ impl AudioOutput {
                 },
                 err_fn,
                 None,
-            )
-            .map_err(|e| e.to_string())?;
+            ) {
+                Ok(s) => {
+                    stream = Some(s);
+                    break;
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        let stream = stream.ok_or_else(|| format!("audio output: {last_err}"))?;
 
         stream.play().map_err(|e| e.to_string())?;
         Ok(Self { _stream: stream })
@@ -231,6 +287,44 @@ impl Drop for PipeWireNodeEnv {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resampling_keeps_the_rate_and_the_shape() {
+        // equal rates: every sample as it is
+        let mut r = Resampler::new(48_000, 48_000);
+        let mut n = 0.0;
+        let out: Vec<f32> = (0..4)
+            .map(|_| {
+                r.next(|| {
+                    n += 1.0;
+                    n
+                })
+            })
+            .collect();
+        assert_eq!(out, vec![1.0, 2.0, 3.0, 4.0]);
+        // 48 kHz into 44.1 kHz: one second in is one second out
+        let mut r = Resampler::new(48_000, 44_100);
+        let mut pulled = 0usize;
+        for _ in 0..44_100 {
+            r.next(|| {
+                pulled += 1;
+                0.0
+            });
+        }
+        assert!((pulled as i64 - 48_000).abs() <= 2, "pulled {pulled}");
+        // a ramp stays a ramp (values between its neighbours, rising)
+        let mut r = Resampler::new(48_000, 44_100);
+        let mut x = 0.0f32;
+        let out: Vec<f32> = (0..100)
+            .map(|_| {
+                r.next(|| {
+                    x += 1.0;
+                    x
+                })
+            })
+            .collect();
+        assert!(out.windows(2).all(|w| w[1] > w[0]));
+    }
 
     #[test]
     fn volume_is_applied_before_the_full_scale_limit() {

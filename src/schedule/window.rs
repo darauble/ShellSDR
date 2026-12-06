@@ -220,6 +220,7 @@ impl Window {
 /// The local clock's offset from UTC in minutes at `now` (e.g. +120 for
 /// EET in summer), from the C library (`TZ` and `/etc/localtime`). 0 when
 /// unknown.
+#[cfg(unix)]
 pub fn local_offset_min(now: u64) -> i32 {
     let Ok(t) = libc::time_t::try_from(now) else {
         return 0;
@@ -233,6 +234,15 @@ pub fn local_offset_min(now: u64) -> i32 {
         }
         (tm.tm_gmtoff / 60) as i32
     }
+}
+
+/// The same elsewhere (Windows): from jiff's system time zone.
+#[cfg(not(unix))]
+pub fn local_offset_min(now: u64) -> i32 {
+    let Ok(ts) = jiff::Timestamp::from_second(now as i64) else {
+        return 0;
+    };
+    jiff::tz::TimeZone::system().to_offset(ts).seconds() / 60
 }
 
 #[cfg(test)]
