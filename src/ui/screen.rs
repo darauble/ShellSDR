@@ -116,6 +116,13 @@ pub fn prepare(state: &mut AppState, full: Rect) {
                 .len();
         state.reconcile_hfdl(l.list_rows(), l.detail_rows(), lines);
     }
+    if state.ale_view_shown() {
+        let l = crate::ui::ale_view::layout_for(inner, state);
+        let lines =
+            crate::ui::ale_view::detail_lines(state, l.detail.width.saturating_sub(2) as usize)
+                .len();
+        state.reconcile_ale(l.list_rows(), l.detail_rows(), lines);
+    }
     if state.navtex_view_shown() {
         let l = crate::ui::navtex_view::layout_for(inner, state);
         let lines =
@@ -146,14 +153,7 @@ pub fn handle_event(
     use crossterm::event::{Event, KeyEventKind};
     match ev {
         Event::Key(key) if key.kind == KeyEventKind::Press => {
-            let action = if state.text_capture() {
-                crate::ui::run::translate_text_key(key)
-            } else {
-                crate::ui::run::translate_key(key)
-            };
-            if let Some(action) = action {
-                crate::ui::run::apply_action(state, action);
-            }
+            crate::ui::run::apply_key(state, key);
             false
         }
         Event::Mouse(m) => match crate::ui::mouse::MouseInput::from_crossterm(m) {

@@ -12,7 +12,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use crate::app::{AppState, RunState};
 use crate::dsc::message::Severity;
 use crate::dsc::service::DetailLayout;
-use crate::dsc_app::{DscCmd, DscPart, FKEYS, MENUS};
+use crate::dsc_app::{DscCmd, DscPart, DscTab, FKEYS, MENUS};
 use crate::ui::mouse::{HitMap, HitTarget};
 use crate::ui::nav::Focus;
 use crate::ui::theme::Theme;
@@ -135,7 +135,14 @@ pub fn layout_for(area: Rect, state: &AppState) -> DscLayout {
 
 /// The detail text's lines wrapped to `width`.
 pub fn detail_lines(state: &AppState, width: usize) -> Vec<String> {
-    let Some(fields) = state.dsc.as_ref().and_then(|s| s.detail_fields()) else {
+    let regulars = state.dsc_ui.tab == DscTab::Regulars;
+    let Some(fields) = state.dsc.as_ref().and_then(|s| {
+        if regulars {
+            crate::dsc_app::regular_detail_fields(s)
+        } else {
+            s.detail_fields()
+        }
+    }) else {
         return Vec::new();
     };
     let label_w = fields
@@ -216,18 +223,23 @@ pub fn render_dsc_view(
     render_status(frame, l.status, state, theme);
     if let Some(a) = state.dsc.as_ref().and_then(|s| s.alert()) {
         let text = format!(" {}: {}  [a: acknowledge] ", a.summary, a.body);
+        let (fg, bg) = if a.watched {
+            (Color::Black, Color::Yellow)
+        } else {
+            (Color::White, Color::Red)
+        };
         frame.render_widget(
-            Paragraph::new(cell(&text, l.banner.width as usize)).style(
-                Style::default()
-                    .fg(Color::White)
-                    .bg(Color::Red)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Paragraph::new(cell(&text, l.banner.width as usize))
+                .style(Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD)),
             l.banner,
         );
         hits.push(l.banner, HitTarget::DscBanner);
     }
-    render_list(frame, l.list, state, theme, hits);
+    if state.dsc_ui.tab == DscTab::Regulars {
+        render_regulars(frame, l.list, state, theme, hits);
+    } else {
+        render_list(frame, l.list, state, theme, hits);
+    }
     if !l.detail.is_empty() {
         render_detail(frame, l.detail, state, theme, hits);
     }
@@ -475,7 +487,10 @@ fn render_list(frame: &mut Frame, r: Rect, state: &AppState, theme: &Theme, hits
                 lr.source,
                 lr.format,
                 lr.category,
-                lr.from,
+                match e.record.message.from.as_ref() {
+                    Some(id) if svc.prefs().is_watched(&id.digits) => format!("★{}", lr.from),
+                    _ => lr.from,
+                },
                 lr.to,
                 lr.subject,
                 format!("{:>5}", lr.km),
@@ -509,12 +524,45 @@ fn render_list(frame: &mut Frame, r: Rect, state: &AppState, theme: &Theme, hits
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+fn render_regulars(frame: &mut Frame, r: Rect, state: &AppState, theme: &Theme, hits: &mut HitMap) {
+    let Some(svc) = state.dsc.as_ref() else {
+        return;
+    };
+    let focused = state.nav.focus == Focus::WorkArea && state.dsc_ui.part == DscPart::Messages;
+    let cols = crate::ui::regulars_view::Columns {
+        id_head: "MMSI",
+        id_w: 9,
+        what: "stations",
+        who: &crate::dsc_app::regular_who,
+        watched: &|g| svc.prefs().is_watched(&g.key),
+        hint: " Enter: their messages  w: watch  s: sort  n: new/gone  p: period  r: messages ",
+    };
+    crate::ui::regulars_view::render_list(
+        frame,
+        r,
+        svc.regulars(),
+        &cols,
+        svc.tz(),
+        state.dsc_ui.reg_top,
+        focused,
+        theme,
+        hits,
+        HitTarget::DscList,
+        HitTarget::DscRow,
+    );
+}
+
 fn render_detail(frame: &mut Frame, r: Rect, state: &AppState, theme: &Theme, hits: &mut HitMap) {
     let focused = state.nav.focus == Focus::WorkArea && state.dsc_ui.part == DscPart::Detail;
+    let title = if state.dsc_ui.tab == DscTab::Regulars {
+        " Station details "
+    } else {
+        " Message details "
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.border_style(focused))
-        .title(" Message details ");
+        .title(title);
     let inner = block.inner(r);
     frame.render_widget(block, r);
     hits.push(r, HitTarget::DscDetail);
@@ -543,7 +591,12 @@ fn render_detail(frame: &mut Frame, r: Rect, state: &AppState, theme: &Theme, hi
         .collect();
     if lines.is_empty() {
         frame.render_widget(
-            Paragraph::new("(no message selected)").style(theme.dim_style()),
+            Paragraph::new(if state.dsc_ui.tab == DscTab::Regulars {
+                "(no station selected)"
+            } else {
+                "(no message selected)"
+            })
+            .style(theme.dim_style()),
             inner,
         );
         return;

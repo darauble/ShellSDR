@@ -27,6 +27,8 @@ pub enum FaxCmd {
     Step,
     PpmZero,
     About,
+    /// Drop the picture being received so far: it starts afresh.
+    Clear,
 }
 
 /// The function-key bar, left to right (spec 15.6).
@@ -59,6 +61,7 @@ pub const MENUS: [(&str, &[MenuItem]); 3] = [
         "Picture",
         &[
             item("Save the picture", "F2", FaxCmd::Save),
+            item("Clear: start afresh", "c", FaxCmd::Clear),
             item("Older picture", "F7", FaxCmd::Prev),
             item("Newer picture", "F8", FaxCmd::Next),
             item("Follow the newest", "End", FaxCmd::Follow),
@@ -116,6 +119,8 @@ pub struct FaxUi {
     /// The half-block pixels of the last frame and what they show.
     #[allow(clippy::type_complexity)]
     pub blocks: std::cell::RefCell<Option<((u64, i32, i32, usize, usize, i32, i32, u64), Vec<u8>)>>,
+    /// `c` asked to confirm (older pictures go too) until this time (Unix s).
+    pub clear_armed: Option<u64>,
 }
 
 impl FaxUi {
@@ -148,6 +153,7 @@ impl AppState {
     pub fn work_area_view_shown(&self) -> bool {
         self.dsc_view_shown()
             || self.hfdl_view_shown()
+            || self.ale_view_shown()
             || self.navtex_view_shown()
             || self.fax_view_shown()
             || self.digital_view_shown()
@@ -272,6 +278,10 @@ impl AppState {
             .into_iter()
             .partition(|i| matches!(i, DataItem::HfdlFrame { .. } | DataItem::HfdlStatus { .. }));
         self.hfdl_receive(hfdl, now);
+        let (ale, other): (Vec<_>, Vec<_>) = other
+            .into_iter()
+            .partition(|i| matches!(i, DataItem::AleCall(_) | DataItem::AleStatus { .. }));
+        self.ale_receive(ale, now);
         let (drm, other): (Vec<_>, Vec<_>) = other
             .into_iter()
             .partition(|i| matches!(i, DataItem::DrmStatus(_)));
@@ -343,6 +353,7 @@ impl AppState {
         match cmd {
             FaxCmd::Help => self.toggle_help(),
             FaxCmd::Save => self.fax_save(),
+            FaxCmd::Clear => self.fax_clear(),
             FaxCmd::Display => {
                 if !self.fax_ui.kitty {
                     self.fax_notice(
@@ -413,6 +424,44 @@ impl AppState {
     /// F2: the picture on screen (from its oldest line in memory down to
     /// the last line shown) to a PNG in the FAX recordings folder (`Dir:`);
     /// the memory before it is freed.
+    /// Drop the picture being received up to now (spec 15.6): it goes on as
+    /// a fresh start, its slant measured anew. The older pictures leave
+    /// memory with it, so with any of them `c` asks to be pressed again.
+    fn fax_clear(&mut self) {
+        let now = self.now_secs;
+        let armed = self.fax_ui.clear_armed.take().is_some_and(|t| now <= t);
+        let Some(svc) = self.fax.as_mut() else {
+            return;
+        };
+        let pics = svc.pictures();
+        if pics.is_empty() {
+            self.fax_notice("no picture yet".into());
+            return;
+        }
+        if !svc.following() {
+            self.fax_notice(
+                "c clears the picture being received: End shows it, F2 saves this one".into(),
+            );
+            return;
+        }
+        let older = pics.len() - 1;
+        if older > 0 && !armed {
+            self.fax_ui.clear_armed = Some(now + NOTICE_SECS);
+            self.fax_notice(format!(
+                "c again: clear it and drop {older} older picture{} from memory (F7 to save them first)",
+                if older == 1 { "" } else { "s" }
+            ));
+            return;
+        }
+        match svc.drop_current() {
+            Ok(n) => {
+                self.fax_ui.top = None;
+                self.fax_notice(format!("cleared {n} lines: the picture starts afresh"));
+            }
+            Err(e) => self.fax_notice(e),
+        }
+    }
+
     fn fax_save(&mut self) {
         let dir = std::path::PathBuf::from(crate::app::expand_home(self.active_rec_dir()));
         let (name, freq) = {
@@ -492,6 +541,13 @@ impl AppState {
     /// pictures. Returns whether it took the key.
     pub fn fax_key(&mut self, action: crate::ui::run::Action) -> bool {
         use crate::ui::run::Action;
+        if self.fax.is_none() {
+            return false;
+        }
+        if action == Action::Char('c') {
+            self.fax_command(FaxCmd::Clear);
+            return true;
+        }
         let Some(svc) = self.fax.as_ref() else {
             return false;
         };

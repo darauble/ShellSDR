@@ -3,6 +3,7 @@
 
 use super::readme::{Readme, Site};
 use super::schedule::{Entry, OnAir, Schedule, Slot};
+use super::tuning::Tuning;
 use super::{DAY_NAMES, Days};
 use crate::bookmarks::model::UtcNow;
 use crate::vfo::model::Mode;
@@ -42,8 +43,12 @@ pub fn station_type(s: &Schedule, e: &Entry, readme: Option<&Readme>) -> String 
     if word("navtex") {
         return "NAVTEX (maritime safety, SITOR-B)".into();
     }
-    match e.mode {
-        Mode::Usb | Mode::Lsb => format!("Utility voice ({})", e.mode.label()),
+    match e.tuning {
+        Tuning::Voice(m @ (Mode::Usb | Mode::Lsb)) => format!("Utility voice ({})", m.label()),
+        Tuning::Hfdl => "HFDL ground station".into(),
+        Tuning::Rtty => "Teletype (RTTY)".into(),
+        Tuning::Drm => "Digital broadcast (DRM)".into(),
+        Tuning::Ale => "2G ALE channel".into(),
         _ => "Broadcast".into(),
     }
 }
@@ -269,7 +274,7 @@ pub fn details(
         ),
     );
     put("Type", station_type(s, e, readme));
-    put("Mode", e.mode.label().to_string());
+    put("Mode", e.tuning.label().to_string());
     let itu = s.s(e.itu);
     put(
         "Country",

@@ -542,6 +542,8 @@ impl AppState {
                     .radio
                     .start_recording_as(job.record_native, job.record_baseband);
                 self.sched_prev_rec.get_or_insert(prev);
+                // the job's folder for this run (spec 57)
+                self.radio.set_job_rec_dir(&job.rec_dir);
                 self.rec_error = None;
             }
             // Never started as a job: the planner turns the VFO off.
@@ -579,6 +581,7 @@ impl AppState {
                 ed.vfo = self.radio.active().name.clone();
                 ed.vfos = self.sched_vfo_choices();
                 self.sched_editor = Some(ed);
+                self.sched_refresh_default_dir();
                 // A bookmark is required: offer the picker at once.
                 self.open_sched_bookmark_picker();
             }
@@ -593,6 +596,7 @@ impl AppState {
                     ed.after_jobs = self.sched_after_jobs(Some(job.id));
                     ed.vfos = self.sched_vfo_choices();
                     self.sched_editor = Some(ed);
+                    self.sched_refresh_default_dir();
                 }
             }
             SchedRequest::Move(i) => {
@@ -831,6 +835,27 @@ impl AppState {
             }
             ed.set_bookmark(&list.name, b);
         }
+        self.sched_refresh_default_dir();
+    }
+
+    /// The folder a job in the editor records to when its own is empty:
+    /// the folder of its bookmark's type (spec 57).
+    pub fn sched_default_rec_dir(&self) -> String {
+        match &self.sched_editor {
+            Some(ed) if !ed.tuning.vfo_type.is_empty() => {
+                self.rec_dir_of(&ed.tuning.vfo_type).to_string()
+            }
+            _ => self.rec_dir.clone(),
+        }
+    }
+
+    /// Show the editor's fallback folder (after it opens or its bookmark
+    /// changes).
+    fn sched_refresh_default_dir(&mut self) {
+        let d = self.sched_default_rec_dir();
+        if let Some(ed) = &mut self.sched_editor {
+            ed.default_rec_dir = d;
+        }
     }
 
     /// Act on an editor outcome.
@@ -848,6 +873,16 @@ impl AppState {
                 let items = opts.iter().map(|a| ed.after_option_label(*a)).collect();
                 self.popup = Some(ListPopup::new("Then, when it ends", items, cur));
                 self.popup_target = Some(PopupTarget::ScheduleThen);
+            }
+            SchedEditorOutcome::PickFolder => {
+                let Some(ed) = &self.sched_editor else {
+                    return;
+                };
+                self.prompt = Some(crate::ui::prompt::TextPrompt::new(
+                    "This job's recordings folder (empty: the VFO's)".to_string(),
+                    ed.rec_dir.clone(),
+                ));
+                self.prompt_target = Some(crate::app::PromptTarget::SchedRecDir);
             }
             SchedEditorOutcome::PickVfo => {
                 let Some(ed) = &self.sched_editor else {
@@ -1606,8 +1641,9 @@ mod tests {
     fn a_job_with_its_own_vfo_waits_for_a_free_vfo() {
         let mut s = state_with_bookmark();
         let (c, r) = (s.center_hz(), s.display_span_hz());
-        for n in ["A", "B", "C"] {
-            s.radio.add_vfo(n, c, r).unwrap();
+        let max = crate::vfo::radio::MAX_VFOS;
+        for n in 1..max {
+            s.radio.add_vfo(&format!("V{n}"), c, r).unwrap();
         }
         s.radio.focus_vfo(0);
         s.sync_slots();
@@ -1616,12 +1652,12 @@ mod tests {
         j.vfo = OWN.into();
         s.schedule.save_job(Some(0), j);
         s.schedule_tick(MON + 6 * H);
-        assert_eq!(s.radio.vfos().len(), 4);
-        assert_eq!(s.sched_job_status(0), "Waits: no free VFO (4 of 4)");
+        assert_eq!(s.radio.vfos().len(), max);
+        assert_eq!(s.sched_job_status(0), "Waits: no free VFO (12 of 12)");
         s.radio.remove_vfo(3).unwrap();
         s.schedule_tick(MON + 6 * H + 60);
-        assert_eq!(s.radio.vfos()[3].job, Some(s.schedule.jobs()[0].id));
-        assert!(s.radio.vfos()[3].recording);
+        assert_eq!(s.radio.vfos()[max - 1].job, Some(s.schedule.jobs()[0].id));
+        assert!(s.radio.vfos()[max - 1].recording);
     }
 
     #[test]
@@ -1991,6 +2027,65 @@ mod tests {
     }
 
     #[test]
+    fn a_record_job_records_into_its_own_folder() {
+        use crate::schedule::editor::SchedEditorField;
+        let mut s = state_with_bookmark();
+        add_navtex_job(&mut s, RecType::Audio);
+        let type_dir = s
+            .rec_dir_of(&s.schedule.jobs()[0].tuning.vfo_type)
+            .to_string();
+        // the editor: the VFO's folder shown, a prompt with [Browse…]
+        s.schedule_request(SchedRequest::Edit(0));
+        let ed = s.sched_editor.as_mut().unwrap();
+        assert_eq!(ed.default_rec_dir, type_dir);
+        assert!(
+            ed.choice_label(SchedEditorField::RecDir)
+                .starts_with("the VFO's: ")
+        );
+        ed.select_field(SchedEditorField::RecDir);
+        let out = ed.enter();
+        assert_eq!(out, SchedEditorOutcome::PickFolder);
+        s.sched_editor_outcome(out);
+        assert_eq!(s.prompt_target, Some(crate::app::PromptTarget::SchedRecDir));
+        assert!(
+            crate::app::PromptTarget::SchedRecDir.is_folder(),
+            "[Browse…]"
+        );
+        // F3 from the empty field: the folder dialog; Cancel: back to it
+        s.prompt_browse();
+        assert!(s.file_browser.is_some() && s.prompt.is_none());
+        s.file_browser_outcome(crate::ui::file_browser::Outcome::Cancel);
+        assert!(s.file_browser.is_none());
+        assert_eq!(s.prompt_target, Some(crate::app::PromptTarget::SchedRecDir));
+        s.prompt.as_mut().unwrap().input.set(" /data/navtex-jobs ");
+        s.prompt_confirm();
+        assert!(s.prompt.is_none());
+        assert_eq!(
+            s.sched_editor.as_ref().unwrap().rec_dir,
+            "/data/navtex-jobs"
+        );
+        s.sched_editor_outcome(SchedEditorOutcome::Apply);
+        assert_eq!(s.schedule.jobs()[0].rec_dir, "/data/navtex-jobs");
+        // the run: its folder while it records, the VFO's again after
+        assert_eq!(s.recording_dir(), s.active_rec_dir());
+        s.schedule_tick(MON + 6 * H);
+        assert!(s.radio.active().recording);
+        assert_eq!(s.recording_dir(), "/data/navtex-jobs");
+        s.schedule_tick(MON + 6 * H + 30 * 60);
+        assert!(!s.radio.active().recording);
+        assert_eq!(s.recording_dir(), s.active_rec_dir());
+        // empty: the VFO's folder
+        s.schedule.scheduler.jobs[0].rec_dir.clear();
+        s.schedule_tick(MON + 7 * 24 * H + 6 * H);
+        assert!(s.radio.active().recording);
+        assert_eq!(s.recording_dir(), s.active_rec_dir());
+        // a Stop by hand ends the job's folder too
+        s.radio.set_job_rec_dir("/elsewhere");
+        s.radio.toggle_recording();
+        assert_eq!(s.radio.active().rec_dir, None);
+    }
+
+    #[test]
     fn the_editor_offers_then_choices_and_saves_one() {
         use crate::schedule::editor::SchedEditorField;
         use crate::schedule::job::After;
@@ -2160,17 +2255,17 @@ mod tests {
     fn a_job_of_an_unknown_type_never_fires_and_says_why() {
         let mut s = state_with_bookmark();
         add_navtex_job(&mut s, RecType::Audio);
-        s.schedule.scheduler.jobs[0].tuning.vfo_type = "ALE".into();
-        s.bookmarks.store.lists[0].bookmarks[0].vfo_type = "ALE".into();
+        s.schedule.scheduler.jobs[0].tuning.vfo_type = "STANAG".into();
+        s.bookmarks.store.lists[0].bookmarks[0].vfo_type = "STANAG".into();
         s.schedule_tick(MON + 6 * H);
         assert!(!s.radio.active().recording);
         assert_eq!(s.run, RunState::Stopped, "no auto start either");
-        assert_eq!(s.sched_job_status(0), "Never: ALE not in this build");
+        assert_eq!(s.sched_job_status(0), "Never: STANAG not in this build");
     }
 
     #[test]
     fn an_unknown_type_bookmark_cannot_be_picked_for_a_job() {
-        let mut s = state_with_typed_bookmark("ALE");
+        let mut s = state_with_typed_bookmark("STANAG");
         s.schedule_request(SchedRequest::Add);
         s.popup_confirm();
         let ed = s.sched_editor.as_ref().unwrap();

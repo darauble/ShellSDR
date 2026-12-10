@@ -40,6 +40,14 @@ impl AppState {
             StationsRequest::None => {}
             StationsRequest::OpenPage => self.open_page(crate::ui::page::WorkOwner::Stations),
             StationsRequest::Tune(i) => self.tune_station(i),
+            StationsRequest::Show(i) => {
+                if self
+                    .open_pages
+                    .contains(&crate::ui::page::WorkOwner::Stations)
+                {
+                    self.stations.page_select_entry(i, self.utc);
+                }
+            }
             StationsRequest::Copy(i) => self.copy_station(i),
             StationsRequest::ChooseFile => self.open_stations_file_prompt(),
         }
@@ -110,20 +118,32 @@ impl AppState {
         self.stations.set_on(on);
     }
 
-    /// Entry `i` as a bookmark: the station, its frequency and mode; its
+    /// Entry `i` as a bookmark: the station, its frequency and tuning (the
+    /// VFO type with no settings of its own, so the VFO keeps its saved
+    /// ones for that type; Voice with the mode; a type not usable here:
+    /// Voice in the mode it is heard in, spec 54.13); its
     /// time when its slots make one window, else all day; country, target
     /// and site; the languages and times in the notes (spec 54.5).
     pub fn station_bookmark(&self, i: usize) -> Option<Bookmark> {
         let d = self.stations.data.as_ref()?;
         let s = &d.schedule;
         let e = s.entries.get(i)?;
-        let mode = e.mode;
-        let voice = crate::vfo::types::voice::VoiceSettings::for_mode(mode);
+        let tuning = e.tuning;
+        let (vfo_type, settings) = match tuning {
+            crate::eibi::tuning::Tuning::Voice(_) => (crate::vfo::types::VOICE, None),
+            t if crate::vfo::types::usable(t.vfo_type()).is_some() => {
+                (t.vfo_type(), Some(crate::vfo::types::Settings::new()))
+            }
+            _ => (crate::vfo::types::VOICE, None),
+        };
+        let settings = settings.unwrap_or_else(|| {
+            crate::vfo::types::voice::VoiceSettings::for_mode(tuning.voice_mode()).to_settings()
+        });
         let mut bm = Bookmark {
             name: s.s(e.station).to_string(),
             frequency_hz: (e.khz * 1000.0).round() as u64,
-            vfo_type: crate::vfo::types::VOICE.to_string(),
-            settings: voice.to_settings(),
+            vfo_type: vfo_type.to_string(),
+            settings,
             ..Default::default()
         };
         let windows = s.windows(e);
@@ -198,6 +218,11 @@ impl AppState {
         let Some(mut bm) = self.station_bookmark(i) else {
             return;
         };
+        if bm.settings.is_empty()
+            && let Some(t) = crate::vfo::types::lookup(&bm.vfo_type)
+        {
+            bm.settings = t.defaults();
+        }
         if self.bookmarks.list_index().is_none() {
             let _ = self
                 .bookmarks
@@ -228,6 +253,8 @@ impl AppState {
             Action::PageDown => m.page_move(page, n),
             Action::Home => m.page.cursor = 0,
             Action::End => m.page.cursor = n.saturating_sub(1),
+            // ENTER tunes like a second click: not with `Don't navigate`
+            Action::Enter if self.stations.cfg.no_navigate => {}
             Action::Enter => self.stations_page_fkey(6),
             Action::Find => self.stations_page_fkey(7),
             _ => return false,
@@ -240,6 +267,7 @@ impl AppState {
         let sel = self.stations.page_selected(self.utc);
         match n {
             1 => self.toggle_help(),
+            2 => self.stations.page.toggle_freq_wide(),
             3 => self.open_stations_file_prompt(),
             4 => {
                 if let Some(i) = sel {
@@ -277,6 +305,10 @@ impl AppState {
             3 => self.stations.cfg.on_strip = !self.stations.cfg.on_strip,
             4 => self.stations_page_fkey(9),
             5 => self.stations_page_fkey(8),
+            crate::eibi::module::PAGE_FREQ_WIDE => self.stations_page_fkey(2),
+            crate::eibi::module::PAGE_NO_NAVIGATE => {
+                self.stations.cfg.no_navigate = !self.stations.cfg.no_navigate;
+            }
             _ => {}
         }
     }
@@ -378,6 +410,60 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn dont_navigate_keeps_clicks_and_enter_on_the_page_from_tuning() {
+        let mut s = with_stations();
+        s.stations.cfg.no_navigate = true;
+        s.open_page(crate::ui::page::WorkOwner::Stations);
+        let f0 = s.radio.active().frequency_hz;
+        let vok = index(&s, "VOK Labrador Coastguard");
+        s.stations.page.cursor = s
+            .stations
+            .page_list(s.utc)
+            .iter()
+            .position(|&e| e == vok)
+            .unwrap();
+        s.stations_page_key(crate::ui::run::Action::Enter);
+        assert_eq!(s.radio.active().frequency_hz, f0, "ENTER does not tune");
+        s.stations_page_fkey(6);
+        assert_eq!(s.radio.active().frequency_hz, 2_598_000, "F6 does");
+        // the page's checkboxes
+        s.stations_page_button(crate::eibi::module::PAGE_NO_NAVIGATE);
+        assert!(!s.stations.cfg.no_navigate);
+        s.stations_page_button(crate::eibi::module::PAGE_FREQ_WIDE);
+        assert!(s.stations.page.freq_wide);
+        s.stations_page_fkey(2);
+        assert!(!s.stations.page.freq_wide, "F2 too");
+    }
+
+    #[test]
+    fn dont_navigate_keeps_the_vfo_but_the_manager_shows_the_station() {
+        let mut s = with_stations();
+        s.utc = crate::bookmarks::model::UtcNow {
+            hhmm: 300,
+            weekday: 5,
+        };
+        s.stations.cfg.no_navigate = true;
+        s.tune_active_to(1_566_000);
+        s.sync_stations(false);
+        s.open_page(crate::ui::page::WorkOwner::Stations);
+        let sel = s.stations.selected().unwrap();
+        assert_eq!(s.stations.page_selected(s.utc), Some(sel), "follows");
+        // the page moved by hand, then the panel's second click (or ENTER)
+        let n = s.stations.page_list(s.utc).len();
+        s.stations.page_move(1, n);
+        assert_ne!(s.stations.page_selected(s.utc), Some(sel));
+        let f0 = s.radio.active().frequency_hz;
+        let req = s.stations.click_tune_request();
+        s.stations_request(req);
+        assert_eq!(s.radio.active().frequency_hz, f0, "the VFO stays");
+        assert_eq!(
+            s.stations.page_selected(s.utc),
+            Some(sel),
+            "Manager shows it"
+        );
+    }
+
+    #[test]
     fn copying_twice_makes_two_bookmarks() {
         let mut s = with_stations();
         let i = index(&s, "CNR5 Cross-Strait Radio");
@@ -402,6 +488,31 @@ pub(crate) mod tests {
         s.tune_station(index(&s, "VOK Labrador Coastguard"));
         assert_eq!(s.radio.active().frequency_hz, 2_598_000);
         assert_eq!(s.radio.active().mode, crate::vfo::model::Mode::Usb);
+    }
+
+    #[test]
+    fn tuning_a_utility_or_a_fax_station_by_its_name_and_band() {
+        let mut s = AppState::default();
+        s.stations.data = Some(Arc::new(Loaded {
+            schedule: Schedule::parse(
+                "BC B26 - t
+2860          0000-2400       IRL Shannon Aeradio I        E   NAO         s
+3855          0000-2400       D   DWD Pinneberg Met Fax        E   Eu          p
+",
+            ),
+            ..Default::default()
+        }));
+        s.tune_station(index(&s, "Shannon Aeradio I"));
+        assert_eq!(s.radio.active().vfo_type, crate::vfo::types::VOICE);
+        assert_eq!(s.radio.active().mode, crate::vfo::model::Mode::Usb);
+        s.tune_station(index(&s, "DWD Pinneberg Met Fax"));
+        assert_eq!(s.radio.active().vfo_type, crate::vfo::types::FAX);
+        assert_eq!(s.radio.active().frequency_hz, 3_855_000);
+        // a copy carries the type's settings for the editor
+        let bm = s
+            .station_bookmark(index(&s, "DWD Pinneberg Met Fax"))
+            .unwrap();
+        assert_eq!(bm.vfo_type, crate::vfo::types::FAX);
     }
 
     #[test]

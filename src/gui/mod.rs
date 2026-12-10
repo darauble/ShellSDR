@@ -436,12 +436,15 @@ pub(crate) fn screen(
                     out.push(e);
                 }
             }
+            // Shift+wheel comes as a sideways scroll on some systems (macOS):
+            // it is the wheel with Shift (spec 59.5) all the same.
             egui::Event::MouseWheel {
                 delta, modifiers, ..
-            } if delta.y != 0.0 => {
+            } if delta.y != 0.0 || (modifiers.shift && delta.x != 0.0) => {
                 if let Some(pos) = hover.filter(|p| area.contains(*p)) {
                     let (c, r) = to_cell(pos);
-                    out.push(keys::wheel(delta.y, c, r, modifiers));
+                    let dy = if delta.y != 0.0 { delta.y } else { delta.x };
+                    out.push(keys::wheel(dy, c, r, modifiers));
                 }
             }
             _ => {}

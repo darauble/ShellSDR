@@ -30,9 +30,9 @@ pub fn vfo_block_heights(state: &AppState) -> Vec<u16> {
             if r.vfos()[i].collapsed {
                 COLLAPSED_HEIGHT
             } else if i == r.active_index() {
-                BORDER_ROWS + r.visible_fields().len() as u16
+                BORDER_ROWS + r.content_rows()
             } else {
-                BORDER_ROWS + r.viewed_as(i).visible_fields().len() as u16
+                BORDER_ROWS + r.viewed_as(i).content_rows()
             }
         })
         .collect()
@@ -221,8 +221,9 @@ pub fn focused_span(state: &AppState) -> Span {
             let m = &state.stations;
             let row = match m.field() {
                 StationsField::Buttons => 0,
-                StationsField::Find => 1,
-                StationsField::Items => 3 + m.cursor().saturating_sub(m.scroll()) as u16,
+                StationsField::Checks => 1,
+                StationsField::Find => 2,
+                StationsField::Items => 4 + m.cursor().saturating_sub(m.scroll()) as u16,
             };
             Span::new(starts[slot(Focus::Stations)] + 1 + row, 1)
         }
@@ -234,12 +235,8 @@ pub fn focused_span(state: &AppState) -> Span {
             if state.radio.active().collapsed {
                 return Span::new(start, COLLAPSED_HEIGHT);
             }
-            let fields = state.radio.visible_fields();
-            let idx = fields
-                .iter()
-                .position(|f| *f == state.radio.field())
-                .unwrap_or(0) as u16;
-            Span::new(start + 1 /*top border*/ + idx, 1)
+            let (row, rows) = state.radio.field_span(state.radio.field());
+            Span::new(start + 1 /*top border*/ + row, rows)
         }
     }
 }
@@ -274,7 +271,9 @@ mod tests {
     #[test]
     fn expanded_radio_height_tracks_field_count() {
         let s = AppState::with_mock_source();
-        let fields = s.radio.visible_fields().len() as u16;
+        // Voice's Mode takes three rows of radio buttons (spec 59.7).
+        let fields = s.radio.visible_fields().len() as u16 + 2;
+        assert_eq!(s.radio.content_rows(), fields);
         let h = module_heights(&s);
         // border(2) + fields (the name is in the title).
         assert_eq!(h[1], BORDER_ROWS + fields);

@@ -1,0 +1,301 @@
+# ITU call sign series (ITU-R Radio Regulations, appendix 42) to countries,
+# for an approximate distance to an amateur station (spec 60.5): from,to (the
+# first one or two characters, inclusive), country, the capital's lat, lon.
+# The longest matching series wins (BV Taiwan over B China).
+from,to,country,lat,lon
+2A,2Z,United Kingdom,51.51,-0.13
+3A,3A,Monaco,43.73,7.42
+3B,3B,Mauritius,-20.16,57.50
+3C,3C,Equatorial Guinea,3.75,8.78
+3E,3F,Panama,8.98,-79.52
+3G,3G,Chile,-33.45,-70.67
+3H,3U,China,39.90,116.40
+3V,3V,Tunisia,36.80,10.18
+3W,3W,Vietnam,21.03,105.85
+3X,3X,Guinea,9.64,-13.58
+3Y,3Y,Norway,59.91,10.75
+3Z,3Z,Poland,52.23,21.01
+4A,4C,Mexico,19.43,-99.13
+4D,4I,Philippines,14.60,120.98
+4J,4K,Azerbaijan,40.41,49.87
+4L,4L,Georgia,41.72,44.79
+4M,4M,Venezuela,10.48,-66.90
+4O,4O,Montenegro,42.44,19.26
+4P,4S,Sri Lanka,6.93,79.85
+4T,4T,Peru,-12.05,-77.04
+4V,4V,Haiti,18.54,-72.34
+4W,4W,Timor-Leste,-8.56,125.57
+4X,4X,Israel,31.78,35.22
+4Z,4Z,Israel,31.78,35.22
+5A,5A,Libya,32.89,13.19
+5B,5B,Cyprus,35.17,33.36
+5C,5G,Morocco,34.02,-6.84
+5H,5I,Tanzania,-6.16,35.75
+5J,5K,Colombia,4.71,-74.07
+5L,5M,Liberia,6.30,-10.80
+5N,5O,Nigeria,9.06,7.50
+5P,5Q,Denmark,55.68,12.57
+5R,5S,Madagascar,-18.88,47.51
+5T,5T,Mauritania,18.08,-15.98
+5U,5U,Niger,13.51,2.11
+5V,5V,Togo,6.13,1.22
+5W,5W,Samoa,-13.83,-171.76
+5X,5X,Uganda,0.35,32.58
+5Y,5Z,Kenya,-1.29,36.82
+6A,6B,Egypt,30.04,31.24
+6C,6C,Syria,33.51,36.29
+6D,6J,Mexico,19.43,-99.13
+6K,6N,South Korea,37.57,126.98
+6O,6O,Somalia,2.04,45.34
+6P,6S,Pakistan,33.68,73.05
+6T,6U,Sudan,15.50,32.56
+6V,6W,Senegal,14.69,-17.45
+6X,6X,Madagascar,-18.88,47.51
+6Y,6Y,Jamaica,18.00,-76.79
+6Z,6Z,Liberia,6.30,-10.80
+7A,7I,Indonesia,-6.21,106.85
+7J,7N,Japan,35.68,139.69
+7O,7O,Yemen,15.35,44.21
+7P,7P,Lesotho,-29.31,27.48
+7Q,7Q,Malawi,-13.96,33.79
+7R,7R,Algeria,36.75,3.06
+7S,7S,Sweden,59.33,18.07
+7T,7Y,Algeria,36.75,3.06
+7Z,7Z,Saudi Arabia,24.71,46.68
+8A,8I,Indonesia,-6.21,106.85
+8J,8N,Japan,35.68,139.69
+8O,8O,Botswana,-24.65,25.91
+8P,8P,Barbados,13.10,-59.62
+8Q,8Q,Maldives,4.18,73.51
+8R,8R,Guyana,6.80,-58.16
+8S,8S,Sweden,59.33,18.07
+8T,8Y,India,28.61,77.21
+8Z,8Z,Saudi Arabia,24.71,46.68
+9A,9A,Croatia,45.81,15.98
+9B,9D,Iran,35.69,51.39
+9E,9F,Ethiopia,9.03,38.74
+9G,9G,Ghana,5.60,-0.19
+9H,9H,Malta,35.90,14.51
+9I,9J,Zambia,-15.39,28.32
+9K,9K,Kuwait,29.37,47.98
+9L,9L,Sierra Leone,8.48,-13.23
+9M,9M,Malaysia,3.14,101.69
+9N,9N,Nepal,27.72,85.32
+9O,9T,DR Congo,-4.32,15.31
+9U,9U,Burundi,-3.38,29.36
+9V,9V,Singapore,1.29,103.85
+9W,9W,Malaysia,3.14,101.69
+9X,9X,Rwanda,-1.94,30.06
+9Y,9Z,Trinidad and Tobago,10.65,-61.52
+A2,A2,Botswana,-24.65,25.91
+A3,A3,Tonga,-21.14,-175.20
+A4,A4,Oman,23.59,58.41
+A5,A5,Bhutan,27.47,89.64
+A6,A6,United Arab Emirates,24.45,54.38
+A7,A7,Qatar,25.29,51.53
+A8,A8,Liberia,6.30,-10.80
+A9,A9,Bahrain,26.23,50.59
+AA,AL,United States,38.90,-77.04
+AM,AO,Spain,40.42,-3.70
+AP,AS,Pakistan,33.68,73.05
+AT,AW,India,28.61,77.21
+AX,AX,Australia,-35.28,149.13
+AY,AZ,Argentina,-34.60,-58.38
+B,B,China,39.90,116.40
+BM,BQ,Taiwan,25.03,121.57
+BU,BX,Taiwan,25.03,121.57
+C3,C3,Andorra,42.51,1.52
+C4,C4,Cyprus,35.17,33.36
+C5,C5,Gambia,13.45,-16.58
+C6,C6,Bahamas,25.05,-77.35
+C8,C9,Mozambique,-25.97,32.57
+CA,CE,Chile,-33.45,-70.67
+CF,CK,Canada,45.42,-75.70
+CL,CM,Cuba,23.11,-82.37
+CN,CN,Morocco,34.02,-6.84
+CO,CO,Cuba,23.11,-82.37
+CP,CP,Bolivia,-16.49,-68.12
+CQ,CU,Portugal,38.72,-9.14
+CV,CX,Uruguay,-34.90,-56.16
+CY,CZ,Canada,45.42,-75.70
+D2,D3,Angola,-8.84,13.23
+D4,D4,Cape Verde,14.93,-23.51
+D5,D5,Liberia,6.30,-10.80
+D6,D6,Comoros,-11.70,43.26
+D7,D9,South Korea,37.57,126.98
+DA,DR,Germany,52.52,13.40
+DS,DT,South Korea,37.57,126.98
+DU,DZ,Philippines,14.60,120.98
+E2,E2,Thailand,13.76,100.50
+E3,E3,Eritrea,15.32,38.93
+E4,E4,Palestine,31.90,35.20
+E5,E5,Cook Islands,-21.21,-159.78
+E7,E7,Bosnia and Herzegovina,43.86,18.41
+EA,EH,Spain,40.42,-3.70
+EI,EJ,Ireland,53.35,-6.26
+EK,EK,Armenia,40.18,44.51
+EL,EL,Liberia,6.30,-10.80
+EM,EO,Ukraine,50.45,30.52
+EP,EQ,Iran,35.69,51.39
+ER,ER,Moldova,47.01,28.86
+ES,ES,Estonia,59.44,24.75
+ET,ET,Ethiopia,9.03,38.74
+EU,EW,Belarus,53.90,27.57
+EX,EX,Kyrgyzstan,42.87,74.59
+EY,EY,Tajikistan,38.56,68.79
+EZ,EZ,Turkmenistan,37.95,58.38
+F,F,France,48.86,2.35
+G,G,United Kingdom,51.51,-0.13
+H3,H3,Panama,8.98,-79.52
+H4,H4,Solomon Islands,-9.43,159.95
+H6,H7,Nicaragua,12.11,-86.24
+H8,H9,Panama,8.98,-79.52
+HA,HA,Hungary,47.50,19.04
+HB,HB,Switzerland,46.95,7.45
+HC,HD,Ecuador,-0.18,-78.47
+HE,HE,Switzerland,46.95,7.45
+HF,HF,Poland,52.23,21.01
+HG,HG,Hungary,47.50,19.04
+HH,HH,Haiti,18.54,-72.34
+HI,HI,Dominican Republic,18.47,-69.89
+HJ,HK,Colombia,4.71,-74.07
+HL,HL,South Korea,37.57,126.98
+HM,HM,North Korea,39.04,125.76
+HN,HN,Iraq,33.31,44.37
+HO,HP,Panama,8.98,-79.52
+HQ,HR,Honduras,14.07,-87.19
+HS,HS,Thailand,13.76,100.50
+HT,HT,Nicaragua,12.11,-86.24
+HU,HU,El Salvador,13.69,-89.22
+HV,HV,Vatican,41.90,12.45
+HW,HY,France,48.86,2.35
+HZ,HZ,Saudi Arabia,24.71,46.68
+I,I,Italy,41.90,12.50
+J2,J2,Djibouti,11.59,43.15
+J3,J3,Grenada,12.06,-61.75
+J4,J4,Greece,37.98,23.73
+J5,J5,Guinea-Bissau,11.86,-15.60
+J6,J6,Saint Lucia,14.01,-60.99
+J7,J7,Dominica,15.30,-61.39
+J8,J8,Saint Vincent,13.16,-61.23
+JA,JS,Japan,35.68,139.69
+JT,JV,Mongolia,47.89,106.91
+JW,JX,Norway,59.91,10.75
+JY,JY,Jordan,31.95,35.93
+JZ,JZ,Indonesia,-6.21,106.85
+K,K,United States,38.90,-77.04
+L2,L9,Argentina,-34.60,-58.38
+LA,LN,Norway,59.91,10.75
+LO,LW,Argentina,-34.60,-58.38
+LX,LX,Luxembourg,49.61,6.13
+LY,LY,Lithuania,54.69,25.28
+LZ,LZ,Bulgaria,42.70,23.32
+M,M,United Kingdom,51.51,-0.13
+N,N,United States,38.90,-77.04
+OA,OC,Peru,-12.05,-77.04
+OD,OD,Lebanon,33.89,35.50
+OE,OE,Austria,48.21,16.37
+OF,OJ,Finland,60.17,24.94
+OK,OL,Czechia,50.08,14.44
+OM,OM,Slovakia,48.15,17.11
+ON,OT,Belgium,50.85,4.35
+OU,OZ,Denmark,55.68,12.57
+P2,P2,Papua New Guinea,-9.44,147.18
+P3,P3,Cyprus,35.17,33.36
+P4,P4,Aruba,12.52,-70.03
+P5,P9,North Korea,39.04,125.76
+PA,PI,Netherlands,52.37,4.90
+PJ,PJ,Caribbean Netherlands,12.11,-68.93
+PK,PO,Indonesia,-6.21,106.85
+PP,PY,Brazil,-15.79,-47.88
+PZ,PZ,Suriname,5.85,-55.20
+R,R,Russia,55.76,37.62
+S2,S3,Bangladesh,23.81,90.41
+S5,S5,Slovenia,46.06,14.51
+S6,S6,Singapore,1.29,103.85
+S7,S7,Seychelles,-4.62,55.45
+S8,S8,South Africa,-25.75,28.19
+S9,S9,Sao Tome and Principe,0.34,6.73
+SA,SM,Sweden,59.33,18.07
+SN,SR,Poland,52.23,21.01
+SS,SU,Egypt,30.04,31.24
+ST,ST,Sudan,15.50,32.56
+SV,SZ,Greece,37.98,23.73
+T2,T2,Tuvalu,-8.52,179.20
+T3,T3,Kiribati,1.33,172.98
+T4,T4,Cuba,23.11,-82.37
+T5,T5,Somalia,2.04,45.34
+T6,T6,Afghanistan,34.53,69.17
+T7,T7,San Marino,43.94,12.45
+T8,T8,Palau,7.50,134.62
+T9,T9,Bosnia and Herzegovina,43.86,18.41
+TA,TC,Turkey,39.93,32.86
+TD,TD,Guatemala,14.63,-90.51
+TE,TE,Costa Rica,9.93,-84.08
+TF,TF,Iceland,64.15,-21.94
+TG,TG,Guatemala,14.63,-90.51
+TH,TH,France,48.86,2.35
+TI,TI,Costa Rica,9.93,-84.08
+TJ,TJ,Cameroon,3.87,11.52
+TK,TK,France,42.04,9.01
+TL,TL,Central African Republic,4.36,18.56
+TN,TN,Congo,-4.27,15.28
+TO,TQ,France,48.86,2.35
+TR,TR,Gabon,0.39,9.45
+TS,TS,Tunisia,36.80,10.18
+TT,TT,Chad,12.13,15.06
+TU,TU,Ivory Coast,5.35,-4.01
+TV,TX,France,48.86,2.35
+TY,TY,Benin,6.50,2.60
+TZ,TZ,Mali,12.64,-8.00
+UA,UI,Russia,55.76,37.62
+UJ,UM,Uzbekistan,41.30,69.24
+UN,UQ,Kazakhstan,51.17,71.45
+UR,UZ,Ukraine,50.45,30.52
+V2,V2,Antigua and Barbuda,17.12,-61.85
+V3,V3,Belize,17.25,-88.77
+V4,V4,Saint Kitts and Nevis,17.30,-62.73
+V5,V5,Namibia,-22.56,17.08
+V6,V6,Micronesia,6.92,158.16
+V7,V7,Marshall Islands,7.09,171.38
+V8,V8,Brunei,4.90,114.94
+VA,VG,Canada,45.42,-75.70
+VH,VN,Australia,-35.28,149.13
+VO,VO,Canada,45.42,-75.70
+VR,VR,Hong Kong,22.30,114.17
+VT,VW,India,28.61,77.21
+VX,VY,Canada,45.42,-75.70
+VZ,VZ,Australia,-35.28,149.13
+W,W,United States,38.90,-77.04
+XA,XI,Mexico,19.43,-99.13
+XJ,XO,Canada,45.42,-75.70
+XP,XP,Greenland,64.18,-51.72
+XQ,XR,Chile,-33.45,-70.67
+XS,XS,China,39.90,116.40
+XT,XT,Burkina Faso,12.37,-1.52
+XU,XU,Cambodia,11.56,104.92
+XV,XV,Vietnam,21.03,105.85
+XW,XW,Laos,17.97,102.63
+XX,XX,Macao,22.20,113.55
+XY,XZ,Myanmar,19.76,96.08
+YA,YA,Afghanistan,34.53,69.17
+YB,YH,Indonesia,-6.21,106.85
+YI,YI,Iraq,33.31,44.37
+YJ,YJ,Vanuatu,-17.73,168.32
+YK,YK,Syria,33.51,36.29
+YL,YL,Latvia,56.95,24.11
+YM,YM,Turkey,39.93,32.86
+YN,YN,Nicaragua,12.11,-86.24
+YO,YR,Romania,44.43,26.10
+YS,YS,El Salvador,13.69,-89.22
+YT,YU,Serbia,44.79,20.45
+YV,YY,Venezuela,10.48,-66.90
+Z2,Z2,Zimbabwe,-17.83,31.05
+Z3,Z3,North Macedonia,41.99,21.43
+Z6,Z6,Kosovo,42.66,21.17
+Z8,Z8,South Sudan,4.85,31.58
+ZA,ZA,Albania,41.33,19.82
+ZK,ZM,New Zealand,-41.29,174.78
+ZP,ZP,Paraguay,-25.26,-57.58
+ZR,ZU,South Africa,-25.75,28.19
+ZV,ZZ,Brazil,-15.79,-47.88

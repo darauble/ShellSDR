@@ -754,7 +754,7 @@ mod tests {
         s.lists[0].bookmarks.push(Bookmark {
             name: "NAVTEX 518".into(),
             frequency_hz: 156_525_000,
-            vfo_type: "ALE".into(),
+            vfo_type: "STANAG".into(),
             settings: serde_json::json!({"channel": 70, "format": "VHF"})
                 .as_object()
                 .unwrap()
@@ -911,11 +911,11 @@ mod tests {
     #[test]
     fn an_unknown_type_is_inert_but_kept() {
         let b = Bookmark {
-            vfo_type: "ALE".into(),
+            vfo_type: "STANAG".into(),
             ..Bookmark::default()
         };
         assert!(b.type_def().is_none());
-        assert_eq!(b.summary(), "?ALE");
+        assert_eq!(b.summary(), "?STANAG");
         assert_eq!(b.bandwidth(), 0.0);
         assert!(b.voice_settings().is_none());
     }

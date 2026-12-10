@@ -301,27 +301,47 @@ impl Plots {
                         p.add(egui::Shape::line(pts, Stroke::new(1.0, rgb(trace))));
                     }
                     // Every VFO with several (1.0): its channel shaded, the
-                    // others' dials thin, the names along the top.
+                    // others' dials thin, the names at the top: in the rows
+                    // and columns the terminal gave them (0.5.11), so close
+                    // VFOs' names do not overlap and sit on their click
+                    // targets; from an older server, all in the top row.
                     let font = FontId::monospace((cell.y * 0.8).max(8.0));
+                    let placed = vfos.iter().any(|v| v.label.is_some());
                     for v in vfos {
                         let off = v.hz - center_hz;
-                        if off.abs() > span_hz / 2.0 {
-                            continue;
+                        let in_span = off.abs() <= span_hz / 2.0;
+                        if in_span {
+                            let (a, b) = (x_of(off + v.lo), x_of(off + v.hi));
+                            let band = Rect::from_x_y_ranges(
+                                a.min(b)..=a.max(b).max(a + 1.0),
+                                r.y_range(),
+                            );
+                            p.rect_filled(band, 0.0, rgb(marker).gamma_multiply(0.15));
+                            if !v.active {
+                                vline(x_of(off), Stroke::new(1.0, rgb(marker).gamma_multiply(0.6)));
+                            }
                         }
-                        let (a, b) = (x_of(off + v.lo), x_of(off + v.hi));
-                        let band =
-                            Rect::from_x_y_ranges(a.min(b)..=a.max(b).max(a + 1.0), r.y_range());
-                        p.rect_filled(band, 0.0, rgb(marker).gamma_multiply(0.15));
-                        if !v.active {
-                            vline(x_of(off), Stroke::new(1.0, rgb(marker).gamma_multiply(0.6)));
-                        }
-                        p.text(
-                            Pos2::new(x_of(off) + 2.0, r.top()),
-                            egui::Align2::LEFT_TOP,
-                            &v.name,
-                            font.clone(),
-                            if v.active { rgb(marker) } else { rgb(center) },
-                        );
+                        let colour = if v.active { rgb(marker) } else { rgb(center) };
+                        let (pos, text) = match &v.label {
+                            Some((row, col, text)) => {
+                                let cell_x = r.left() + *col as f32 * cell.x;
+                                // just right of the dial, unless the terminal
+                                // moved it further (an edge mark before it)
+                                let x = if in_span {
+                                    (x_of(off) + 2.0).max(cell_x)
+                                } else {
+                                    cell_x
+                                };
+                                (Pos2::new(x, r.top() + *row as f32 * cell.y), text.as_str())
+                            }
+                            // an older server: the name in the top row
+                            None if in_span && !placed && !v.name.is_empty() => {
+                                (Pos2::new(x_of(off) + 2.0, r.top()), v.name.as_str())
+                            }
+                            // no room for it (or no name)
+                            None => continue,
+                        };
+                        p.text(pos, egui::Align2::LEFT_TOP, text, font.clone(), colour);
                     }
                     let off = vfo_hz - center_hz;
                     if off.abs() <= span_hz / 2.0 {

@@ -268,8 +268,9 @@ impl SoapyView {
     }
 }
 
-/// Skip button lengths in seconds (spec 7.2: 5 s / 10 s / 30 s / 1 min).
-pub const SKIP_SECONDS: [u64; 4] = [5, 10, 30, 60];
+/// Skip button lengths in seconds (spec 7.2: 5 s / 10 s / 30 s / 1 min /
+/// 5 min).
+pub const SKIP_SECONDS: [u64; 5] = [5, 10, 30, 60, 300];
 
 /// A transport button of the File view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1532,7 +1533,7 @@ mod tests {
         f.step_button(SourceField::FileBack, -1);
         assert_eq!(
             f.selected_button(SourceField::FileBack),
-            Some(FileButton::Back(3))
+            Some(FileButton::Back(4))
         );
         f.select_button(FileButton::Fwd(2));
         assert_eq!(
@@ -1541,6 +1542,7 @@ mod tests {
         );
         assert_eq!(FileButton::skip_label(0), "5s");
         assert_eq!(FileButton::skip_label(3), "1m");
+        assert_eq!(FileButton::skip_label(4), "5m");
         assert_eq!(f.selected_button(SourceField::Kind), None);
     }
 }

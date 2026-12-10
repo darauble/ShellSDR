@@ -7,5 +7,6 @@ pub mod baudot;
 pub mod decoder;
 pub mod messages;
 pub mod pairs;
+pub mod regulars;
 pub mod session;
 pub mod stations;

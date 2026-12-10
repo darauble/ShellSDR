@@ -31,6 +31,14 @@ pub enum DscCmd {
     ReloadStations,
     Ack,
     About,
+    /// The Regulars tab and its order, filter and period (SPECIFICATION.md 61).
+    Regulars,
+    RegularsSort,
+    RegularsShow,
+    RegularsPeriod,
+    /// Watch the selected station, or stop (SPECIFICATION.md 61.2).
+    Watch,
+    WatchList,
 }
 
 /// The function-key bar, left to right (spec 14.6).
@@ -64,6 +72,9 @@ pub const MENUS: [(&str, &[MenuItem]); 4] = [
             item("Detail", "F6", DscCmd::Detail),
             item("Detail layout", "F3", DscCmd::Layout),
             item("Follow / Hold", "F8 f", DscCmd::Follow),
+            item("Regulars / Messages", "r", DscCmd::Regulars),
+            item("Regulars: sort", "s", DscCmd::RegularsSort),
+            item("Regulars: period", "p", DscCmd::RegularsPeriod),
         ],
     ),
     (
@@ -71,6 +82,7 @@ pub const MENUS: [(&str, &[MenuItem]); 4] = [
         &[
             item("Search...", "F7 /", DscCmd::Search),
             item("Distress only", "d", DscCmd::DistressOnly),
+            item("Regulars: all/new/gone", "n", DscCmd::RegularsShow),
             item("Clear filters", "Esc", DscCmd::ClearFilters),
         ],
     ),
@@ -81,6 +93,8 @@ pub const MENUS: [(&str, &[MenuItem]); 4] = [
             item("Online ship lookup", "", DscCmd::Lookup),
             item("Set aprs.fi API key...", "", DscCmd::ApiKey),
             item("Set lookup endpoint...", "", DscCmd::Endpoint),
+            item("Watch the station", "w", DscCmd::Watch),
+            item("Watched stations...", "", DscCmd::WatchList),
             item("Alert sound", "b", DscCmd::Sound),
             item("Alert on urgency", "", DscCmd::Urgency),
             item("Desktop notifications", "", DscCmd::Notify),
@@ -105,9 +119,21 @@ pub enum DscPart {
     Detail,
 }
 
+/// Which list the view shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DscTab {
+    #[default]
+    Messages,
+    /// The stations heard again and again (SPECIFICATION.md 61).
+    Regulars,
+}
+
 /// The DSC view's own UI state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DscUi {
+    pub tab: DscTab,
+    /// The Regulars list's first row shown.
+    pub reg_top: usize,
     pub part: DscPart,
     pub detail_open: bool,
     /// First message row shown, and rows the list showed last frame.
@@ -224,6 +250,12 @@ impl AppState {
                 }
             }
         }
+        if self.dsc_ui.tab == DscTab::Regulars
+            && self.dsc_view_shown()
+            && let Some(s) = self.dsc.as_mut()
+        {
+            s.tick_regulars(now);
+        }
         if let Some(n) = self.dsc.as_mut().and_then(|s| s.take_notice()) {
             self.dsc_notice(n);
         }
@@ -336,6 +368,9 @@ impl AppState {
         let mut prefs = svc.prefs().clone();
         match cmd {
             DscCmd::Help => self.toggle_help(),
+            DscCmd::Save if self.dsc_ui.tab == DscTab::Regulars => {
+                self.dsc_notice("F2 saves a message: r shows the messages".into())
+            }
             DscCmd::Save => match svc.default_save_path() {
                 Some(p) => self.dsc_prompt(
                     PromptTarget::DscSave,
@@ -349,7 +384,12 @@ impl AppState {
                 self.dsc_set_prefs(prefs);
             }
             DscCmd::Copy => {
-                let r = match svc.detail_text() {
+                let text = if self.dsc_ui.tab == DscTab::Regulars {
+                    regular_detail_fields(svc).map(|f| fields_text(&f))
+                } else {
+                    svc.detail_text()
+                };
+                let r = match text {
                     None => "no message selected".to_string(),
                     Some(t) => match crate::dsc::service::copy_to_clipboard(&t) {
                         Ok(tool) => format!("copied ({tool})"),
@@ -364,6 +404,14 @@ impl AppState {
                 if !self.dsc_ui.detail_open {
                     self.dsc_ui.part = crate::dsc_app::DscPart::Messages;
                 }
+            }
+            DscCmd::Search if self.dsc_ui.tab == DscTab::Regulars => {
+                let q = svc.regulars().query().to_string();
+                self.dsc_prompt(
+                    PromptTarget::DscSearch,
+                    "Search the regulars (MMSI, name, country; empty clears)",
+                    q,
+                );
             }
             DscCmd::Search => {
                 let q = svc.view().query().to_string();
@@ -384,7 +432,26 @@ impl AppState {
                 let on = !v.distress_only();
                 v.set_distress_only(on);
             }
+            DscCmd::ClearFilters if self.dsc_ui.tab == DscTab::Regulars => {
+                svc.regulars_mut().clear_filters()
+            }
             DscCmd::ClearFilters => svc.view_mut().clear_filters(),
+            DscCmd::Regulars => {
+                self.dsc_ui.tab = match self.dsc_ui.tab {
+                    DscTab::Messages => DscTab::Regulars,
+                    DscTab::Regulars => DscTab::Messages,
+                };
+                self.dsc_ui.detail_scroll = 0;
+                let now = self.now_secs as i64;
+                if self.dsc_ui.tab == DscTab::Regulars
+                    && let Some(s) = self.dsc.as_mut()
+                {
+                    s.tick_regulars(now);
+                }
+            }
+            DscCmd::RegularsSort => svc.regulars_mut().next_sort(),
+            DscCmd::RegularsShow => svc.regulars_mut().next_show(),
+            DscCmd::RegularsPeriod => svc.next_regulars_period(self.now_secs as i64),
             DscCmd::Location => {
                 let loc = prefs
                     .location
@@ -424,6 +491,36 @@ impl AppState {
                 prefs.desktop_notify = !prefs.desktop_notify;
                 self.dsc_set_prefs(prefs);
             }
+            DscCmd::Watch => {
+                let mmsi = if self.dsc_ui.tab == DscTab::Regulars {
+                    svc.regulars().selected().map(|g| g.key.clone())
+                } else {
+                    svc.view()
+                        .selected()
+                        .and_then(|e| e.record.message.from.as_ref())
+                        .map(|id| id.digits.clone())
+                };
+                match mmsi {
+                    None => self.dsc_notice("no station selected".into()),
+                    Some(m) => {
+                        let on = prefs.toggle_watch(&m);
+                        self.dsc_set_prefs(prefs);
+                        self.dsc_notice(if on {
+                            format!("watching {m}: a call from it raises the banner")
+                        } else {
+                            format!("{m} is not watched any more")
+                        });
+                    }
+                }
+            }
+            DscCmd::WatchList => {
+                let w = prefs.watch.join(" ");
+                self.dsc_prompt(
+                    PromptTarget::DscWatch,
+                    "Watched MMSIs (9 digits, separated by spaces)",
+                    w,
+                );
+            }
             DscCmd::ReloadStations => svc.reload_stations(),
             DscCmd::Ack => svc.acknowledge_alert(),
             DscCmd::About => self.show_notice(about_text()),
@@ -445,8 +542,13 @@ impl AppState {
         let t = text.trim();
         match target {
             PromptTarget::DscSearch => {
+                let regulars = self.dsc_ui.tab == DscTab::Regulars;
                 if let Some(s) = self.dsc.as_mut() {
-                    s.view_mut().set_query(t);
+                    if regulars {
+                        s.regulars_mut().set_query(t);
+                    } else {
+                        s.view_mut().set_query(t);
+                    }
                 }
             }
             PromptTarget::DscLocation => {
@@ -458,6 +560,26 @@ impl AppState {
                     })?)
                 };
                 self.location = prefs.location;
+                self.dsc_set_prefs(prefs);
+            }
+            PromptTarget::DscWatch => {
+                let list: Vec<String> = t
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|w| !w.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if let Some(bad) = list
+                    .iter()
+                    .find(|w| w.len() != 9 || !w.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    return Err(format!("not an MMSI: \"{bad}\" (9 digits)"));
+                }
+                prefs.watch = Vec::new();
+                for m in list {
+                    if !prefs.is_watched(&m) {
+                        prefs.watch.push(m);
+                    }
+                }
                 self.dsc_set_prefs(prefs);
             }
             PromptTarget::DscApiKey => {
@@ -531,9 +653,59 @@ impl AppState {
         let Some(svc) = self.dsc.as_mut() else {
             return false;
         };
+        if action == Action::Char('w') {
+            self.dsc_command(DscCmd::Watch);
+            return true;
+        }
+        if let Action::Char(c @ ('r' | 's' | 'n' | 'p')) = action {
+            if c != 'r' && self.dsc_ui.tab != DscTab::Regulars {
+                return false;
+            }
+            self.dsc_command(match c {
+                'r' => DscCmd::Regulars,
+                's' => DscCmd::RegularsSort,
+                'n' => DscCmd::RegularsShow,
+                _ => DscCmd::RegularsPeriod,
+            });
+            return true;
+        }
         let ui = &mut self.dsc_ui;
         let page = ui.list_rows.max(1) as isize;
         let dpage = ui.detail_rows.max(1);
+        if ui.tab == DscTab::Regulars && ui.part == DscPart::Messages {
+            let book = svc.regulars_mut();
+            match action {
+                Action::Up => book.move_by(-1),
+                Action::Down => book.move_by(1),
+                Action::PageUp => book.move_by(-page),
+                Action::PageDown => book.move_by(page),
+                Action::Home => book.first(),
+                Action::End => book.last(),
+                Action::Enter => {
+                    // their messages: today's list searched for the MMSI
+                    if let Some(k) = book.selected().map(|g| g.key.clone()) {
+                        svc.view_mut().set_query(&k);
+                        ui.tab = DscTab::Messages;
+                    }
+                }
+                Action::Escape => book.clear_filters(),
+                _ => {}
+            }
+            if matches!(
+                action,
+                Action::Up
+                    | Action::Down
+                    | Action::PageUp
+                    | Action::PageDown
+                    | Action::Home
+                    | Action::End
+                    | Action::Enter
+                    | Action::Escape
+            ) {
+                ui.detail_scroll = 0;
+                return true;
+            }
+        }
         match (ui.part, action) {
             // TAB visits the detail before leaving the view.
             (DscPart::Messages, Action::Nav(NavKey::Tab)) if ui.detail_open => {
@@ -599,6 +771,15 @@ impl AppState {
         let Some(svc) = &self.dsc else {
             return;
         };
+        if ui.tab == DscTab::Regulars {
+            let b = svc.regulars();
+            let n = b.len();
+            let sel = b.selected_row().unwrap_or(0);
+            if rows > 0 {
+                ui.reg_top = keep_in_window(ui.reg_top, sel, rows, n);
+            }
+            return;
+        }
         let n = svc.view().len();
         let sel = svc.view().selected_row().unwrap_or(n.saturating_sub(1));
         if rows == 0 {
@@ -612,10 +793,32 @@ impl AppState {
         ui.list_top = ui.list_top.min(n.saturating_sub(rows));
     }
 
+    /// The wheel over the list: up or down a row.
+    pub fn dsc_list_move(&mut self, delta: isize) {
+        let regulars = self.dsc_ui.tab == DscTab::Regulars;
+        if let Some(s) = self.dsc.as_mut() {
+            if regulars {
+                s.regulars_mut().move_by(delta);
+            } else {
+                s.view_mut().move_by(delta);
+            }
+        }
+    }
+
     /// A click on message row `row` (index into the filtered list).
     pub fn dsc_click_row(&mut self, row: usize) {
         self.nav.focus = crate::ui::nav::Focus::WorkArea;
         self.dsc_ui.part = DscPart::Messages;
+        if self.dsc_ui.tab == DscTab::Regulars {
+            if let Some(s) = self.dsc.as_mut() {
+                let again = s.regulars().selected_row() == Some(row);
+                s.regulars_mut().select_row(row);
+                if again {
+                    self.dsc_command(DscCmd::Detail);
+                }
+            }
+            return;
+        }
         if let Some(s) = self.dsc.as_mut() {
             let again = s.view().selected_row() == Some(row);
             s.view_mut().select_row(row);
@@ -624,6 +827,60 @@ impl AppState {
             }
         }
     }
+}
+
+/// `top` moved so that `sel` is among `rows` rows of `n`.
+pub fn keep_in_window(top: usize, sel: usize, rows: usize, n: usize) -> usize {
+    let top = if sel < top {
+        sel
+    } else if sel >= top + rows {
+        sel + 1 - rows
+    } else {
+        top
+    };
+    top.min(n.saturating_sub(rows))
+}
+
+/// Who a DSC regular is: its name, else its country, else its kind.
+pub fn regular_who(g: &crate::regulars::Regular) -> String {
+    let first = |p: &str| g.tags_of(p).into_iter().next().map(|(t, _)| t);
+    match (first("name:"), first("country:")) {
+        (Some(n), Some(c)) => format!("{n}, {c}"),
+        (Some(n), None) => n,
+        (None, Some(c)) => format!("({}) {c}", first("kind:").unwrap_or_default()),
+        (None, None) => format!("({})", first("kind:").unwrap_or_default()),
+    }
+}
+
+/// The detail of the selected regular.
+pub fn regular_detail_fields(svc: &DscService) -> Option<Vec<(String, String)>> {
+    use crate::ui::regulars_view::counted;
+    crate::ui::regulars_view::detail_fields(
+        svc.regulars(),
+        "MMSI",
+        &regular_who,
+        &|g| {
+            let mut f = vec![
+                ("Categories".into(), counted(g, "cat:", 6)),
+                ("Called".into(), counted(g, "to:", 8)),
+            ];
+            let names = g.tags_of("name:");
+            if names.len() > 1 {
+                f.push(("Names".into(), counted(g, "name:", 4)));
+            }
+            f.retain(|(_, v)| !v.is_empty());
+            f
+        },
+        svc.tz(),
+    )
+}
+
+/// Fields as `Label: value` lines (F5 copies them).
+pub fn fields_text(f: &[(String, String)]) -> String {
+    f.iter()
+        .map(|(l, v)| format!("{l}: {v}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The computer's time zone.
@@ -826,6 +1083,84 @@ mod tests {
             s.dsc.as_ref().unwrap().alert().is_none(),
             "`a` acknowledges"
         );
+    }
+
+    #[test]
+    fn the_regulars_tab_counts_the_days_and_leads_to_the_messages() {
+        let (mut s, t) = dsc_state("regulars");
+        s.radio.active_mut_freq(8_414_500);
+        s.dsc_receive(
+            vec![call(&samples::SAFETY, 2.0), call(&samples::SAFETY, 1.0)],
+            1_792_497_610.0,
+        );
+        s.dsc.as_ref().unwrap().flush();
+        // the same calls the day before, as another program wrote them
+        std::fs::copy(t.0.join("2026-10-20.ndjson"), t.0.join("2026-10-19.ndjson")).unwrap();
+        s.nav.focus = crate::ui::nav::Focus::WorkArea;
+        assert!(!s.dsc_key(Action::Char('s')), "s is the regulars' only");
+        assert!(s.dsc_key(Action::Char('r')));
+        assert_eq!(s.dsc_ui.tab, DscTab::Regulars);
+        s.dsc.as_mut().unwrap().regulars_mut().wait();
+        let svc = s.dsc.as_ref().unwrap();
+        let b = svc.regulars();
+        assert_eq!(b.len(), 1);
+        let g = b.selected().unwrap();
+        assert_eq!((g.count, g.days_heard()), (4, 2));
+        assert_eq!(g.khz["8414.5"], 4, "the calls carry the channel");
+        assert!(t.0.join("regulars").join("2026-10-19.dsc.json").exists());
+        let mmsi = g.key.clone();
+        let detail = regular_detail_fields(svc).unwrap();
+        assert!(
+            detail
+                .iter()
+                .any(|(l, v)| l == "Heard" && v.starts_with("on 2 of 30 days"))
+        );
+        assert!(s.dsc_key(Action::Char('p')));
+        assert_eq!(s.dsc.as_ref().unwrap().regulars().days, 90);
+        s.dsc.as_mut().unwrap().regulars_mut().wait();
+        assert!(s.dsc_key(Action::Enter), "their messages");
+        assert_eq!(s.dsc_ui.tab, DscTab::Messages);
+        assert_eq!(s.dsc.as_ref().unwrap().view().query(), mmsi);
+        // w watches the station of the selected message, in the VFO's settings
+        assert!(s.dsc_key(Action::Char('w')));
+        assert!(s.dsc_prefs().is_watched(&mmsi));
+        // the watch list prompt checks the MMSIs
+        assert!(s.dsc_prompt_confirm(PromptTarget::DscWatch, "123").is_err());
+        s.dsc_prompt_confirm(PromptTarget::DscWatch, &format!("{mmsi}, 273123456 {mmsi}"))
+            .unwrap();
+        assert_eq!(s.dsc_prefs().watch, [mmsi.clone(), "273123456".to_string()]);
+        // and w in the Regulars stops it
+        assert!(s.dsc_key(Action::Char('r')));
+        assert!(s.dsc_key(Action::Char('w')));
+        assert!(!s.dsc_prefs().is_watched(&mmsi));
+    }
+
+    #[test]
+    fn the_regulars_tab_draws_its_rows_and_detail() {
+        let (mut s, _t) = dsc_state("reg-draw");
+        s.radio.active_mut_freq(8_414_500);
+        s.dsc_receive(vec![call(&samples::SAFETY, 1.0)], 1_792_497_610.0);
+        s.dsc.as_ref().unwrap().flush();
+        s.dsc_command(DscCmd::Regulars);
+        s.dsc_command(DscCmd::Detail);
+        s.dsc.as_mut().unwrap().regulars_mut().wait();
+        s.switch_work_tab();
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 50)).unwrap();
+        t.draw(|f| {
+            crate::ui::render::render_with_hits(f, &s);
+        })
+        .unwrap();
+        let b = t.backend().buffer().clone();
+        let rows: Vec<String> = (0..50)
+            .map(|y| (0..160).map(|x| b[(x, y)].symbol().to_string()).collect())
+            .collect();
+        if std::env::var("SHOW_DRAW").is_ok() {
+            eprintln!("{}", rows.join("\n"));
+        }
+        let all = rows.join("\n");
+        assert!(all.contains("Regulars: 1 station in 30 days"), "{all}");
+        assert!(all.contains("Station details"));
+        assert!(all.contains("on 1 of 30 days"));
     }
 
     #[test]

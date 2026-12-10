@@ -128,6 +128,15 @@ impl Default for VfoConfig {
     }
 }
 
+/// The play position of a baseband file, tied to that file's path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePosition {
+    /// The file's path, as the File source holds it.
+    pub path: String,
+    /// The position in frames.
+    pub frame: u64,
+}
+
 /// Top-level persisted configuration. `#[serde(default)]` keeps old/new files
 /// loadable; every field has a default so partial files work.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -166,6 +175,9 @@ pub struct Config {
     pub source_kind: crate::source::model::SourceKind,
     /// The baseband file of the File source (spec 7.2).
     pub file_path: Option<String>,
+    /// Where playback of the File source's file stood on exit, kept with the
+    /// file it belongs to: restored only when that same file loads again.
+    pub file_position: Option<FilePosition>,
     /// Per-device Source settings, keyed by the device args string. The
     /// selected device's entry is restored (and re-applied to the device) on
     /// startup. `BTreeMap` for a stable, diffable TOML order.
@@ -302,6 +314,7 @@ impl Default for Config {
             device_args: None,
             source_kind: Default::default(),
             file_path: None,
+            file_position: None,
             source_devices: BTreeMap::new(),
             decimation: 1,
             recordings_dir: None,

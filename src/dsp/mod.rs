@@ -12,6 +12,7 @@
 #![allow(dead_code)]
 
 pub mod agc;
+pub mod band;
 pub mod chain;
 pub mod channelizer;
 pub mod dc_blocker;

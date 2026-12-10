@@ -251,6 +251,9 @@ impl ChannelState {
 /// One channel's counters (`03-parser.md` §3.5) and live state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChannelInfo {
+    /// The VFO decoding it (0.5.14: two HFDL VFOs share the list, each
+    /// shows its own channels).
+    pub vfo: String,
     pub status: Option<ChannelStatus>,
     pub frames_ok: u32,
     pub frames_err: u32,
@@ -293,6 +296,8 @@ pub enum Tab {
     Messages,
     Aircraft,
     Stations,
+    /// The aircraft and ground stations heard on many days (SPECIFICATION.md 61).
+    Regulars,
 }
 
 impl Tab {
@@ -300,7 +305,8 @@ impl Tab {
         match self {
             Tab::Messages => Tab::Aircraft,
             Tab::Aircraft => Tab::Stations,
-            Tab::Stations => Tab::Messages,
+            Tab::Stations => Tab::Regulars,
+            Tab::Regulars => Tab::Messages,
         }
     }
 }
@@ -366,6 +372,8 @@ pub struct HfdlService {
     query: String,
     alerts_only: bool,
     pub tab: Tab,
+    /// The Regulars view's counts (SPECIFICATION.md 61).
+    regulars: crate::regulars::RegularsBook,
     aircraft: AircraftTable,
     heard: HashMap<u8, Heard>,
     channels: BTreeMap<u32, ChannelInfo>,
@@ -461,6 +469,11 @@ impl HfdlService {
             query: String::new(),
             alerts_only: false,
             tab: Tab::Messages,
+            regulars: {
+                let mut b = crate::regulars::RegularsBook::new("hfdl", super::regulars::sightings);
+                b.set_scope(Some(super::regulars::AIRCRAFT));
+                b
+            },
             aircraft: AircraftTable::default(),
             heard: HashMap::new(),
             channels: BTreeMap::new(),
@@ -763,6 +776,46 @@ impl HfdlService {
         self.location = loc;
     }
 
+    /// The Regulars view's counts (SPECIFICATION.md 61).
+    pub fn regulars(&self) -> &crate::regulars::RegularsBook {
+        &self.regulars
+    }
+
+    pub fn regulars_mut(&mut self) -> &mut crate::regulars::RegularsBook {
+        &mut self.regulars
+    }
+
+    /// Keep the Regulars counted while their view is open; whether the rows
+    /// changed.
+    pub fn tick_regulars(&mut self, now: i64) -> bool {
+        let changed = self.regulars.poll();
+        self.regulars.set_home(self.location);
+        let today = self.day.clone();
+        self.regulars.keep_fresh(&self.dir, &today, now);
+        changed
+    }
+
+    /// Count the Regulars' days of another period.
+    pub fn next_regulars_period(&mut self, now: i64) {
+        let today = self.day.clone();
+        self.regulars.next_period(&self.dir, &today, now);
+    }
+
+    /// Regulars: aircraft or ground stations.
+    pub fn toggle_regulars_ground(&mut self) {
+        let next = if self.regulars.scope() == Some(super::regulars::GROUND) {
+            super::regulars::AIRCRAFT
+        } else {
+            super::regulars::GROUND
+        };
+        self.regulars.set_scope(Some(next));
+    }
+
+    /// The time zone the days are local to.
+    pub fn tz(&self) -> &TimeZone {
+        &self.tz
+    }
+
     /// Another message folder: the view reloads.
     pub fn set_dir(&mut self, dir: PathBuf, now: i64) {
         if dir == self.dir {
@@ -770,6 +823,7 @@ impl HfdlService {
         }
         self.flush();
         self.dir = dir;
+        self.regulars.reset();
         self.cache = lookup::Cache::open(self.cache_path());
         self.own_lines.clear();
         self.open_day(now);
@@ -1105,10 +1159,22 @@ impl HfdlService {
     }
 
     /// The channels' live states from the processor.
-    pub fn set_status(&mut self, st: Vec<ChannelStatus>) {
+    pub fn set_status(&mut self, vfo: &str, st: Vec<ChannelStatus>) {
         for s in st {
-            self.channels.entry(s.freq_khz).or_default().status = Some(s);
+            let c = self.channels.entry(s.freq_khz).or_default();
+            c.vfo = vfo.to_string();
+            c.status = Some(s);
         }
+    }
+
+    /// The channels of VFO `vfo` (and those no VFO has claimed yet).
+    pub fn channels_of<'a>(
+        &'a self,
+        vfo: &'a str,
+    ) -> impl Iterator<Item = (&'a u32, &'a ChannelInfo)> + 'a {
+        self.channels
+            .iter()
+            .filter(move |(_, c)| c.vfo.is_empty() || c.vfo == vfo)
     }
 
     /// The instant the signal being decoded stands for (UTC s).
@@ -1207,6 +1273,11 @@ impl HfdlService {
 
     pub fn row(&self, r: usize) -> Option<&Entry> {
         self.rows.get(r).map(|&i| &self.entries[i])
+    }
+
+    /// Every entry of the day in view, filters or not, in time order.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
     }
 
     pub fn selected_row(&self) -> Option<usize> {
@@ -1945,6 +2016,24 @@ mod tests {
         let mut s = HfdlService::new(d.0.clone(), utc_tz(), HfdlPrefs::default(), None, NOW);
         s.set_notifier(quiet);
         s
+    }
+
+    #[test]
+    fn two_vfos_each_have_their_own_channels() {
+        let d = Dir::new("two-vfos");
+        let mut h = service(&d);
+        let ch = |f: u32| crate::hfdl::rx::ChannelStatus {
+            freq_khz: f,
+            decoding: false,
+            level_db: -60.0,
+            noise_db: -80.0,
+        };
+        h.set_status("Master", vec![ch(8977), ch(8942)]);
+        h.set_status("Local", vec![ch(11384)]);
+        let of = |v: &str| h.channels_of(v).map(|(k, _)| *k).collect::<Vec<_>>();
+        assert_eq!(of("Master"), [8942, 8977]);
+        assert_eq!(of("Local"), [11384]);
+        assert_eq!(h.channels().len(), 3, "the list keeps them all");
     }
 
     fn wait_for(s: &mut HfdlService, what: impl Fn(&HfdlService) -> bool) {

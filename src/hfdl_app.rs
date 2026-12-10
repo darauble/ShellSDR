@@ -44,6 +44,12 @@ pub enum HfdlCmd {
     Notify,
     Ack,
     About,
+    /// The Regulars tab, its order, filter, period and kind (SPECIFICATION.md 61).
+    Regulars,
+    RegularsSort,
+    RegularsShow,
+    RegularsPeriod,
+    RegularsGround,
 }
 
 /// The function-key bar, left to right.
@@ -94,6 +100,10 @@ pub const MENUS: [(&str, &[MenuItem]); 5] = [
             item("Messages", "", HfdlCmd::Messages),
             item("Aircraft", "", HfdlCmd::Aircraft),
             item("Ground stations", "", HfdlCmd::Stations),
+            item("Regulars / Messages", "r", HfdlCmd::Regulars),
+            item("Regulars: aircraft / ground", "g", HfdlCmd::RegularsGround),
+            item("Regulars: sort", "s", HfdlCmd::RegularsSort),
+            item("Regulars: period", "p", HfdlCmd::RegularsPeriod),
             item("Next view", "F3", HfdlCmd::NextView),
             item("Detail", "F6", HfdlCmd::Detail),
             item("Follow / Hold", "F8 f", HfdlCmd::Follow),
@@ -106,6 +116,7 @@ pub const MENUS: [(&str, &[MenuItem]); 5] = [
             item("Hide link traffic", "n", HfdlCmd::HideLink),
             item("Hide joined blocks", "j", HfdlCmd::HideJoined),
             item("Alerts only", "e", HfdlCmd::AlertsOnly),
+            item("Regulars: all/new/gone", "n", HfdlCmd::RegularsShow),
             item("Clear filters", "Esc", HfdlCmd::ClearFilters),
         ],
     ),
@@ -236,6 +247,12 @@ impl AppState {
                 }
             }
         }
+        if self.hfdl_view_shown()
+            && let Some(s) = self.hfdl.as_mut()
+            && s.tab == Tab::Regulars
+        {
+            s.tick_regulars(now);
+        }
         let a = self.radio.active_index();
         let vfo: Vec<u64> = self
             .radio
@@ -283,6 +300,8 @@ impl AppState {
             self.sync_hfdl(now as i64, false);
         }
         let label = source_label(self.radio.active().frequency_hz);
+        // the VFO the frames came from (`with_vfo` made it the active one)
+        let vfo = self.radio.active().name.clone();
         let file = self.dsc_file_time();
         let Some(svc) = self.hfdl.as_mut() else {
             return;
@@ -319,7 +338,7 @@ impl AppState {
                         file: file_name,
                     });
                 }
-                DataItem::HfdlStatus { channels } => svc.set_status(channels),
+                DataItem::HfdlStatus { channels } => svc.set_status(&vfo, channels),
                 _ => {}
             }
         }
@@ -360,6 +379,12 @@ impl AppState {
             Tab::Aircraft => {
                 let a = *svc.aircraft().get(self.hfdl_ui.ac_sel)?;
                 a.icao.clone().or_else(|| a.registration.clone())
+            }
+            Tab::Regulars => {
+                let b = svc.regulars();
+                (b.scope() == Some(crate::hfdl::regulars::AIRCRAFT))
+                    .then(|| b.selected().map(|g| g.id().to_string()))
+                    .flatten()
             }
             _ => svc.selected_identity(),
         }
@@ -404,7 +429,17 @@ impl AppState {
                 }
             },
             HfdlCmd::Copy => {
-                let r = match svc.detail_text() {
+                let text = if svc.tab == Tab::Regulars {
+                    regular_detail_fields(svc).map(|f| {
+                        f.iter()
+                            .map(|(l, v)| format!("{l}: {v}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                } else {
+                    svc.detail_text()
+                };
+                let r = match text {
                     None => "no message selected".to_string(),
                     Some(t) => match crate::hfdl::service::copy_to_clipboard(&t) {
                         Ok(tool) => format!("copied ({tool})"),
@@ -420,7 +455,17 @@ impl AppState {
                     ui.part = HfdlPart::List;
                 }
                 ui.detail_scroll = 0;
-                svc.tab = Tab::Messages;
+                if svc.tab != Tab::Regulars {
+                    svc.tab = Tab::Messages;
+                }
+            }
+            HfdlCmd::Search if svc.tab == Tab::Regulars => {
+                let q = svc.regulars().query().to_string();
+                self.hfdl_prompt(
+                    PromptTarget::HfdlSearch,
+                    "Search the regulars (address, registration, flight, type, operator)",
+                    q,
+                );
             }
             HfdlCmd::Search => {
                 let q = svc.query().to_string();
@@ -448,6 +493,31 @@ impl AppState {
                 svc.set_alerts_only(on);
             }
             HfdlCmd::ClearFilters => svc.clear_filters(),
+            HfdlCmd::Regulars => {
+                svc.tab = if svc.tab == Tab::Regulars {
+                    Tab::Messages
+                } else {
+                    Tab::Regulars
+                };
+                self.hfdl_ui.detail_scroll = 0;
+                if svc.tab == Tab::Regulars {
+                    svc.tick_regulars(self.now_secs as i64);
+                }
+            }
+            HfdlCmd::RegularsSort => svc.regulars_mut().next_sort(),
+            HfdlCmd::RegularsShow => svc.regulars_mut().next_show(),
+            HfdlCmd::RegularsPeriod => svc.next_regulars_period(self.now_secs as i64),
+            HfdlCmd::RegularsGround => {
+                svc.toggle_regulars_ground();
+                self.hfdl_ui.detail_scroll = 0;
+            }
+            HfdlCmd::AircraftMessages if svc.tab == Tab::Regulars => {
+                // their messages: today's list searched for the identity
+                if let Some(id) = svc.regulars().selected().map(|g| g.id().to_string()) {
+                    svc.set_query(&id);
+                    svc.tab = Tab::Messages;
+                }
+            }
             HfdlCmd::AircraftMessages => match ident {
                 None => self.hfdl_notice("no aircraft selected".into()),
                 Some(id) => {
@@ -566,6 +636,7 @@ impl AppState {
                 .collect()
         };
         match target {
+            PromptTarget::HfdlSearch if svc.tab == Tab::Regulars => svc.regulars_mut().set_query(t),
             PromptTarget::HfdlSearch => svc.set_query(t),
             PromptTarget::HfdlLocation => {
                 let loc = if t.is_empty() {
@@ -684,20 +755,53 @@ impl AppState {
         let Some(svc) = self.hfdl.as_mut() else {
             return false;
         };
+        let regulars = svc.tab == Tab::Regulars;
+        if let Action::Char(c) = action {
+            let cmd = match c {
+                'r' => Some(HfdlCmd::Regulars),
+                's' if regulars => Some(HfdlCmd::RegularsSort),
+                'n' if regulars => Some(HfdlCmd::RegularsShow),
+                'p' if regulars => Some(HfdlCmd::RegularsPeriod),
+                'g' if regulars => Some(HfdlCmd::RegularsGround),
+                _ => None,
+            };
+            if let Some(cmd) = cmd {
+                self.hfdl_command(cmd);
+                return true;
+            }
+        }
         let ui = &mut self.hfdl_ui;
         let page = ui.list_rows.max(1) as isize;
         let dpage = ui.detail_rows.max(1);
         let tab = svc.tab;
+        if regulars && ui.part == HfdlPart::List {
+            let book = svc.regulars_mut();
+            let mut taken = true;
+            match action {
+                Action::Up => book.move_by(-1),
+                Action::Down => book.move_by(1),
+                Action::PageUp => book.move_by(-page),
+                Action::PageDown => book.move_by(page),
+                Action::Home => book.first(),
+                Action::End => book.last(),
+                Action::Escape => book.clear_filters(),
+                _ => taken = false,
+            }
+            if taken {
+                ui.detail_scroll = 0;
+                return true;
+            }
+        }
         // the aircraft and ground-station lists
         let side_len = match tab {
             Tab::Aircraft => svc.aircraft_count(),
             Tab::Stations => crate::hfdl::stations::count(),
-            Tab::Messages => 0,
+            Tab::Messages | Tab::Regulars => 0,
         };
         let side = match tab {
             Tab::Aircraft => Some(&mut ui.ac_sel),
             Tab::Stations => Some(&mut ui.gs_sel),
-            Tab::Messages => None,
+            Tab::Messages | Tab::Regulars => None,
         };
         let mv = |sel: &mut usize, d: isize| {
             *sel = (*sel as isize + d).clamp(0, side_len.saturating_sub(1) as isize) as usize;
@@ -747,11 +851,12 @@ impl AppState {
             (HfdlPart::Detail, Action::Home) => ui.detail_scroll = 0,
             (HfdlPart::Detail, Action::End) => ui.detail_scroll = usize::MAX / 2,
             (_, Action::Enter) => {
-                let cmd = if tab == Tab::Aircraft {
-                    HfdlCmd::AircraftMessages
-                } else {
-                    HfdlCmd::Detail
-                };
+                let cmd =
+                    if matches!(tab, Tab::Aircraft | Tab::Regulars) && ui.part == HfdlPart::List {
+                        HfdlCmd::AircraftMessages
+                    } else {
+                        HfdlCmd::Detail
+                    };
                 self.hfdl_command(cmd);
                 return true;
             }
@@ -800,6 +905,10 @@ impl AppState {
                 ui.gs_sel = ui.gs_sel.min(n.saturating_sub(1));
                 (n, ui.gs_sel)
             }
+            Tab::Regulars => {
+                let b = svc.regulars();
+                (b.len(), b.selected_row().unwrap_or(0))
+            }
         };
         if rows == 0 {
             return;
@@ -829,6 +938,13 @@ impl AppState {
             }
             Tab::Aircraft => self.hfdl_ui.ac_sel = row,
             Tab::Stations => self.hfdl_ui.gs_sel = row,
+            Tab::Regulars => {
+                let again = s.regulars().selected_row() == Some(row);
+                s.regulars_mut().select_row(row);
+                if again {
+                    self.hfdl_command(HfdlCmd::Detail);
+                }
+            }
         }
     }
 }
@@ -921,9 +1037,53 @@ pub fn about_text() -> String {
     )
 }
 
-/// The view's own letter keys. Only letters ShellSDR itself leaves as plain
-/// characters reach the view (`l`, `w`, `m` and others are global keys), so
-/// each one here must translate to `Action::Char` (see the test).
+/// Who an HFDL regular is: an aircraft's registration, type and operator
+/// (its flights when nothing else is known); a ground station's name.
+pub fn regular_who(g: &crate::regulars::Regular) -> String {
+    let first = |p: &str| g.tags_of(p).into_iter().next().map(|(t, _)| t);
+    if g.key.starts_with(crate::hfdl::regulars::GROUND) {
+        return g.id().to_string();
+    }
+    let v: Vec<String> = [first("reg:"), first("type:"), first("op:")]
+        .into_iter()
+        .flatten()
+        .collect();
+    if v.is_empty() {
+        first("flight:").map_or_else(|| "--".into(), |f| format!("flight {f}"))
+    } else {
+        v.join(" ")
+    }
+}
+
+/// The detail of the selected regular.
+pub fn regular_detail_fields(svc: &HfdlService) -> Option<Vec<(String, String)>> {
+    use crate::ui::regulars_view::counted;
+    let ground = svc.regulars().scope() == Some(crate::hfdl::regulars::GROUND);
+    crate::ui::regulars_view::detail_fields(
+        svc.regulars(),
+        if ground { "Station" } else { "Aircraft" },
+        &regular_who,
+        &|g| {
+            let mut f: Vec<(String, String)> = if ground {
+                vec![("Sent".into(), counted(g, "sent:", 2))]
+            } else {
+                vec![
+                    ("Flights".into(), counted(g, "flight:", 8)),
+                    ("Routes".into(), counted(g, "route:", 6)),
+                    ("Via".into(), counted(g, "gs:", 6)),
+                    ("Kinds".into(), counted(g, "sev:", 5)),
+                ]
+            };
+            f.retain(|(_, v)| !v.is_empty());
+            f
+        },
+        svc.tz(),
+    )
+}
+
+/// The view's own letter keys. A letter reaches the focused view before its
+/// global meaning (`ui::run::apply_key`), so a global letter could be used
+/// too; these are kept to letters without one (see the test).
 const HFDL_LETTERS: [(char, HfdlCmd); 6] = [
     ('f', HfdlCmd::Follow),
     ('b', HfdlCmd::Sound),
@@ -1048,8 +1208,18 @@ mod tests {
             for it in items {
                 for k in it.key.split(' ').filter(|k| k.chars().count() == 1) {
                     let c = k.chars().next().unwrap();
-                    // 'a' arrives as ToggleDbAuto and acknowledges on purpose
-                    if c.is_ascii_lowercase() && c != 'a' {
+                    // 'a' arrives as ToggleDbAuto and acknowledges on purpose;
+                    // the Regulars' letters are taken before the table (their
+                    // test: the_regulars_tab_shows_aircraft_then_ground_stations)
+                    let regulars = matches!(
+                        it.cmd,
+                        HfdlCmd::Regulars
+                            | HfdlCmd::RegularsSort
+                            | HfdlCmd::RegularsShow
+                            | HfdlCmd::RegularsPeriod
+                            | HfdlCmd::RegularsGround
+                    );
+                    if c.is_ascii_lowercase() && c != 'a' && !regulars {
                         assert_eq!(hfdl_letter(c), Some(it.cmd), "menu key '{c}'");
                     }
                 }
@@ -1090,6 +1260,82 @@ mod tests {
         s.radio.set_type(crate::vfo::types::VOICE);
         s.sync_hfdl(1_795_600_689, false);
         assert!(s.hfdl.is_none());
+    }
+
+    #[test]
+    fn the_regulars_tab_shows_aircraft_then_ground_stations() {
+        let (mut s, t) = hfdl_state("regulars");
+        let now = 1_795_600_689;
+        let day = s.hfdl.as_ref().unwrap().day().to_string();
+        let utc = crate::dsc::time::iso_utc(now - 60);
+        let down = format!(
+            r#"{{"v":1,"kind":"lpdu","utc":"{utc}","off":"+00:00","freq":8942,"dir":"down","icao":"3c6444","reg":"D-AIMB","flight":"LH400","gs_st":{{"name":"Shannon, Ireland","lat":52.7,"lon":-8.9}},"sev":"routine","pdu":"00"}}"#
+        );
+        let squitter = format!(
+            r#"{{"v":1,"kind":"squitter","utc":"{utc}","off":"+00:00","freq":8942,"gs_st":{{"name":"Shannon, Ireland","lat":52.7,"lon":-8.9}},"sev":"link","pdu":"00"}}"#
+        );
+        std::fs::create_dir_all(&t.0).unwrap();
+        std::fs::write(
+            t.0.join(format!("{day}.ndjson")),
+            format!("{down}\n{down}\n{squitter}\n"),
+        )
+        .unwrap();
+        s.nav.focus = crate::ui::nav::Focus::WorkArea;
+        assert!(s.hfdl_key(Action::Char('r')));
+        assert_eq!(s.hfdl.as_ref().unwrap().tab, Tab::Regulars);
+        s.hfdl.as_mut().unwrap().regulars_mut().wait();
+        let svc = s.hfdl.as_ref().unwrap();
+        let g = svc.regulars().selected().unwrap();
+        assert_eq!((g.id(), g.count), ("3C6444", 2));
+        assert_eq!(regular_who(g), "D-AIMB");
+        let d = regular_detail_fields(svc).unwrap();
+        assert!(
+            d.iter().any(|(l, v)| l == "Flights" && v == "LH400 (2)"),
+            "{d:?}"
+        );
+        // F4 watches the selected aircraft
+        s.hfdl_fkey(4);
+        assert!(
+            s.hfdl
+                .as_ref()
+                .unwrap()
+                .prefs()
+                .watch
+                .iter()
+                .any(|w| w == "3C6444")
+        );
+        assert!(s.hfdl_key(Action::Char('g')), "ground stations");
+        let svc = s.hfdl.as_ref().unwrap();
+        assert_eq!(svc.regulars().selected().unwrap().id(), "Shannon, Ireland");
+        assert!(s.hfdl_key(Action::Char('g')));
+        assert!(s.hfdl_key(Action::Enter), "their messages");
+        let svc = s.hfdl.as_ref().unwrap();
+        assert_eq!((svc.tab, svc.query()), (Tab::Messages, "3C6444"));
+        // drawn
+        s.hfdl_command(HfdlCmd::Regulars);
+        s.hfdl_command(HfdlCmd::Detail);
+        s.switch_work_tab();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(170, 50)).unwrap();
+        term.draw(|f| {
+            crate::ui::render::render_with_hits(f, &s);
+        })
+        .unwrap();
+        let b = term.backend().buffer().clone();
+        let all: String = (0..50)
+            .map(|y| {
+                (0..170)
+                    .map(|x| b[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        if std::env::var("SHOW_DRAW").is_ok() {
+            eprintln!("{all}");
+        }
+        assert!(all.contains("[Regulars]"), "{all}");
+        assert!(all.contains("Regulars: 1 aircraft in 30 days"), "{all}");
+        assert!(all.contains("★ 3C6444"), "watched");
+        assert!(all.contains("Regular details"));
     }
 
     #[test]

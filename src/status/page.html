@@ -116,6 +116,9 @@ input.field:focus { outline: none; background: var(--editing-bg); color: var(--e
 .bigpic { width: 100%; display: block; border: 1px solid var(--border); background: #000;
   touch-action: pinch-zoom; }
 .empty { color: var(--dim); padding: 10px 2px; }
+.recent { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; font-size: 12px; padding: 1px 0; }
+.recent .w { color: var(--dim); white-space: nowrap; }
+.recent .x { overflow-wrap: anywhere; }
 .nav { display: flex; justify-content: space-between; align-items: center; }
 .nav button { background: none; border: 0; color: var(--accent); font: inherit; padding: 4px 10px;
   cursor: pointer; }
@@ -364,6 +367,12 @@ function renderNow(m) {
   for (const j of next) html += `<div class="kv"><span>${esc(j.name)} <span class="dim small">${esc(j.vfo)}</span></span><span class="dim">${dayOf(j.next) === dayOf(s.now) ? "" : dayOf(j.next).slice(5) + " "}${clock(j.next)}</span></div>`;
   if (!run.length && !next.length) html += `<div class="dim">nothing planned</div>`;
   html += `</fieldset>`;
+  // each decoder's last messages, newest first
+  for (const r of s.recent || []) {
+    html += `<fieldset class="blk"><legend>Last ${esc(r.cat)}</legend>`;
+    for (const i of r.items) html += `<div class="recent"><span class="w">${dayOf(i.time) === dayOf(s.now) ? "" : dayOf(i.time).slice(5) + " "}${clock(i.time)}${i.khz ? " " + khz(i.khz) : ""}</span><span class="x">${esc(i.text)}</span></div>`;
+    html += `</fieldset>`;
+  }
   m.innerHTML = html;
   drawWaterfall();
 }

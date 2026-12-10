@@ -7,8 +7,10 @@ use std::ops::Range;
 
 use super::parse::{Header, rows};
 use super::readme::{Readme, Site};
+use super::tuning::{self, Tuning};
 use super::{Days, Strings, Sym, days_label, parse_days};
 use crate::bookmarks::model::UtcNow;
+#[cfg(test)]
 use crate::vfo::model::Mode;
 
 /// One schedule line of an entry.
@@ -31,9 +33,10 @@ pub struct Entry {
     pub itu: Sym,
     pub station: Sym,
     pub slots: Vec<Slot>,
-    /// The mode its lines name (`USB` / `LSB` in Days, `-CW` and the
-    /// digital ones in the language column); else AM.
-    pub mode: Mode,
+    /// How it is received: what its lines say (`USB` / `LSB` in Days,
+    /// `-CW`, `-HF`, `-TS`), else inferred from its name and band
+    /// (`tuning::infer`, spec 54.13).
+    pub tuning: Tuning,
 }
 
 /// Whether an entry (or slot) airs now.
@@ -85,6 +88,9 @@ impl Schedule {
             ..Default::default()
         };
         let mut index: HashMap<(u64, Sym, Sym), usize> = HashMap::new();
+        // what lines say of an entry's tuning; the special language of those that do not
+        let mut marked: HashMap<usize, Tuning> = HashMap::new();
+        let mut special: HashMap<usize, String> = HashMap::new();
         for r in &rows {
             let itu = s.strings.intern(r.itu);
             let station = s.strings.intern(r.station);
@@ -104,17 +110,26 @@ impl Schedule {
                         itu,
                         station,
                         slots: Vec::new(),
-                        mode: Mode::Am,
+                        tuning: Tuning::default(),
                     });
                     s.entries.len() - 1
                 });
             let e = &mut s.entries[i];
             e.slots.push(slot);
-            if let Some(m) = mode_of(r.days, r.lang)
-                && e.mode == Mode::Am
-            {
-                e.mode = m;
+            if let Some(t) = tuning::explicit(r.days, r.lang) {
+                marked.insert(i, t);
+            } else if r.lang.starts_with('-') {
+                special.entry(i).or_insert_with(|| r.lang.to_string());
             }
+        }
+        for (i, e) in s.entries.iter_mut().enumerate() {
+            e.tuning = marked.get(&i).copied().unwrap_or_else(|| {
+                tuning::infer(
+                    e.khz,
+                    s.strings.get(e.station),
+                    special.get(&i).map_or("", |l| l.as_str()),
+                )
+            });
         }
         let strings = &s.strings;
         s.entries.sort_by(|a, b| {
@@ -384,16 +399,6 @@ impl Schedule {
     }
 }
 
-/// `USB` / `LSB` in Days; Morse; teletype and HFDL heard in USB.
-fn mode_of(days: &str, lang: &str) -> Option<Mode> {
-    match (days, lang) {
-        ("USB", _) | (_, "-TY") | (_, "-HF") => Some(Mode::Usb),
-        ("LSB", _) => Some(Mode::Lsb),
-        (_, "-CW") => Some(Mode::Cw),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,12 +504,25 @@ mod tests {
     #[test]
     fn modes_from_the_lines() {
         let s = Schedule::parse(SAMPLE);
-        assert_eq!(entry(&s, "VOK Labrador Coastguard").mode, Mode::Usb);
-        assert_eq!(entry(&s, "Radio Habana Cuba").mode, Mode::Am);
+        assert_eq!(
+            entry(&s, "VOK Labrador Coastguard").tuning,
+            Tuning::Voice(Mode::Usb)
+        );
+        assert_eq!(
+            entry(&s, "Radio Habana Cuba").tuning,
+            Tuning::Voice(Mode::Am)
+        );
         let cw = Schedule::parse(
             "18.1          0000-2400       RUS RDL Russian Navy         -CW RUS         xx",
         );
-        assert_eq!(cw.entries[0].mode, Mode::Cw);
+        assert_eq!(cw.entries[0].tuning, Tuning::Voice(Mode::Cw));
+        // no mark: by the name and the band (the B26 files mark no utility)
+        let u = Schedule::parse(
+            "2860          0000-2400       IRL Shannon Aeradio I        E   NAO         s\n\
+3855          0000-2400       D   DWD Pinneberg Met Fax        E   Eu          p",
+        );
+        assert_eq!(u.entries[0].tuning, Tuning::Voice(Mode::Usb));
+        assert_eq!(u.entries[1].tuning, Tuning::Fax);
     }
 
     #[test]

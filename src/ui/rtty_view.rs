@@ -64,6 +64,7 @@ pub fn render_rtty_view(
     match state.rtty_ui.mode {
         RttyMode::Live => render_text(frame, l.text, state, theme),
         RttyMode::Messages => render_messages(frame, l.text, state, theme),
+        RttyMode::Regulars => render_regulars(frame, l.text, state, theme, hits),
     }
     render_fkeys(frame, l.fkeys, state, theme, hits);
     if let Some((top, item)) = state.rtty_ui.menu {
@@ -131,6 +132,8 @@ pub fn status_lines(state: &AppState) -> (String, String) {
     );
     let b = if let Some((n, _)) = &state.rtty_ui.notice {
         n.clone()
+    } else if state.rtty_ui.mode == RttyMode::Regulars {
+        "Regulars: the stations heard on many days (hours UTC); r Messages".into()
     } else if state.rtty_ui.mode == RttyMode::Live {
         if state.rtty_ui.back > 0 {
             "Live, holding: End follows the newest text; v Messages".into()
@@ -251,6 +254,98 @@ pub fn row_text(r: &Row) -> String {
 }
 
 /// The rows the list takes in a text area `h` high.
+/// Who an RTTY regular is: the station and its country.
+pub fn regular_who(g: &crate::regulars::Regular) -> String {
+    let first = |p: &str| g.tags_of(p).into_iter().next().map(|(t, _)| t);
+    match (first("name:"), first("country:")) {
+        (Some(n), Some(c)) => format!("{n}, {c}"),
+        (Some(n), None) => n,
+        _ => "(not in the station table)".into(),
+    }
+}
+
+/// The detail of the selected regular.
+pub fn regular_detail_fields(log: &crate::rtty::messages::Log) -> Option<Vec<(String, String)>> {
+    use crate::ui::regulars_view::counted;
+    crate::ui::regulars_view::detail_fields(
+        log.regulars(),
+        "Call",
+        &regular_who,
+        &|g| {
+            let mut f = vec![
+                ("Found".to_string(), counted(g, "how:", 3)),
+                ("Bulletins".to_string(), counted(g, "bulletin:", 8)),
+                ("Origins".to_string(), counted(g, "origin:", 4)),
+                ("Pairs".to_string(), counted(g, "pair:", 4)),
+            ];
+            f.retain(|(_, v)| !v.is_empty());
+            f
+        },
+        log.tz(),
+    )
+}
+
+/// The Regulars list over the selected one's detail.
+fn render_regulars(frame: &mut Frame, r: Rect, state: &AppState, theme: &Theme, hits: &mut HitMap) {
+    let Some(log) = state.rtty_log.as_ref() else {
+        return;
+    };
+    if r.height < 6 {
+        return;
+    }
+    let book = log.regulars();
+    let detail = regular_detail_fields(log).unwrap_or_default();
+    let dh = (detail.len() as u16 + 2).min(r.height / 2);
+    let list = Rect::new(r.x, r.y, r.width, r.height - dh);
+    let rows = list.height.saturating_sub(3) as usize;
+    state.rtty_ui.list_rows.set(rows);
+    let sel = book.selected_row().unwrap_or(0);
+    let top = sel.saturating_sub(rows.saturating_sub(1));
+    let cols = crate::ui::regulars_view::Columns {
+        id_head: "CALL",
+        id_w: 8,
+        what: "stations",
+        who: &regular_who,
+        watched: &|_| false,
+        hint: " Enter: last heard  s: sort  n: new/gone  p: period  r: messages ",
+    };
+    crate::ui::regulars_view::render_list(
+        frame,
+        list,
+        book,
+        &cols,
+        log.tz(),
+        top,
+        state.nav.focus == crate::ui::nav::Focus::WorkArea,
+        theme,
+        hits,
+        HitTarget::RttyView,
+        |_| HitTarget::RttyView,
+    );
+    let d = Rect::new(r.x, r.y + list.height, r.width, dh);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(theme.border_style(false))
+        .title(" Regular details ");
+    let inner = block.inner(d);
+    frame.render_widget(block, d);
+    let label_w = detail
+        .iter()
+        .map(|(l, _)| l.chars().count())
+        .max()
+        .unwrap_or(0);
+    let lines: Vec<Line> = detail
+        .iter()
+        .map(|(l, v)| {
+            Line::from(Span::styled(
+                cell(&format!("{l:label_w$} : {v}"), inner.width as usize),
+                theme.text_style(),
+            ))
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 fn list_height(h: u16, entries: usize) -> u16 {
     let want = (entries as u16).max(1);
     want.min((h / 3).clamp(3, 12)).min(h.saturating_sub(3))

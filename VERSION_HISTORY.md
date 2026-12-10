@@ -2,119 +2,82 @@
 
 What changed in each version, newest first. Back to the [README](README.md); the full feature specification is [SPECIFICATION.md](SPECIFICATION.md).
 
+## What is new in 0.6.0
+- **2G ALE, a new VFO type:** one ALE VFO decodes every known ALE channel inside its span at once (up to 64), as HFDL does; several ALE VFOs feed one list. Tried live on the PC and the Pi 3.
+  - **Calls** with time, channel, from, to, network and distance: soundings (`TWAS` / `TIS`), calls, AMD texts, LQA reports. `[x] soundings` shows or hides the soundings (they are always kept).
+  - **Who they are:** networks and their stations from lists downloaded with `[Update]` (KiwiSDR's ALE networks, Utility World's ALE list, HFLink's amateur channels), a built-in seed so it works offline (HFGCS, the HFLink channels), and your own channels and stations. An amateur call sign is placed by its country.
+  - **Views:** Calls, Stations (who and where, km, heard, last, channels, SNR, regulars), Networks (switch one on or off), Channels (each channel's state and traffic by hour).
+  - **The VFO block:** `Span: 1000 kHz (5 channels)` tells how many channels are decoded; `Networks: [HFGCS,HFLink,+2]` the networks on in the span (ENTER or a click opens the Networks tab).
+  - **Watch** (F4) an address: a banner, the bell, a desktop notification.
+  - **Day files** `<YYYY-MM-DD>.ndjson` in `~/ShellSDR/ale` (always written), followed live, so DSQrust's and a second ShellSDR's calls show too.
+  - **In the Report:** calls by kind (soundings, AMD, LQA), the addresses and channels heard per day and month, an `ALE` line in Activity by hour, the `ALE` log category (each watched address heard, each AMD text), a hook switch `on ALE watch`, and "nothing decoded" warnings as for the other decoders.
+  - Light: about 0.6 % of a Pi 3 core per channel.
+- **Regulars:** the stations heard again and again over the days, in every message view.
+  - **DSC** (`r`): the MMSI, name or country, days heard of the last 7 and of the period, calls, last heard, a bar of the last 14 days (daily, weekly, gone) and the distance. `s` sorts (days, count, last, first, km), `n` shows all, new this week or gone, `p` the period (7, 30, 90, 365 days), `/` searches, Esc clears; Enter shows that station's messages today, F6 the detail (first and last heard, hours of the day, channels, position, categories, the stations it called), F5 copies it.
+  - **HFDL** (`r`): aircraft by ICAO address, registration, type and operator; `g` the ground stations. F4 watches an aircraft (★ in the list), F6 its flights, routes and the ground stations it used.
+  - **NAVTEX** (`g`): stations by transmitter letter and frequency (`K/518`), with the subjects and whether the messages came complete. **RTTY** (`r`): DWD Pinneberg's calls and anything heard with `DE` and a call, with the bulletins and the baud/shift pairs.
+  - Counted in the background from the day files, so messages another program wrote (a second ShellSDR, DSQrust) count too; a small summary per past day is kept in `regulars/`. Calls with a failed error check are not counted.
+- **DSC watch:** `w` watches the station of the selected message (or regular); Tools > Watched stations... edits the list. A call from a watched MMSI raises a yellow banner, the alert sound and a desktop notice, at most once in 10 minutes per station, never over a distress or urgency alert. Only calls with a good ECC count.
+- **Last heard:** the Report's Today page and the phone page's Now tab show each decoder's last 5 messages: DSC ships, HFDL aircraft, NAVTEX messages, RTTY bulletins and ALE calls, newest first.
+- **Up to 12 VFOs** (the limit was 4). A job's own VFO still counts towards it. Close VFOs' names go to separate rows in the graphical window too, as in the terminal, and sit on their click targets.
+- **Several VFOs of one type:** with two NAVTEX VFOs the Live text and the IN PHASE / AFC status are the active VFO's, named in the Live box (`Live: Local 490.0 kHz`); with two HFDL VFOs the channel box shows the active VFO's channels (`Channels: Master`). The messages stay one list.
+- **Three tuning modes, `[Center]` → `[Pan]` → `[Free]`** (the Global bar's button, `c`):
+  - The wheel over the spectrum or the waterfall moves the spectrum by the active VFO's step. In **Pan** every VFO moves with it, keeping its place on screen; in **Free** the VFOs keep their frequencies and their markers slide; in **Center** the wheel tunes the active VFO with the spectrum following, as before.
+  - **Shift+wheel (or Alt+wheel) tunes the active VFO**; **Ctrl+wheel** zooms, as before.
+- **Voice modes as radio buttons:** every mode at once, three to a row (`(•) NFM ( ) WFM ( ) AM` ...); one click changes it. With the keyboard Left/Right step the mode as before.
+- **Stations tuned the right way:** tuning an EiBi station works out the mode from its name and band (utility voice such as Shannon Aeradio, coast stations and Volmets in USB, broadcasters in AM, Morse in CW), and a decoder type when the station is one: a weather fax FAX, DWD's RTTY RTTY, NAVTEX, HFDL ground stations, `DIGITAL` broadcasts DRM, a name with `ALE` the ALE type. A type whose library is missing listens in USB (or AM) instead.
+- **Stations:** `[ ] On strip [ ] Don't navigate` in the panel (`Don't navigate` stops a click on a station from retuning; F6 Tune still tunes); the Manager searches by frequency (`Freq: [    ] kHz  [ ] ±5 kHz`), and all its filters work together.
+- **The Work Area follows the focus:** with a page open (Bookmarks or Schedule `[Manager]`, Report, Stations), clicking a VFO block (or `v`, Tab) shows that VFO's view; focusing the module again brings the page back. A click anywhere in the Work Area focuses it.
+- **A view's own letter keys come first** while it has the focus (Digital and RTTY `c` clear again); `q` always quits.
+- **A folder per scheduled recording:** the job editor's `Folder` row (with `[Browse…]`); empty, the job records to the VFO's folder as before. While such a job records, the VFO panel shows `Job: <folder>`.
+- **FAX `c` clears the picture being received;** it goes on as a fresh start, its slant measured again.
+- **File source:** resumes where it was left (the position saved with the file's path at exit); `[5m]` skip buttons.
+- **The Report** counts DSC distress and urgency only with a good ECC: a garbled call no longer raises a warning, a hook notification or a phone alert.
+- Profiles with several VFOs ask for 0.5.0 (the first version with several VFOs), not the build that saved them.
+- NAVTEX and RTTY hour bars are UTC, as the stations' schedules are.
+- **Specification:** section 47 specifies VFO types as plugins (`.so` / `.dll`), planned after 0.6.0.
+
 ## What is new in 0.5.0
+- **Several VFOs:** up to four VFOs (Master and three more) inside the received band. `[Add VFO]` under the last VFO block adds one (it asks for a name), `[Rename]` and `[Remove]` manage it, `[x]` in its title switches it on and off, and `v` / `V` make the next or previous VFO the active one (the one whose view, keys and frequency editor you use). Every enabled VFO in the band runs: each is of any type, decodes on its own and plays to its own audio output at its own volume, mixed when outputs are shared.
+  - **On the spectrum** every VFO is marked with its name (click a name to make it active), names that would overlap go down a row (up to four), `◂2` / `3▸` point to VFOs outside the band; the window shades each VFO's channel, Master's too.
+  - **Recording per VFO:** each VFO's `[Record]` records it alone; the status bar shows `REC <file>` or `REC n`. When two VFOs would write files of the same name, the VFO's name goes in front (`DSC_8M_...`), unless the template has `$n`. The whole band's baseband is one VFO's at a time. A Voice, FAX or Digital recording whose VFO leaves the span closes its file and starts a new one when it is back.
+  - **Messages from every VFO:** DSC has a status row per DSC VFO, HFDL merges the channels of every HFDL VFO, NAVTEX frames each VFO apart. The Report names the VFO of a recording, a picture, a DSC distress call or an HFDL / NAVTEX alert. A VFO outside the source's band decodes nothing.
+  - **Less DSP load, more cores:** a VFO's front end costs about a fifth of what it did at a 2 MHz sample rate (four VFOs at 2 MHz took 58 % of a core on the development PC, now 22 %), and the VFOs run on threads of their own. Adding a VFO while the load is above 80 % gives a notice; `cargo run --release --example vfo_load` measures one to four VFOs.
+  - **Network:** a client and server of this version run several VFOs (each VFO's data and meters by name, the audio mixed); with an older server the client runs the active VFO only and says so.
+  - **Compatibility:** a profile with more than one VFO (or a schedule with jobs off Master) needs this version; an older ShellSDR opens it read-only. A profile of one VFO is unchanged.
+- **The scheduler on several VFOs:** a job runs on a VFO you choose (`VFO:` in the job editor), so jobs on different VFOs record at the same time.
+  - `Center:` sets the source center when the job starts, keeps it, or fixes it (`at`, `[Fit]` finds a center that fits the jobs overlapping it on other VFOs); `Span:` tells beforehand which VFOs would leave the band. A job never moves the center away from a VFO that records: it waits (`Waits: center held by ...`). `VFO: (own)` gives a Record job a VFO of its own for each run.
+  - A Tune only DSC, NAVTEX or HFDL job is a continuous watch that writes its day file; it pauses out of span and decodes again when the center comes back. A message Record job holds its whole window.
+  - **Turn VFO off:** a new Action that switches its VFO off at its start time.
+  - The job's bookmark picker shows one list at a time (`◂ List: <name> ▸`). The Schedule page has `VFO` and `Center` columns and a day timeline per VFO.
+- **RTTY, a new VFO type:** Baudot RTTY at any speed and shift, the receiver ported from fldigi (matched filters, automatic threshold correction, AFC), no external library. Put the VFO between the two tones.
+  - `Pair` picks the speed and shift: 45.45/170, 50/85, 50/170, 50/450 (DWD), 50/850, 75/170, 75/850, 100/850, and your own (F6 in the view, typed as `110/850`, kept in the profile). Mark is the lower tone (the ITU sense, as DWD and the other utility stations send); `Reverse` for amateur RTTY. `Unshift` returns to letters after a space, `Squelch` drops characters below a signal-to-noise ratio (5 dB by default).
+  - **Messages:** what RTTY receives is split into entries: a message from `ZCZC` to `NNNN`, and the text between messages titled by its `DE` call. One day file `<YYYY-MM-DD>.ndjson` (lines with `"mode":"rtty"`, so RTTY and NAVTEX can share a folder), written all the time as NAVTEX's, followed live (what DSQrust or a second ShellSDR appends shows within a second). `v` switches between Messages (the day's entries and the selected one in full; `p` / `n` other days; F2 saves one) and Live.
+  - The station is named over the text (`DWD Pinneberg DDH7 (by the frequency), 1210 km, about German Bight`): by the call after `DE`, the frequency, or the weather service of the bulletin's heading. Your own stations go in `stations/rtty_stations.csv`.
+- **Stations: the EiBi schedule in ShellSDR.** A new module below Bookmarks reads EiBi's shortwave schedule and its `README.TXT`; `[Update]` downloads the current season.
+  - **Who is on this frequency:** with `[x] Lookup` the module lists the stations on the active VFO's frequency, on air first (`●`), then the nearest, each with the distance to its transmitter. ENTER or F6 tunes it, F4 copies it to bookmarks, typing finds by name, upper or lower case alike.
+  - **The page** (`[Manager]`, `o`): every station in a table, filters by Name, Language and On air at (`[Now]`, F8), UTC or local time (F9), and the selected station's details beside it (type, mode, country, time slots, languages, targets, the transmitter site with distance and bearing, notes). It follows the module.
+  - `[x] On strip` puts the stations on air on the strip in their own colour; the `[x]` in the module's title switches it off.
+- **A status page for your phone:** in the Report's page, tab Settings, switch `Status page` on. ShellSDR then serves a small read-only web page (`0.0.0.0:7374` by default) with a random token; `open on phone` shows the link, and the browser's "Add to Home screen" makes it an app. Tabs: **Now** (health, a small waterfall, the VFOs, the schedule's current and next job), **Activity** (DSC distress and urgency, HFDL and NAVTEX alerts, every finished FAX or Digital picture), **Schedule** and **Log**.
+  - It cannot take ShellSDR down: it is a separate process (`shellsdr --status-server`, started and watched by ShellSDR), at a lower priority, restarted when it ends. From outside your home network use a VPN; the page has no encryption of its own.
+- **NAVTEX stations from the ITU list** (2017 edition, with each station's range and whether it is in service), and **the station checked against the text:** where the text is about, the positions and sea areas it names, the distance from you by day or night and the letter's earlier station of the day decide, not the letter alone. A letter read in the wrong time slot is mended; an unknown sender is said so. Your own stations go in `stations/navtex_stations.csv`.
+- **Tuning as in SDR++:** a frequency tunes as you edit it (a digit, `Up`/`Down`, the wheel on a digit); the wheel tunes in the spectrum and the waterfall by the VFO's `Step` (Voice keeps a step per mode with SDR++'s defaults); `Ctrl`+wheel zooms (10 % a notch), centred on the active VFO.
+- **Bookmarks:**
+  - Each bookmark on the strip has a dotted line down the spectrum (in the window too). `[Color]` gives a list a colour, its labels take it; off-air bookmarks are dark grey.
+  - `Rows:[◂ 3 ▸]` in the strip's title (1 to 10 rows); names up to 64 characters.
+  - `[x]` in the module's title switches the strip and its lines off.
+  - The page's menu (F9) tunes a bookmark on another VFO (`Tune on VFO...`) or in a new VFO named after it (`Tune in a new VFO`, Shift+F6).
+- **Arrange the left panel's modules:** `A` (or `[Arrange]`) folds every module to its title with ▲ ▼; Tab / Shift+Tab pick one, Up / Down move it, `R` restores the built-in order, Enter keeps it, Esc goes back. Alt+Up / Alt+Down move the focused module at any time.
+- **Folders:** every folder prompt has `[Browse…]` (F3), the file dialog for folders.
+- **HFDL:** a `KM` column in the message list, the distance of the position a message reports.
+- **A `Z` in a file name means UTC** when a recording's start time is read from its name; add it to your template (`$y$M$d-$h$m$sZ_$t_$f`).
 - **ShellSDR Client for Windows:** `shellsdr-client`, a window into a ShellSDR that shares its screen, and nothing else: no radio of its own. It opens on a list of your servers, each with a **name** you choose ("ShellSDR on the Pi, HFDL"), its address, token and audio compression; double-click one (or `[Connect]`) and its screen fills the window, with a bar on top: `[Disconnect]`, the link's speed, the audio's compression, Mute and the volume. A lost link comes back to the list with the reason.
-- **Self-contained:** the Windows installer (`ShellSDR-Client-<version>-win64-setup.exe`) installs for your user only (no administrator rights), with a Start menu shortcut, an optional desktop one and an uninstaller in Settings > Apps; `opus.dll` and the font are included, nothing else to install. A portable zip has the same files.
-- **On Linux too:** both packages have `shellsdr-client` with a menu entry, beside `shellsdr --gui`.
+  - **Self-contained:** the Windows installer (`ShellSDR-Client-<version>-win64-setup.exe`) installs for your user only (no administrator rights), with a Start menu shortcut, an optional desktop one and an uninstaller in Settings > Apps; `opus.dll` and the font are included, nothing else to install. A portable zip has the same files.
+  - **On Linux too:** both packages have `shellsdr-client` with a menu entry, beside `shellsdr --gui`.
+- **Sound on any sound card:** when the sound card does not take ShellSDR's 48 kHz (Windows' shared audio takes only the card's own rate, often 44.1 kHz), the audio is opened at the card's rate and converted by ShellSDR. The same applies to the terminal and `--gui`.
+- **The release packages from GitHub include FAX and DRM:** the workflow now builds `libfax.so.1` and `libdbldrm.so.1` from their own projects; before, its packages had neither.
 - The window's font (DejaVu Sans Mono) is now built in, so the screen's lines and blocks look the same on every system.
 - Builders: `tools/dev build release win64` cross-builds the client, its installer and the zip on Linux (MinGW, NSIS) in a container of its own (`docker/Dockerfile.win`); `all` builds it too. A build without SoapySDR (`--no-default-features`) is possible for any platform.
-
-## What is new in 0.4.50-b
-- **Arrange the modules of the left panel in any order.** Press `A` (or `[Arrange]` in the Global Controls): every module folds to its title line with ▲ ▼ at its end. Tab / Shift+Tab pick a module, Up / Down (or a click on ▲ ▼) move it, `R` brings back the built-in order, Enter (or `[Done]`) keeps the order, Esc goes back to the one before. The modules open again as they were; Tab follows the new order, and the order is saved.
-- **Alt+Up / Alt+Down** move the focused module without the mode (if your terminal passes these keys on).
-
-## What is new in 0.4.49-b
-- **The Stations page follows the module.** Opening it (`[Manager]` or `o`) shows the station selected in the module at the top of the table; while it is open, a click on a station in the module, or tuning elsewhere on the spectrum, takes the page to that station at once. A page filter that hides it is cleared.
-- **Less DSP load:** the channel filter is about 9 % faster.
-
-## What is new in 0.4.48-b
-- **Stations: search that works.** Typing in the module's Find (or the page's filters) is text again, not shortcuts. The module finds by the station's name, upper or lower case alike: `taiwan` finds Radio Taiwan Int.
-- **The page's filters:** Name, Language (a code or a name: `M`, `mandarin`) and On air at (a time you type, or `now` with `[Now]`, F8). TAB moves between them while typing, Esc clears one.
-- **UTC or local time:** `Time: [UTC]` on the page (F9) shows and takes times in your local time; remembered.
-- **Station details beside the table**, as in NAVTEX and DSC, one `Key: value` per line: name, frequency (and metres), type (broadcast, Morse, teletype, time signal, weather fax, utility voice...), mode, country, on air or when next, time slots in UTC and in local time, languages, targets, the transmitter site with coordinates, distance and bearing, notes (irregular, tentative, alternative frequency...), the schedule's season, every time slot.
-
-## What is new in 0.4.47-b
-- **Stations: the EiBi schedule in ShellSDR.** A new module, right below Bookmarks in the left panel, reads Eike Bierwirth's EiBi shortwave schedule (`freq-b26.txt` or `sked-b26.csv`) and the `README.TXT` beside it. Choose the file once on its page (`[Manager]`, then F3 or `[File…]`, with `[Browse…]`), or press `[Update]` to download the current season from eibispace.de into the file's folder (or `~/ShellSDR/eibi`).
-- **Who is on this frequency:** with `[x] Lookup` the module lists the stations on the active VFO's frequency (within 1 kHz on shortwave, 2 kHz on long and medium wave), on air first (`●`), then the nearest, each with the distance to its transmitter (from the README's site coordinates and the location you set in DSC, HFDL or NAVTEX). A station that repeats over many time slots is one line; its times are merged (`2055-1705`). ENTER or F6 tunes it (AM, or the USB, LSB or CW its lines name), F4 copies it to bookmarks (the editor opens; copy again for another time slot), `/` searches by name, country, language or kHz.
-- **The page:** every station in a table (or the found ones, or only those on air), the selected station's time slots with their languages, targets, transmitter sites and distances spelled out.
-- **On the strip:** `[x] On strip` on the page puts the stations on air in view on the strip, in their own colour; a click tunes. The strip shows bookmarks, stations, both or neither.
-- **Off when not needed:** the `[x]` in the module's title switches it off; off, nothing is loaded or looked up.
-
-## What is new in 0.4.46-b
-- **Bookmarks on and off:** the Bookmarks module has an `[x]` in its title, as the VFOs have, and `[x] On` on its first row for the keyboard. Off, the bookmark strip above the spectrum and the bookmarks' dotted lines on the spectrum are gone, and the strip's rows go to the spectrum and waterfall. The lists stay in the module and can still be browsed, edited and tuned; the scheduler is not affected. The choice is remembered.
-
-## What is new in 0.4.45-b
-- **VFO names no longer hide each other:** on the spectrum, a VFO name that would overlap another goes down to the next row, in up to four rows. Only as many rows are used as the overlaps need, so names that are far apart stay in the top row. A name that fits nowhere still shows as the VFO's number. A click on a name in any row makes that VFO active.
-
-## What is new in 0.4.44-b
-- **NAVTEX stations from the ITU list:** the built-in station table is now the ITU's list of NAVTEX coast stations (2017 edition), with each station's range and whether it is in service, instead of fldigi's older table (which had, for example, Tallinn and Pinneberg under the wrong letters and no Arkhangelsk L).
-- **The station is checked against the text:** a message's letter alone no longer decides. ShellSDR reads where the text is about, the positions written in it (`59-35.1N 024-32.7E`) and the sea areas, ports and countries it names (`GULF OF FINLAND`, `ESTONIAN NAV WARN`, even a little garbled), and weighs each station with that letter by how close its waters are, how far it is from your location (by day or by night), its name in the text, and what that letter was earlier the same day. A letter read in the wrong time slot is mended when the slot's station and the text agree. When no station fits, the detail says the sender is unknown and what the message is about; `About` is shown for every message. Older day files are read again with the new rules. It all runs without a language model.
-- **RTTY too:** the RTTY view now names the station over the text (`DWD Pinneberg DDH7 (by the frequency), 1210 km, about German Bight`): by the call after `DE`, the frequency, or the weather service of the bulletin's heading (`FQEW77 EDZW ...`), and the same check of what the text is about. Add your own stations in `stations/rtty_stations.csv` in the RTTY messages folder (`call,name,country,lat,lon,khz`).
-- **If you know a station the list lacks** (the Baltic F heard here on 2026-12-04 is in no list), add it to `stations/navtex_stations.csv` in the NAVTEX messages folder, e.g. `name,khz,letter,lat,lon,call,range_nm` and `Tallinn,518,F,59.46,24.36,ESA,250`.
-
-## What is new in 0.4.43-b
-- **A status page for your phone:** in the Report's page, tab Settings, switch `Status page` on. ShellSDR then serves a small read-only web page about itself (address `0.0.0.0:7374` by default, every network) and makes a random token. `open on phone` shows the link to type into the phone's browser, `http://<this machine>:7374/#t=<token>`; the token is remembered there, and the browser's "Add to Home screen" makes it an app. Its tabs: **Now** (health, a small waterfall, the VFOs, the schedule's current and next job), **Activity** (DSC distress and urgency, HFDL and NAVTEX alerts, every finished FAX or Digital picture with a thumbnail), **Schedule** (today per VFO and the jobs) and **Log** (today's counts and the Report's log, older days too). It takes the running ShellSDR's colours.
-- **It cannot take ShellSDR down:** the page is served by a separate process (`shellsdr --status-server`, started and watched by ShellSDR; you never start it yourself). It runs at a lower priority and is the first the system stops when memory runs out; if it ends, ShellSDR starts it again (after 1, 2, 4 ... 60 seconds; after five failures in ten minutes it stays off until switched Off and On). The Report's panel shows `Status page: waiting for a phone`, `1 phone`, or what went wrong.
-- **From outside your home network:** use a VPN to the receiver (WireGuard, Tailscale); the page has no encryption of its own. Keep the token.
-
-## What is new in 0.4.42-b
-- **Bookmarks by list in the scheduler:** a job's bookmark picker shows one bookmark list at a time, starting on the list of the job's bookmark (or the list shown in Bookmarks). With several lists its first row is `◂ List: <name> ▸`: Left / Right step to the previous or next list, ENTER on it (or a click) chooses a list by name.
-- **Browse for folders:** the folder prompts (a VFO's recordings folder `Dir:`, a VFO type's folder settings, the Report's folder) still take a typed or pasted path, and now also have `[Browse…]` (F3). It opens the file dialog for folders only, at the typed folder. `[Select]` takes the highlighted folder (or the shown one when the cursor is on `../`) and sets it at once; `[Path…]` puts the shown folder in the prompt to edit; Esc goes back to the prompt unchanged.
-
-## What is new in 0.4.41-b
-- **Bookmark lines in the window:** the window (`--gui`, or a shared ShellSDR's window) now draws the bookmark strip's dotted grey lines down the spectrum, as the terminal does. A window connected to an older ShellSDR shows none.
-
-## What is new in 0.4.40-b
-- **The channel shaded with Master alone:** the window (`--gui`, or a shared ShellSDR's window) shades the VFO's channel, its filter's width, on the spectrum with one VFO too, not only when there are several. It is not named then, as the terminal names VFOs only when there are several.
-
-## What is new in 0.4.39-b
-- **Less DSP load, more cores:** a Voice VFO's front end (the mixer and the halving filters down to its channel) costs about a fifth of what it did at a 2 MHz sample rate, so a wide source no longer weighs a VFO down: four VFOs at 2 MHz took 58 % of a core on the development PC and now take 22 %. The other VFOs now run on threads of their own beside the active one, so they share the cores instead of queueing on one.
-
-## What is new in 0.4.38-b
-- **Turn VFO off:** a scheduler job's Action can now be `Turn VFO off`. At its start time it switches its VFO off, once, as a `Tune only` job switches one on and tunes it. It needs no bookmark, never moves the center or starts the source, and holds no time, so it never clashes with Record jobs. While the VFO records (a job's recording or yours) it leaves it on. The job list shows it as `O  Turn off`.
-
-## What is new in 0.4.37-b
-- **Strip rows on the strip:** the Bookmarks strip's title has `Rows:[◂ 3 ▸]` after the time; click `◂` or `▸`, or turn the wheel over it, to show fewer or more rows of labels (1 to 10), the same setting as the Manager page's Strip rows.
-- **Longer bookmark names on the strip:** names are cut at 64 characters (was 20), or at the spectrum's width.
-
-## What is new in 0.4.36-b
-- **KM in the HFDL message list:** a `KM` column before SUBJECT shows how far the position a message reports is from your location (empty for a message without a position, or with no location set), as DSQrust's list does. It shows when the list is at least 57 columns wide.
-
-## What is new in 0.4.35-b
-- **RTTY's list follows its day file:** what DSQrust (or a second ShellSDR) appends to today's file shows within a second, as in NAVTEX's list. DSQrust 0.3.6 does the same with ShellSDR's entries.
-
-## What is new in 0.4.34-b
-- **Frequencies tune as you edit them, as in SDR++:** a digit typed, `Up`/`Down` or the wheel on a digit retunes at once, for the center and for a VFO; `ENTER` and `Esc` only end the edit. In `[Center]` mode the active VFO follows the center you enter.
-- **The wheel tunes in the spectrum and the waterfall** by the VFO's new `Step` row (`Step: [◂ 1 kHz ▸]`). Voice keeps a step per mode with SDR++'s defaults (AM 1 kHz, USB and LSB 100 Hz, NFM 2.5 kHz, CW 10 Hz), every other type one step, 100 Hz by default. The Step replaces Voice's `Snap` row, and Voice clicks snap to it.
-- **Zoom:** `Ctrl`+wheel over the spectrum or the waterfall zooms in and out by 10% a notch, from 100% (the whole span). The view centers on the active VFO and follows it when it leaves. The Spectrum title shows the zoom after the dB range.
-- **Bookmarks in the spectrum:** each bookmark on the strip has a dark grey dotted line down the spectrum.
-- **List colors:** `[Color]` on the Bookmarks Manager page gives a list a color, and its bookmarks' labels on the strip take it; off-air bookmarks are dark grey. `Colors: [Assigned]` / `[Theme]` there switches back to the theme's colors.
-
-## What is new in 0.4.33-b
-- **RTTY keeps its entries as NAVTEX does:** one day file `2026-11-30.ndjson` (the local date), a line per message or text, straight in the RTTY recordings folder (or the `Messages` folder you set). There is no `rtty` subfolder, day folder or text file per entry any more. A line carries `"mode":"rtty"`, so RTTY and NAVTEX can share a folder. In Messages, F2 saves the selected entry as a text file where you say, named as NAVTEX's (`shellsdr-rtty_20261130T060012Z_7646_388.txt`). The 0.4.31-b files are not read; DSQrust 0.3.5 writes the same day files.
-
-## What is new in 0.4.32-b
-- **A `Z` in a file name means UTC:** the times ShellSDR writes in file names are UTC. A recording's start time read from its name (DSC decoding a WAV) was taken as local time; a `Z` right after the seconds now says UTC. Add it to your name template, e.g. `$y$M$d-$h$m$sZ_$t_$f`, so other programs (DSQrust 0.3.4) read the time right too.
-
-## What is new in 0.4.31-b
-- **RTTY messages:** everything RTTY receives is split into entries. A message runs from `ZCZC` to `NNNN` (incomplete when cut off by a new `ZCZC` or 30 seconds of silence); the text between messages (the idle `RYRY`, `CQ DE DDK2 ...`, the frequency list, traffic sent without the framing) is an entry of its own, titled by its `DE` call. Each entry was a text file in a folder per day (`rtty/2026-11-30/060012-Master-7646kHz-msg388.txt`); since 0.4.33-b it is a line of the day file.
-- **The RTTY view** has two modes, `v` switches. Messages: the day's entries, and the selected one's text in full below them (Tab to it, then scroll with the arrows and PgUp/PgDn); `p` / `n` show the previous / next day. Live: everything received, full height and scrollable, as before.
-- **Always recording:** RTTY writes its entries all the time, as NAVTEX does, so a Tune only job records it; `[Record]` records the baseband. The Report counts RTTY messages.
-- **A VFO outside the source's band decodes nothing:** before, it decoded a folded part of the band and printed garbage (a VFO left on 7290 kHz over a recording at 7646 kHz).
-
-## What is new in 0.4.30-b
-- **RTTY tone sense:** mark is now the lower tone by default (the ITU sense, used by DWD and the other utility stations), so DWD decodes without `Reverse`. In 0.4.29-b it was the other way round and a DWD station printed garbage. Turn `Reverse` on for amateur RTTY. A bookmark saved with `Reverse` on in 0.4.29-b needs it turned off.
-
-## What is new in 0.4.29-b (RTTY)
-- **RTTY VFO type:** Baudot RTTY at any speed and shift, the receiver ported from fldigi (matched filters, automatic threshold correction, AFC), no external library. Put the VFO between the two tones. `Pair` picks the speed and shift: 45.45/170, 50/85, 50/170, 50/450 (DWD), 50/850, 75/170, 75/850, 100/850 and your own. `Reverse` swaps mark and space: normally mark is the lower tone, as the weather, press and military services send it (DWD decodes as it is); amateur RTTY needs `Reverse`, `Unshift` returns to letters after a space (off: DWD sends figures after spaces), and `Squelch` drops characters below a signal-to-noise ratio (5 dB by default).
-- **Your own pairs:** in the RTTY view, F6 (or menu Pairs) adds a pair typed as `baud/shift`, e.g. `110/850`. It joins the Pair list, is kept in the profile, and `Remove this pair` takes it off again. Bookmarks keep their pair even after you remove it from the list.
-- **RTTY view:** the pair, AFC offset, S/N meter, squelch and sync on top, the text below, F2 saves it. `[Record]` with Native writes the text to a `.txt` named by the file-name template (`$t` = `rtty`). The Report counts RTTY characters.
-
-## What is new in 0.4.28-b (beta fixes)
-- **Message jobs hold for their window:** a DSC, NAVTEX or HFDL Record job without Baseband (the messages go to their day file anyway) was taken for stopped and skipped a minute after it started; it now runs for its whole window while its VFO keeps the job's type.
-- **Watches on other VFOs:** a Tune only DSC, NAVTEX or HFDL job on any VFO is a continuous watch that writes its day file. It holds no center: when another job moves the center away, the watch pauses out of span and decodes again when the center comes back (e.g. with `Then: Previous Tune`).
-- **Recordings out of span:** a Voice, FAX or Digital recording whose VFO goes out of span closes its file (`Out of span: paused, a new file starts when it is back`) and starts a new one when it is back in span; its `[Record]` stays on. A baseband recording goes on.
-
-## What is new in 0.4.27-b (beta of the multi-VFO version)
-This is a beta for review and testing: the work planned as version 1.0.0, released under 0.4.x until it has been tried on real radios.
-- **Several VFOs:** up to four VFOs (Master and three more) inside the received band. `[Add VFO]` under the last VFO block adds one (it asks for a name), `[Rename]` and `[Remove]` manage it, `[x]` in its title switches it on and off, and `v` / `V` make the next or previous VFO the active one (the one whose view, keys and frequency editor you use). Every enabled VFO in the band runs: each is of any type (Voice, DSC, HFDL, FAX, Digital, NAVTEX, DRM), decodes on its own and plays to its own audio output at its own volume, mixed when outputs are shared. The spectrum marks every VFO with its name (click a name to make it active); `◂2` / `3▸` point to VFOs outside the band.
-- **Recording per VFO:** each VFO's `[Record]` records it alone; the status bar shows `REC <file>` or `REC n`. When two VFOs would write files of the same name, the VFO's name goes in front (`DSC_8M_...`), unless the template has `$n`. The whole band's baseband is one VFO's at a time.
-- **Messages from every VFO:** DSC has a status row per DSC VFO, HFDL merges the channels of every HFDL VFO, NAVTEX frames each VFO apart and marks the live text by VFO. The Report names the VFO of a recording, a picture, a DSC distress call or an HFDL / NAVTEX alert.
-- **The scheduler on several VFOs:** a job runs on a VFO you choose (`VFO:` in the job editor), so jobs on different VFOs record at the same time. `Center:` sets the source center when the job starts, keeps it, or fixes it (`at`, `[Fit]` finds a center that fits the jobs overlapping it on other VFOs); `Span:` tells beforehand which VFOs would leave the band. A job never moves the center away from a VFO that records: it waits (`Waits: center held by ...`). `VFO: (own)` gives a Record job a VFO of its own for each run, made when it starts and removed when it ends. The Schedule page has `VFO` and `Center` columns and a day timeline per VFO.
-- **Bookmarks:** the Bookmarks page's menu (F9) tunes a bookmark on another VFO without switching to it (`Tune on VFO...`) or in a new VFO named after it (`Tune in a new VFO`, also Shift+F6).
-- **Network:** a ShellSDR client and server of this version run several VFOs over the network (each VFO's data and meters by name, the audio mixed); with an older server the client runs the active VFO only and says so. The window (`--gui`) marks every VFO in the spectrum.
-- **Load:** adding or enabling a VFO while the DSP load is above 80 % gives a notice. `cargo run --release --example vfo_load` measures one to four VFOs on a machine.
-- **Compatibility:** a profile with more than one VFO (or a schedule with jobs off Master) needs this version; an older ShellSDR opens it read-only. A profile of one VFO is unchanged.
 
 ## What is new in 0.4.16
 - **Folded modules take one line:** a folded module in the left panel is now just its title line, `─[+] Bookmarks [General]────`, with no frame below it, so more of the panel is left for the modules you have open. Click `[+]` or press `+` to open it again.

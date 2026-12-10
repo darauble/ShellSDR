@@ -19,8 +19,9 @@ use crate::ui::render::{Tagged, record_spans, untag};
 use crate::ui::stations_view::{air_glyph, km_label};
 use crate::ui::theme::Theme;
 
-pub const FKEYS: [(u8, &str); 8] = [
+pub const FKEYS: [(u8, &str); 9] = [
     (1, "Help"),
+    (2, "±5kHz"),
     (3, "File"),
     (4, "Copy"),
     (5, "Update"),
@@ -60,7 +61,7 @@ pub fn render_stations_page(
     theme: &Theme,
     hits: &mut HitMap,
 ) {
-    if area.height < 5 {
+    if area.height < 6 {
         return;
     }
     let fkeys = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
@@ -75,7 +76,7 @@ pub fn render_stations_page(
     };
 
     // The settings row: `[File…]  [Update]  [x] Lookup  [x] On strip
-    // Time: [UTC]`.
+    // [ ] Don't navigate  Time: [UTC]`.
     let checks = [m.cfg.lookup, m.cfg.on_strip];
     let mut r: Vec<Tagged> = Vec::new();
     for (i, label) in PAGE_BUTTONS.iter().enumerate() {
@@ -92,6 +93,19 @@ pub fn render_stations_page(
             Span::styled(text, theme.field_style(false, false)),
             Some(HitTarget::StationsPageButton(i as u8)),
         ));
+        if i == 3 {
+            let nav = if m.cfg.no_navigate { 'x' } else { ' ' };
+            r.push((Span::raw("  "), None));
+            r.push((
+                Span::styled(
+                    format!("[{nav}] Don't navigate"),
+                    theme.field_style(false, false),
+                ),
+                Some(HitTarget::StationsPageButton(
+                    crate::eibi::module::PAGE_NO_NAVIGATE,
+                )),
+            ));
+        }
     }
     line_at(buf, hits, area.y, &r);
 
@@ -139,11 +153,27 @@ pub fn render_stations_page(
     ));
     line_at(buf, hits, area.y + 1, &r);
 
+    // Under Name: `Freq: [9410 ] kHz  [ ] ±5 kHz` (0.5.11); every filter
+    // set applies at once.
+    let mut r: Vec<Tagged> = Vec::new();
+    field(&mut r, "Freq: ", PageFind::Freq, 6, "any");
+    r.push((Span::styled(" kHz  ", theme.text_style()), None));
+    r.push((
+        Span::styled(
+            format!("[{}] ±5 kHz", if p.freq_wide { 'x' } else { ' ' }),
+            theme.field_style(false, false),
+        ),
+        Some(HitTarget::StationsPageButton(
+            crate::eibi::module::PAGE_FREQ_WIDE,
+        )),
+    ));
+    line_at(buf, hits, area.y + 2, &r);
+
     let body = Rect::new(
         area.x,
-        area.y + 2,
+        area.y + 3,
         area.width,
-        area.height.saturating_sub(3),
+        area.height.saturating_sub(4),
     );
     if body.height < 3 {
         return;

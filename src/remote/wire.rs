@@ -157,6 +157,14 @@ pub struct OverlayVfo {
     pub hi: f64,
     pub name: String,
     pub active: bool,
+    /// Where the terminal put its label (0.5.11): plot row, plot column
+    /// and the text (the name, or the number when the name did not fit,
+    /// `◂2` / `3▸` off the span), so a viewer draws the names in the same
+    /// rows as the terminal and they do not overlap; None: no label (no
+    /// room). An older server sends none and the viewer puts every name in
+    /// the top row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<(u16, u16, String)>,
 }
 
 impl Overlay {
@@ -676,6 +684,21 @@ fn encode_data(pos: u64, items: &[DataItem]) -> Vec<u8> {
                 out.extend_from_slice(&snr_db.to_le_bytes());
                 out.push(u8::from(*sync));
             }
+            DataItem::AleCall(c) => {
+                // JSON, as DRM's status: the call's fields may grow
+                let json = serde_json::to_vec(c).unwrap_or_default();
+                out.push(8);
+                out.extend_from_slice(&0f64.to_le_bytes());
+                out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+                out.extend_from_slice(&json);
+            }
+            DataItem::AleStatus { channels } => {
+                let json = serde_json::to_vec(channels).unwrap_or_default();
+                out.push(9);
+                out.extend_from_slice(&0f64.to_le_bytes());
+                out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+                out.extend_from_slice(&json);
+            }
             DataItem::DigitalIq { samples, rate } => {
                 out.push(2);
                 out.extend_from_slice(&rate.to_le_bytes());
@@ -778,6 +801,13 @@ fn decode_data(p: &[u8]) -> io::Result<(u64, Vec<DataItem>)> {
                     sync: c.u8()? != 0,
                 }
             }
+            8 => DataItem::AleCall(Box::new(
+                serde_json::from_slice(c.take(n)?).map_err(|e| bad(format!("ale call: {e}")))?,
+            )),
+            9 => DataItem::AleStatus {
+                channels: serde_json::from_slice(c.take(n)?)
+                    .map_err(|e| bad(format!("ale status: {e}")))?,
+            },
             t => return Err(bad(format!("data item {t}"))),
         });
     }
@@ -1007,6 +1037,40 @@ mod tests {
                 snr_db: 31.25,
                 sync: true,
             },
+            DataItem::AleCall(Box::new(crate::ale::rx::RxCall {
+                channel: crate::ale::rx::Channel {
+                    khz: 11226.0,
+                    lsb: false,
+                },
+                age_s: 7.5,
+                call: crate::ale::call::Call {
+                    kind: crate::ale::call::Kind::Sound,
+                    start: 100,
+                    end: 9000,
+                    from: "PLA".into(),
+                    twas: true,
+                    to: vec![],
+                    amd: vec![],
+                    dtm: None,
+                    lqa: None,
+                    cmds: vec![],
+                    words: vec!["TWAS PLA".into()],
+                    received: 20,
+                    corrected: 0,
+                    lost: 0,
+                    snr_db: 21.5,
+                },
+            })),
+            DataItem::AleStatus {
+                channels: vec![crate::ale::rx::ChannelStatus {
+                    channel: crate::ale::rx::Channel {
+                        khz: 4632.0,
+                        lsb: true,
+                    },
+                    busy: Some(crate::ale::call::Kind::Call),
+                    level_db: -61.5,
+                }],
+            },
         ];
         let f = Frame::Data {
             pos: 77,
@@ -1059,6 +1123,7 @@ mod tests {
                 hi: 250.0,
                 name: "Ship".into(),
                 active: false,
+                label: Some((1, 12, "Ship".into())),
             });
         }
         if let Overlay::Spectrum { bookmarks, .. } = &mut with {

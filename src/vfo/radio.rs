@@ -51,6 +51,9 @@ pub enum RadioField {
     Volume,
     /// `[Add VFO]`, the last VFO block's last row (1.0.0).
     AddVfo,
+    /// ALE's `Networks: [HFGCS,HFLink,+2]`: the networks on with a channel
+    /// in the span; ENTER opens the ALE view's Networks tab (0.5.14).
+    Networks,
 }
 
 impl RadioField {
@@ -111,6 +114,9 @@ impl RadioModule {
         f.extend([RadioField::Frequency, RadioField::Type]);
         let n = self.setting_fields().len().min(u8::MAX as usize);
         f.extend((0..n).map(|i| RadioField::Setting(i as u8)));
+        if self.is_ale() {
+            f.push(RadioField::Networks);
+        }
         f.push(RadioField::Step);
         if self.has_audio() {
             f.extend([RadioField::Audio, RadioField::Volume, RadioField::Mute]);
@@ -266,6 +272,9 @@ impl RadioModule {
     pub fn toggle_recording(&mut self) {
         let v = self.active_mut();
         v.recording = !v.recording;
+        if !v.recording {
+            v.rec_dir = None;
+        }
     }
 
     /// Start recording the outputs `native` / `baseband` (a scheduled job;
@@ -289,9 +298,18 @@ impl RadioModule {
         }
     }
 
+    /// The recordings folder of the job recording on the active VFO (spec
+    /// 57); empty: its type's.
+    pub fn set_job_rec_dir(&mut self, dir: &str) {
+        let d = dir.trim();
+        self.active_mut().rec_dir = (!d.is_empty()).then(|| d.to_string());
+    }
+
     /// Switch recording off (Stop, or a failed start).
     pub fn stop_recording(&mut self) {
-        self.active_mut().recording = false;
+        let v = self.active_mut();
+        v.recording = false;
+        v.rec_dir = None;
     }
 
     /// Set the active VFO's file-name template (blank = SDR++ default).
@@ -455,6 +473,11 @@ impl RadioModule {
         self.active().type_def().is_none_or(|t| t.plays_audio())
     }
 
+    /// Whether the active VFO is of the ALE type.
+    pub fn is_ale(&self) -> bool {
+        self.active().vfo_type == crate::vfo::types::ALE
+    }
+
     /// The active type's visible schema fields (none for a type this build
     /// lacks).
     pub fn setting_fields(&self) -> Vec<crate::vfo::types::Field> {
@@ -527,6 +550,64 @@ impl RadioModule {
                 .is_some_and(|f| matches!(f.kind, crate::vfo::types::FieldKind::Choice { .. })),
             _ => false,
         }
+    }
+
+    /// Whether `f` is a choice shown as radio buttons (spec 59.7): Left/Right
+    /// step it, a click on a button picks it, and no picker opens.
+    pub fn is_radio(&self, f: RadioField) -> bool {
+        matches!(f, RadioField::Setting(i)
+            if self.setting_field(i as usize).is_some_and(|f| f.radio_options().is_some()))
+    }
+
+    /// Pick option `opt` of the radio-button setting `i` (a click on it).
+    pub fn pick_radio(&mut self, i: usize, opt: usize) {
+        let Some(f) = self.setting_field(i) else {
+            return;
+        };
+        let Some(value) = f
+            .radio_options()
+            .and_then(|(o, _)| o.get(opt))
+            .map(|o| o.value.clone())
+        else {
+            return;
+        };
+        self.set_setting(i, value);
+    }
+
+    /// The panel rows each visible field takes, in `visible_fields()` order:
+    /// one, or one per row of radio buttons.
+    pub fn field_rows(&self) -> Vec<(RadioField, u16)> {
+        let settings = self.setting_fields();
+        self.visible_fields()
+            .into_iter()
+            .map(|f| {
+                let rows = match f {
+                    RadioField::Setting(i) => {
+                        settings.get(i as usize).map_or(1, |s| s.panel_rows())
+                    }
+                    _ => 1,
+                };
+                (f, rows)
+            })
+            .collect()
+    }
+
+    /// The rows of the VFO block's content (without its frame).
+    pub fn content_rows(&self) -> u16 {
+        self.field_rows().iter().map(|(_, n)| n).sum()
+    }
+
+    /// The first content row of `field` and its row count (row 0, one row
+    /// when it is not shown).
+    pub fn field_span(&self, field: RadioField) -> (u16, u16) {
+        let mut y = 0;
+        for (f, n) in self.field_rows() {
+            if f == field {
+                return (y, n);
+            }
+            y += n;
+        }
+        (0, 1)
     }
 
     /// Whether `f` is a checkbox setting (toggled at once).
@@ -830,6 +911,18 @@ impl RadioModule {
         }
     }
 
+    /// Pan (spec 59.5): every VFO moves by `delta_hz` with the spectrum,
+    /// keeping its place on screen; recording, job and DSC VFOs too (the
+    /// user's decision, 2026-12-07).
+    pub fn shift_all(&mut self, delta_hz: i64) {
+        for v in &mut self.vfos {
+            v.frequency_hz = (v.frequency_hz as i64 + delta_hz).max(0) as u64;
+        }
+        if !self.freq.is_dirty() {
+            self.freq.retune(self.vfos[self.active].frequency_hz);
+        }
+    }
+
     // ── The VFO collection (1.0.0, spec 37.1, 37.3) ──────────────────────
 
     /// The VFO named `name` (case-insensitive).
@@ -1030,7 +1123,7 @@ impl RadioModule {
 }
 
 /// At most this many VFOs, Master and a job's own included (spec 37.1).
-pub const MAX_VFOS: usize = 4;
+pub const MAX_VFOS: usize = 12;
 /// The longest VFO name.
 pub const MAX_NAME: usize = 16;
 /// The first VFO's fixed name.
@@ -1279,6 +1372,28 @@ mod tests {
     }
 
     #[test]
+    fn the_voice_mode_is_three_rows_of_radio_buttons() {
+        let mut r = RadioModule::new(100_000_000);
+        assert!(r.is_radio(RadioField::MODE));
+        assert!(!r.is_radio(RadioField::BANDWIDTH));
+        assert!(!r.is_radio(RadioField::Type));
+        // Freq, Type, then Mode's 7 buttons in rows of 3.
+        assert_eq!(r.field_span(RadioField::MODE), (2, 3));
+        assert_eq!(r.field_span(RadioField::BANDWIDTH), (5, 1));
+        let fields = r.visible_fields().len() as u16;
+        assert_eq!(r.content_rows(), fields + 2);
+        r.pick_radio(0, 6);
+        assert_eq!(r.active().mode, Mode::Cw);
+        assert_eq!(
+            r.active().bandwidth_hz,
+            200.0,
+            "a mode change resets as before"
+        );
+        r.pick_radio(0, 7); // no such option
+        assert_eq!(r.active().mode, Mode::Cw);
+    }
+
+    #[test]
     fn field_cursor_cycles_visible_fields() {
         let mut r = RadioModule::new(100_000_000);
         assert_eq!(r.field(), RadioField::Frequency);
@@ -1511,7 +1626,7 @@ mod tests {
     }
 
     #[test]
-    fn vfos_are_added_beside_the_active_one_up_to_four() {
+    fn vfos_are_added_beside_the_active_one_up_to_the_limit() {
         let mut r = RadioModule::new(100_000_000);
         r.set_mode(Mode::Usb);
         let i = r.add_vfo("DSC 8M", 100_000_000, RATE).unwrap();
@@ -1526,8 +1641,14 @@ mod tests {
         r.add_vfo("VFO 2", 100_000_000, RATE).unwrap();
         assert_eq!(r.proposed_name(), "VFO 3");
         r.add_vfo("VFO 3", 100_000_000, RATE).unwrap();
+        for n in 4..MAX_VFOS {
+            r.add_vfo(&format!("VFO {n}"), 100_000_000, RATE).unwrap();
+        }
         assert!(!r.can_add());
-        assert!(r.add_vfo("five", 100_000_000, RATE).is_err(), "at most 4");
+        assert!(
+            r.add_vfo("one more", 100_000_000, RATE).is_err(),
+            "at most 12"
+        );
     }
 
     #[test]
@@ -1601,7 +1722,7 @@ mod tests {
         assert_eq!(r.type_label(), "Voice");
         // FAX and DRM are listed only where libfax.so.1 / libdbldrm.so.1 load
         let mut opts = r.type_options();
-        for t in ["RTTY", "NAVTEX", "DRM"] {
+        for t in ["ALE", "RTTY", "NAVTEX", "DRM"] {
             if opts.last().is_some_and(|o| o == t) {
                 opts.pop();
             }
@@ -1637,11 +1758,11 @@ mod tests {
         r.cycle_type(1);
         assert_eq!(r.active().vfo_type, "Voice", "locked while recording");
         r.stop_recording();
-        r.active_mut().vfo_type = "ALE".into();
-        assert_eq!(r.type_label(), "?ALE");
+        r.active_mut().vfo_type = "STANAG".into();
+        assert_eq!(r.type_label(), "?STANAG");
         assert!(r.setting_fields().is_empty());
-        assert_eq!(r.type_options()[0], "ALE");
-        r.set_type("ALE");
+        assert_eq!(r.type_options()[0], "STANAG");
+        r.set_type("STANAG");
         r.cycle_type(1);
         assert_eq!(r.active().vfo_type, "Voice", "can leave an unknown type");
     }
@@ -1666,7 +1787,7 @@ mod tests {
             "a new mode resets the snap (not in bookmarks)"
         );
         assert!(
-            !r.apply_type_settings("ALE", &s),
+            !r.apply_type_settings("STANAG", &s),
             "unknown type: nothing changes"
         );
         assert!(r.apply_type_settings(crate::vfo::types::test_type::ID, &Default::default()));

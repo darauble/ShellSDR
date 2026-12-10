@@ -28,6 +28,9 @@ impl AppState {
             self.stations.page_follow(self.utc, true);
         }
         self.work_owner = owner;
+        if !self.open_pages.contains(&owner) {
+            self.open_pages.push(owner);
+        }
         self.select_work_tab(crate::config::WorkAreaTab::Vfo);
         // With the page tab selected the slot is on screen in both layouts.
         self.set_work_slot_visible(true);
@@ -46,12 +49,44 @@ impl AppState {
     /// focus to the page's module.
     pub fn close_page(&mut self) {
         let back = self.work_owner.module();
+        let closed = self.work_owner;
+        self.open_pages.retain(|o| *o != closed);
         self.work_owner = WorkOwner::Vfo;
         self.set_work_slot_visible(self.work_slot_visible);
         self.nav.set_work_area(self.work_area_view_shown());
         if let Some(f) = back {
             self.nav.focus = f;
         }
+    }
+
+    /// The Work Area follows the focus (0.5.11, spec 19.2): a VFO block
+    /// taking it shows the VFO's view, a module whose page is open (and not
+    /// closed with Esc) shows its page again. A module without a page
+    /// (Source, Bandplan...) or with its page closed leaves the Work Area
+    /// as it is. The tab is not changed and the focus stays where it went.
+    /// Called after each key and click.
+    pub fn follow_focus(&mut self) {
+        let f = self.nav.focus;
+        if f == self.focus_seen {
+            return;
+        }
+        self.focus_seen = f;
+        let want = match f {
+            Focus::Radio => WorkOwner::Vfo,
+            f => match WorkOwner::of_focus(f) {
+                Some(o) if self.open_pages.contains(&o) => o,
+                _ => return,
+            },
+        };
+        if want == self.work_owner {
+            return;
+        }
+        if want == WorkOwner::Stations {
+            self.stations.page_follow(self.utc, true);
+        }
+        self.work_owner = want;
+        self.set_work_slot_visible(self.work_slot_visible);
+        self.nav.set_work_area(self.work_area_view_shown());
     }
 
     /// A key for the focused page; true when it took it.

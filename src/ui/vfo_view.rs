@@ -99,6 +99,7 @@ pub fn render_vfo_view(
             ![
                 crate::vfo::types::DSC,
                 crate::vfo::types::HFDL,
+                crate::vfo::types::ALE,
                 crate::vfo::types::NAVTEX,
             ]
             .contains(&t.id())
@@ -127,6 +128,9 @@ pub fn render_vfo_view(
         }
         Some(t) if t.id() == crate::vfo::types::HFDL => {
             crate::ui::hfdl_view::render_hfdl_view(frame, inner, state, theme, hits)
+        }
+        Some(t) if t.id() == crate::vfo::types::ALE => {
+            crate::ui::ale_view::render_ale_view(frame, inner, state, theme, hits)
         }
         Some(t) if t.id() == crate::vfo::types::NAVTEX => {
             crate::ui::navtex_view::render_navtex_view(frame, inner, state, theme, hits)

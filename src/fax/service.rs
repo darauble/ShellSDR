@@ -481,6 +481,32 @@ impl FaxService {
         Ok(path)
     }
 
+    // ── a fresh start ─────────────────────────────────────────────────
+
+    /// Drop the picture being received (the newest) up to now, as if it
+    /// started here: its lines so far and the older pictures leave memory,
+    /// its slant is measured again from its new lines, and a recording of it
+    /// goes on in a new file. The view follows it. Returns the lines dropped.
+    pub fn drop_current(&mut self) -> Result<i32, String> {
+        let live = self.live.as_mut().ok_or("no picture yet")?;
+        let cur = live.pictures().pop().ok_or("no picture yet")?;
+        let dropped = cur.lines - cur.first_line;
+        live.release_before(cur.id, cur.lines);
+        self.slants.retain(|(id, _)| *id != cur.id);
+        if self.worker.as_ref().is_some_and(|(id, _)| *id == cur.id) {
+            // its result would be for the lines dropped
+            self.worker = None;
+        }
+        self.selected = None;
+        if let Some((_, file)) = self.rec.as_mut()
+            && let Some(mut f) = file.take_if(|f| f.picture == cur.id)
+            && let Err(e) = f.close()
+        {
+            self.rec_error = Some(e);
+        }
+        Ok(dropped)
+    }
+
     // ── recording ─────────────────────────────────────────────────────
 
     pub fn recording(&self) -> bool {

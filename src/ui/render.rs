@@ -124,6 +124,8 @@ pub fn render_with_hits(frame: &mut Frame, state: &AppState) -> HitMap {
     // ── Work Area: tab row (Tabs) and the active VFO's view ──────────────
     render_tab_row(frame, r.tab_row, state, &theme, &mut hits);
     if !r.vfo_view.is_empty() {
+        // under the view's own targets (pushed after it)
+        hits.push(r.vfo_view, HitTarget::WorkAreaBody);
         if state.work_owner == crate::ui::page::WorkOwner::Vfo {
             crate::ui::vfo_view::render_vfo_view(frame, r.vfo_view, state, &theme, &mut hits);
         } else {
@@ -434,6 +436,7 @@ fn render_global_bar(
     };
     let tune_label = match state.tune_mode {
         TuneMode::Center => "[Center]",
+        TuneMode::Pan => "[Pan]",
         TuneMode::Free => "[Free]",
     };
 
@@ -667,12 +670,15 @@ fn render_spectrum_region(
     };
     crate::ui::spectrum::render_spectrum(&view, inner, theme, frame.buffer_mut());
     use crate::ui::spectrum::{PLOT_LEFT_COLS, plot_columns};
-    // A click on a VFO's label makes it active (spec 37.4).
+    // A click on a VFO's label makes it active (spec 37.4); a graphical
+    // viewer draws the labels where the terminal does (0.5.11).
+    let mut labels = Vec::new();
     if inner.height >= 3 + band_rows {
         let plot_x = inner.x + PLOT_LEFT_COLS.min(inner.width);
         let plot_h = inner.height.saturating_sub(1 + band_rows);
         let rows = crate::ui::spectrum::vfo_label_rows(plot_h);
-        for l in crate::ui::spectrum::vfo_labels(&view, plot_columns(inner.width), rows) {
+        labels = crate::ui::spectrum::vfo_labels(&view, plot_columns(inner.width), rows);
+        for l in &labels {
             let w = l.text.chars().count() as u16;
             hits.push(
                 ratatui::layout::Rect::new(plot_x + l.col as u16, inner.y + l.row as u16, w, 1),
@@ -715,7 +721,7 @@ fn render_spectrum_region(
         marker: rgb(theme.field_selected),
         stream: crate::remote::wire::STREAM_MAIN,
         edges_hz: 0.0,
-        vfos: overlay_vfos(state, &view.vfos),
+        vfos: overlay_vfos(state, &view.vfos, &labels),
         bookmarks: view.bookmarks.clone(),
     });
 }
@@ -726,6 +732,7 @@ fn render_spectrum_region(
 fn overlay_vfos(
     state: &AppState,
     vfos: &[crate::ui::spectrum::SpecVfo],
+    labels: &[crate::ui::spectrum::VfoLabel],
 ) -> Vec<crate::remote::wire::OverlayVfo> {
     let r = &state.radio;
     let one;
@@ -749,6 +756,10 @@ fn overlay_vfos(
                 hi,
                 name: sv.name.clone(),
                 active: sv.active,
+                label: labels
+                    .iter()
+                    .find(|l| l.index == sv.index)
+                    .map(|l| (l.row as u16, l.col as u16, l.text.clone())),
             }
         })
         .collect()
@@ -1244,8 +1255,13 @@ fn file_view_rows(
         ),
     ] {
         let mut r: Vec<Tagged> = vec![(Span::styled(label, theme.text_style()), None)];
+        // Spaced buttons when they fit, else packed ("[5s][10s]…").
+        let labels: usize = (0..SKIP_SECONDS.len())
+            .map(|i| FileButton::skip_label(i).chars().count() + 2)
+            .sum();
+        let gap = label.len() + labels + SKIP_SECONDS.len() - 1 <= width;
         for i in 0..SKIP_SECONDS.len() {
-            if i > 0 {
+            if i > 0 && gap {
                 r.push((Span::raw(" "), None));
             }
             r.push(button(
@@ -1288,6 +1304,25 @@ pub(crate) fn frequency_digit_spans(
     }
     spans.push((Span::styled(" Hz", field_style), None));
     spans
+}
+
+/// The ALE block's networks in `room` columns: `[HFGCS,HFLink,+2]`, as many
+/// names as fit and the count of the rest; `[none]` without any.
+fn networks_text(nets: &[String], room: usize) -> String {
+    if nets.is_empty() {
+        return "[none]".into();
+    }
+    for shown in (1..=nets.len()).rev() {
+        let mut t = nets[..shown].join(",");
+        if shown < nets.len() {
+            t.push_str(&format!(",+{}", nets.len() - shown));
+        }
+        let t = format!("[{t}]");
+        if t.chars().count() <= room || shown == 1 {
+            return t;
+        }
+    }
+    unreachable!()
 }
 
 /// Build the VFO frequency line ("Freq: <digits> Hz") as tagged spans: each
@@ -1462,19 +1497,23 @@ fn render_radio_contents(
     let cur = radio.field();
     let editing = live && radio.is_editing();
     let fstyle = |f: RadioField| theme.field_style(live && cur == f, editing && cur == f);
-    let fields = radio.visible_fields();
-    let row_of = |f: RadioField| fields.iter().position(|x| *x == f).unwrap_or(0) as u16;
+    let rows = radio.field_rows();
+    let fields: Vec<RadioField> = rows.iter().map(|(f, _)| *f).collect();
+    let row_of = |f: RadioField| radio.field_span(f).0;
 
-    // Clickable rows: one per visible field in `visible_fields()` order
+    // Clickable rows: each visible field's rows in `visible_fields()` order
     // (the order drawn below).
-    for (i, f) in fields.iter().enumerate() {
-        let row = i as u16;
-        if row < inner.height {
-            hits.push(
-                ratatui::layout::Rect::new(inner.x, inner.y + row, inner.width, 1),
-                HitTarget::Radio(*f),
-            );
+    let mut y = 0u16;
+    for (f, n) in &rows {
+        for row in y..y + n {
+            if row < inner.height {
+                hits.push(
+                    ratatui::layout::Rect::new(inner.x, inner.y + row, inner.width, 1),
+                    HitTarget::Radio(*f),
+                );
+            }
         }
+        y += n;
     }
 
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -1504,6 +1543,19 @@ fn render_radio_contents(
     // The type's own rows, built from its schema (spec 13.3).
     let settings = v.type_settings();
     for (i, f) in radio.setting_fields().iter().enumerate() {
+        let field = RadioField::Setting(i as u8);
+        if let Some((options, cols)) = f.radio_options() {
+            let y0 = row_of(field);
+            let rows = radio_button_rows(i as u8, options, cols, f.value(&settings), fstyle(field));
+            for (r, line) in rows.into_iter().enumerate() {
+                let y = y0 + r as u16;
+                if y < inner.height {
+                    record_spans(hits, inner.x, inner.y + y, inner.width, &line);
+                }
+                lines.push(untag(&line));
+            }
+            continue;
+        }
         let text = match f.kind {
             // A folder keeps its end visible.
             crate::vfo::types::FieldKind::Path => {
@@ -1516,9 +1568,28 @@ fn render_radio_contents(
             }
             _ => crate::ui::schema_form::row_text(f, f.value(&settings)),
         };
+        // ALE's span with the channels it holds (`Span: 1000 kHz (5 channels)`)
+        let text = if radio.is_ale() && f.key == crate::vfo::types::ale::SPAN_KHZ {
+            match crate::vfo::types::ale::channels(&settings).len() {
+                1 => format!("{text} (1 channel)"),
+                n => format!("{text} ({n} channels)"),
+            }
+        } else {
+            text
+        };
         lines.push(Line::from(Span::styled(
             text,
             fstyle(RadioField::Setting(i as u8)),
+        )));
+    }
+    if fields.contains(&RadioField::Networks) {
+        let room = (inner.width as usize).saturating_sub("Networks: ".len());
+        lines.push(Line::from(Span::styled(
+            format!(
+                "Networks: {}",
+                networks_text(&state.ale_vfo_networks(&settings), room)
+            ),
+            fstyle(RadioField::Networks),
         )));
     }
     let step = step_line(v.step_hz(), fstyle(RadioField::Step));
@@ -1575,11 +1646,16 @@ fn render_radio_contents(
         fit_end(&format!("Name: {}", v.rec_template), w),
         fstyle(RadioField::RecName),
     )));
-    lines.push(Line::from(Span::styled(
-        format!(
+    // a scheduled job's own folder while it records here (spec 57)
+    let dir_line = match &v.rec_dir {
+        Some(d) => format!("Job: {}", fit_start(d, w.saturating_sub(5))),
+        None => format!(
             "Dir: {}",
             fit_start(state.rec_dir_of(&v.vfo_type), w.saturating_sub(5))
         ),
+    };
+    lines.push(Line::from(Span::styled(
+        dir_line,
         fstyle(RadioField::RecDir),
     )));
     lines.push(record_button_line(
@@ -1630,6 +1706,43 @@ fn manage_line(radio: &RadioModule, style: Style, live: bool, theme: &Theme) -> 
         ));
     }
     spans
+}
+
+/// A choice as rows of radio buttons, `cols` to a row (spec 59.7):
+/// `(•) NFM ( ) WFM ( ) AM`, the labels padded so the columns line up;
+/// each button clickable.
+fn radio_button_rows(
+    setting: u8,
+    options: &[crate::vfo::types::schema::ChoiceOption],
+    cols: usize,
+    value: &serde_json::Value,
+    style: Style,
+) -> Vec<Vec<Tagged>> {
+    let width = options
+        .iter()
+        .map(|o| o.label.chars().count())
+        .max()
+        .unwrap_or(0);
+    let row_target = Some(HitTarget::Radio(RadioField::Setting(setting)));
+    options
+        .chunks(cols.max(1))
+        .enumerate()
+        .map(|(r, chunk)| {
+            let mut spans: Vec<Tagged> = Vec::new();
+            for (c, o) in chunk.iter().enumerate() {
+                if c > 0 {
+                    spans.push((Span::styled(" ", style), row_target));
+                }
+                let mark = if &o.value == value { "(•)" } else { "( )" };
+                let opt = (r * cols + c) as u8;
+                spans.push((
+                    Span::styled(format!("{mark} {:<width$}", o.label), style),
+                    Some(HitTarget::RadioOption(setting, opt)),
+                ));
+            }
+            spans
+        })
+        .collect()
 }
 
 /// `Step: [◂ 1 kHz ▸]`, the arrows clickable.
@@ -2110,17 +2223,17 @@ mod tests {
     #[test]
     fn folded_modules_summarize_their_state_in_the_title() {
         let mut s = AppState::default();
-        // folded, so Schedule below it fits the screen
+        // folded, so the modules below it fit the screen
         s.nav.collapsed.stations = true;
         let screen = render_to_string(&s);
-        for plain in [
-            "[-] Source─",
-            "[-] 1 Master [x]",
-            "[-] Bookmarks [x]─",
-            "[+] Stations [x]",
-            "[-] Schedule─",
-        ] {
+        for plain in ["[-] Source─", "[-] 1 Master [x]", "[-] Bookmarks [x]─"] {
             assert!(screen.contains(plain), "{plain:?} unfolded:\n{screen}");
+        }
+        // Master folded, so Schedule below fits too.
+        s.radio.set_collapsed(0, true);
+        let screen = render_to_string(&s);
+        for plain in ["[+] Stations [x]", "[-] Schedule─"] {
+            assert!(screen.contains(plain), "{plain:?}:\n{screen}");
         }
         s.nav.collapsed.source = true;
         s.radio.set_collapsed(0, true);
@@ -2226,14 +2339,14 @@ mod tests {
         use crate::ui::nav::Focus;
         let mut s = AppState::with_mock_source();
         s.nav.focus = Focus::Radio;
-        s.radio.field_next(); // Type
-        s.radio.field_next(); // Mode
+        s.radio.pick_radio(0, 2); // AM
+        s.radio.select_field(crate::vfo::radio::RadioField::AM_AGC);
         s.open_popup_for_focus();
         let screen = render_to_string(&s);
-        // The popup title and a couple of mode options are visible.
-        assert!(screen.contains("Mode"), "popup title drawn");
-        assert!(screen.contains("USB"), "a mode option drawn in the popup");
-        assert!(screen.contains("CW"), "another mode option drawn");
+        // The popup title and a couple of options are visible.
+        assert!(screen.contains("AM AGC"), "popup title drawn");
+        assert!(screen.contains("Carrier"), "an option drawn in the popup");
+        assert!(screen.contains("Off"), "another option drawn");
     }
 
     #[test]
@@ -2419,6 +2532,7 @@ mod tests {
                 col: x,
                 row: y,
                 ctrl: false,
+                shift: false,
             },
         );
         assert_eq!(s.radio.active().name, "Ship");
@@ -2473,6 +2587,7 @@ mod tests {
                 col: x,
                 row: y,
                 ctrl: false,
+                shift: false,
             },
         );
         assert_eq!(s.radio.active().name, "Ship");
@@ -2756,6 +2871,102 @@ mod tests {
     }
 
     #[test]
+    fn the_ale_view_picks_channels_and_shows_calls_stations_and_networks() {
+        use crate::vfo::types::DataItem;
+        let dir = std::env::temp_dir().join(format!("shellsdr-aleview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = AppState::with_mock_source();
+        s.center_freq.retune(11_200_000);
+        s.radio.set_type(crate::vfo::types::ALE);
+        let mut st = s.radio.active().type_settings();
+        st.insert(
+            "message_dir".into(),
+            dir.to_string_lossy().into_owned().into(),
+        );
+        st.insert("notifications".into(), false.into());
+        st.insert("watch".into(), "PLA".into());
+        st.insert("span_khz".into(), 100.0.into());
+        s.radio.set_active_type_settings(&st);
+        s.radio.active_mut_freq(11_200_000);
+        s.select_work_tab(crate::config::WorkAreaTab::Vfo);
+        s.vfo_view_visible = true;
+        s.location = Some((54.687, 25.28));
+        s.sync_ale(1_796_728_753, false);
+        // the HFGCS channel 11 226 is inside the span: written for the processor
+        let chans = s.radio.active().type_settings()["channels"].clone();
+        assert!(chans.as_str().unwrap().contains("11226.0"), "{chans}");
+        assert!(!chans.as_str().unwrap().contains("9025.0"), "{chans}");
+        // the VFO block: the channels after the span, the networks on
+        let screen = render_to_string(&s);
+        assert!(screen.contains("Span: 100 kHz (1 channel)"), "{screen}");
+        assert!(screen.contains("Networks: [HFGCS]"), "{screen}");
+        assert!(!screen.contains("Soundings:"));
+        s.nav.focus = crate::ui::nav::Focus::Radio;
+        s.activate_recorder_field(RadioField::Networks);
+        assert_eq!(s.nav.focus, crate::ui::nav::Focus::WorkArea);
+        assert_eq!(
+            s.ale.as_ref().unwrap().tab,
+            crate::ale::service::Tab::Networks
+        );
+        s.ale.as_mut().unwrap().tab = crate::ale::service::Tab::Calls;
+        let call = crate::ale::rx::RxCall {
+            channel: crate::ale::rx::Channel {
+                khz: 11226.0,
+                lsb: false,
+            },
+            age_s: 8.0,
+            call: crate::ale::call::Call {
+                kind: crate::ale::call::Kind::Sound,
+                start: 0,
+                end: 8 * 8000,
+                from: "PLA".into(),
+                twas: true,
+                to: vec![],
+                amd: vec![],
+                dtm: None,
+                lqa: None,
+                cmds: vec![],
+                words: vec!["TWAS PLA".into()],
+                received: 20,
+                corrected: 0,
+                lost: 0,
+                snr_db: 21.0,
+            },
+        };
+        s.ale_receive(vec![DataItem::AleCall(Box::new(call))], 1_796_728_761.0);
+        assert!(s.ale_take_bell(), "PLA is watched");
+        s.ale_fkey(6);
+        let screen = render_to_string(&s);
+        assert!(screen.contains("calls: 1"), "{screen}");
+        assert!(screen.contains("11 226.0"), "the channels box\n{screen}");
+        assert!(screen.contains("WATCH"), "the banner\n{screen}");
+        assert!(screen.contains("Call details"), "{screen}");
+        assert!(screen.contains("HFGCS Lajes"), "{screen}");
+        assert!(screen.contains("1Help") && screen.contains("4Watch"));
+        s.ale_fkey(3);
+        let screen = render_to_string(&s);
+        assert!(screen.contains("Stations: 1"), "{screen}");
+        assert!(screen.contains("Lajes"), "{screen}");
+        s.ale_fkey(3);
+        let screen = render_to_string(&s);
+        assert!(screen.contains("[x] HFGCS"), "networks\n{screen}");
+        // switching HFGCS off takes its channel away
+        s.ale_key(crate::ui::run::Action::Enter);
+        s.sync_ale(1_796_728_762, false);
+        let chans = s.radio.active().type_settings()["channels"].clone();
+        assert!(!chans.as_str().unwrap().contains("11226.0"), "{chans}");
+        s.ale_fkey(3);
+        let screen = render_to_string(&s);
+        assert!(screen.contains("Channels ("), "{screen}");
+        s.ale_fkey(9);
+        s.ale_ui.menu = Some((3, 0));
+        let screen = render_to_string(&s);
+        assert!(screen.contains("Update the lists"), "{screen}");
+        s.ale = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_navtex_view_shows_live_text_messages_detail_and_alert() {
         use crate::vfo::types::DataItem;
         let dir = std::env::temp_dir().join(format!("shellsdr-navtexview-{}", std::process::id()));
@@ -2805,6 +3016,64 @@ mod tests {
         s.navtex_ui.menu = Some((2, 0));
         let screen = render_to_string(&s);
         assert!(screen.contains("Add NAVTEX bookmarks"), "{screen}");
+        s.navtex = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_navtex_vfos_each_show_their_own_live_text_and_state() {
+        use crate::vfo::types::DataItem;
+        let dir = std::env::temp_dir().join(format!("shellsdr-twovfos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = AppState::with_mock_source();
+        s.center_freq.retune(500_000);
+        s.radio.set_type(crate::vfo::types::NAVTEX);
+        let mut st = s.radio.active().type_settings();
+        st.insert(
+            "message_dir".into(),
+            dir.to_string_lossy().into_owned().into(),
+        );
+        st.insert("notifications".into(), false.into());
+        s.radio.set_active_type_settings(&st);
+        s.radio.active_mut_freq(518_000);
+        let (c, r) = (s.center_hz(), s.display_span_hz());
+        s.radio.add_vfo("Local", c, r).unwrap();
+        s.with_vfo(1, |s| {
+            s.radio.set_type(crate::vfo::types::NAVTEX);
+            s.radio.set_active_type_settings(&st);
+            s.radio.active_mut_freq(490_000);
+        });
+        s.select_work_tab(crate::config::WorkAreaTab::Vfo);
+        s.vfo_view_visible = true;
+        s.sync_navtex(1_795_600_689, false);
+        let text = |t: &str, afc: f32| DataItem::NavtexText {
+            text: t.into(),
+            age_s: 0.0,
+            afc_hz: afc,
+            sync: true,
+        };
+        s.receive_vfo_data(
+            Some("Master"),
+            vec![text("TALLINN WEATHER", 3.0)],
+            1_795_600_689.0,
+        );
+        s.receive_vfo_data(
+            Some("Local"),
+            vec![text("LOCAL NEWS", -7.0)],
+            1_795_600_690.0,
+        );
+        s.focus_vfo(0);
+        let screen = render_to_string(&s);
+        assert!(screen.contains("Live: Master 518.0 kHz"), "{screen}");
+        assert!(screen.contains("TALLINN WEATHER"), "{screen}");
+        assert!(!screen.contains("LOCAL NEWS"), "{screen}");
+        assert!(screen.contains("AFC +3 Hz"), "{screen}");
+        s.focus_vfo(1);
+        let screen = render_to_string(&s);
+        assert!(screen.contains("Live: Local 490.0 kHz"), "{screen}");
+        assert!(screen.contains("LOCAL NEWS"), "{screen}");
+        assert!(!screen.contains("TALLINN WEATHER"), "{screen}");
+        assert!(screen.contains("AFC -7 Hz"), "{screen}");
         s.navtex = None;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2944,12 +3213,19 @@ mod tests {
         assert!(screen.contains("250 kHz  13.264000 MHz"), "{screen}");
         assert!(screen.contains("0:12.4 / 0:40.2"), "position / duration");
         assert!(screen.contains("[Start] [Max] [Rewind]"));
-        assert!(screen.contains("Back: [5s] [10s] [30s] [1m]"));
-        assert!(screen.contains("Fwd:  [5s] [10s] [30s] [1m]"));
+        assert!(screen.contains("Back: [5s] [10s] [30s] [1m] [5m]"));
+        assert!(screen.contains("Fwd:  [5s] [10s] [30s] [1m] [5m]"));
         assert!(
             screen.contains("baseband_13264000Hz.wav"),
             "status bar names the file"
         );
+        s.left_panel_width = crate::ui::layout::LEFT_PANEL_MIN_WIDTH;
+        let screen = render_to_string(&s);
+        assert!(
+            screen.contains("Back: [5s][10s][30s][1m][5m]"),
+            "packed in a narrow panel: {screen}"
+        );
+        s.left_panel_width = 40;
         s.run = RunState::Running;
         assert!(render_to_string(&s).contains("[Stop] [Max] [Rewind]"));
         s.source.file.fast = true;
@@ -3077,7 +3353,10 @@ mod tests {
         let s = AppState::with_mock_source();
         let screen = render_to_string(&s);
         assert!(screen.contains("Master"), "Master VFO name visible");
-        assert!(screen.contains("Mode: NFM"), "mode control visible");
+        assert!(
+            screen.contains("(•) NFM ( ) WFM ( ) AM"),
+            "the modes as radio buttons, NFM picked"
+        );
         assert!(screen.contains("Bandwidth"), "bandwidth visible");
         assert!(screen.contains("Step: [◂ 2.5 kHz ▸]"), "step visible");
         assert!(screen.contains("Audio"), "audio device line visible");
@@ -3342,13 +3621,24 @@ mod tests {
     }
 
     #[test]
+    fn the_ale_networks_fit_with_the_count_of_the_rest() {
+        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(networks_text(&[], 20), "[none]");
+        let four = n(&["HFGCS", "HFLink", "ICRC", "FEMA"]);
+        assert_eq!(networks_text(&four, 40), "[HFGCS,HFLink,ICRC,FEMA]");
+        assert_eq!(networks_text(&four, 18), "[HFGCS,HFLink,+2]");
+        assert_eq!(networks_text(&four, 3), "[HFGCS,+3]", "at least one name");
+    }
+
+    #[test]
     fn radio_module_shows_the_type_and_schema_rows() {
         let mut s = AppState::with_mock_source();
         s.radio.set_mode(crate::vfo::model::Mode::Cw);
         let screen = render_to_string(&s);
         for t in [
             "Type: Voice",
-            "Mode: CW",
+            "( ) DSB ( ) USB ( ) LSB",
+            "(•) CW",
             "Bandwidth: 200 Hz",
             "Step: [◂ 10 Hz ▸]",
             "CW tone: 800 Hz",

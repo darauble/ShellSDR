@@ -7,6 +7,7 @@
 //! types compiled into this build; a type whose external library cannot be
 //! loaded is listed but unavailable.
 
+pub mod ale;
 pub mod digital;
 pub mod drm;
 pub mod dsc;
@@ -38,6 +39,8 @@ pub const DRM: &str = "DRM";
 pub const NAVTEX: &str = "NAVTEX";
 /// The id of the RTTY type (0.4.29).
 pub const RTTY: &str = "RTTY";
+/// The id of the 2G ALE type (0.6.0).
+pub const ALE: &str = "ALE";
 
 /// What a type's native recording is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +123,12 @@ pub enum DataItem {
         afc_hz: f32,
         snr_db: f32,
         sync: bool,
+    },
+    /// A 2G ALE call heard on a channel (0.6.0), with how long ago it began.
+    AleCall(Box<crate::ale::rx::RxCall>),
+    /// The ALE channels' states, about twice a second.
+    AleStatus {
+        channels: Vec<crate::ale::rx::ChannelStatus>,
     },
 }
 
@@ -247,6 +256,7 @@ static HFDL_TYPE: hfdl::HfdlType = hfdl::HfdlType;
 static DRM_TYPE: drm::DrmType = drm::DrmType;
 static NAVTEX_TYPE: navtex::NavtexType = navtex::NavtexType;
 static RTTY_TYPE: rtty::RttyType = rtty::RttyType;
+static ALE_TYPE: ale::AleType = ale::AleType;
 #[cfg(test)]
 static TEST_TYPE: test_type::TestType = test_type::TestType;
 
@@ -264,6 +274,7 @@ pub fn registry() -> Vec<&'static dyn VfoType> {
             &DRM_TYPE,
             &NAVTEX_TYPE,
             &RTTY_TYPE,
+            &ALE_TYPE,
         ]
     }
     #[cfg(not(test))]
@@ -277,6 +288,7 @@ pub fn registry() -> Vec<&'static dyn VfoType> {
             &DRM_TYPE,
             &NAVTEX_TYPE,
             &RTTY_TYPE,
+            &ALE_TYPE,
         ]
     }
 }
@@ -394,7 +406,11 @@ mod tests {
         assert!(lookup(HFDL).is_some());
         assert!(lookup(NAVTEX).is_some());
         assert!(lookup(RTTY).is_some());
-        assert!(lookup("ALE").is_none(), "not compiled into this build");
+        assert!(lookup(ALE).is_some());
+        assert!(
+            lookup("CW Skimmer").is_none(),
+            "not compiled into this build"
+        );
         assert!(selectable_ids().contains(&VOICE));
     }
 
@@ -415,6 +431,6 @@ mod tests {
         assert_eq!(s["mode"], "Nfm");
         let mut raw = Settings::new();
         raw.insert("channel".into(), 70.into());
-        assert_eq!(normalized("ALE", &raw), raw);
+        assert_eq!(normalized("CW Skimmer", &raw), raw);
     }
 }

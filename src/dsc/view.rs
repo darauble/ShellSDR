@@ -82,6 +82,11 @@ impl ListView {
         self.visible.len()
     }
 
+    /// Every message of the store, filters or not, in time order.
+    pub fn all(&self) -> &[Arc<Entry>] {
+        &self.snapshot.entries
+    }
+
     pub fn is_empty(&self) -> bool {
         self.visible.is_empty()
     }

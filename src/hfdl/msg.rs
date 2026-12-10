@@ -1123,7 +1123,7 @@ pub fn iso_utc_ms(utc: f64) -> String {
     }
 }
 
-fn parse_iso_utc_ms(s: &str) -> Option<f64> {
+pub fn parse_iso_utc_ms(s: &str) -> Option<f64> {
     match s.split_once('.') {
         None => time::parse_iso_utc(s).map(|x| x as f64),
         Some((a, b)) => {

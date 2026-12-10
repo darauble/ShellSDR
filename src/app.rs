@@ -44,12 +44,17 @@ impl SpectrumWindow {
     }
 }
 
-/// Tuning behavior for spectrum clicks and out-of-bounds frequency entry.
+/// Tuning behavior for spectrum clicks, the wheel and out-of-bounds
+/// frequency entry (spec 6.3, 59.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TuneMode {
     /// Clicking the spectrum re-centers the source.
     Center,
-    /// Clicking the spectrum moves only the active VFO.
+    /// The wheel moves the spectrum and every VFO with it (0.5.12-b);
+    /// clicks tune as in Free.
+    Pan,
+    /// Clicking the spectrum moves only the active VFO; the wheel moves the
+    /// spectrum under the VFOs.
     Free,
 }
 
@@ -155,7 +160,10 @@ impl PromptTarget {
     pub fn is_folder(self) -> bool {
         matches!(
             self,
-            PromptTarget::RecDir | PromptTarget::VfoSetting(_) | PromptTarget::ReportDir
+            PromptTarget::RecDir
+                | PromptTarget::VfoSetting(_)
+                | PromptTarget::ReportDir
+                | PromptTarget::SchedRecDir
         )
     }
 
@@ -188,6 +196,8 @@ pub enum PromptTarget {
     RenameVfo,
     /// The recordings folder.
     RecDir,
+    /// The schedule editor's job folder (spec 57; empty: the VFO's).
+    SchedRecDir,
     /// The baseband file to play (File source).
     FilePath,
     /// The Network source's server address and its token.
@@ -205,6 +215,8 @@ pub enum PromptTarget {
     DscApiKey,
     DscEndpoint,
     DscSave,
+    /// The watched MMSIs (0.5.8-b).
+    DscWatch,
     /// HFDL view (0.4.5): search, location, save, watch list, keywords.
     HfdlSearch,
     HfdlLocation,
@@ -219,6 +231,15 @@ pub enum PromptTarget {
     NavtexSearch,
     NavtexLocation,
     NavtexSave,
+    /// ALE view (0.6.0): search, save, watch list, a station or a channel
+    /// of my own, location, another day.
+    AleSearch,
+    AleSave,
+    AleWatch,
+    AleAddOwn,
+    AleOwnChannel,
+    AleLocation,
+    AleDay,
     /// RTTY view (0.4.29): a new baud / shift pair.
     RttyAddPair,
     RttySave,
@@ -380,6 +401,11 @@ pub struct AppState {
     pub work_slot_visible: bool,
     /// Who the page slot belongs to: the VFO, or a module's page.
     pub work_owner: crate::ui::page::WorkOwner,
+    /// The module pages opened and not closed with Esc (0.5.11): focusing
+    /// such a module shows its page again; focusing a VFO shows its view.
+    pub open_pages: Vec<crate::ui::page::WorkOwner>,
+    /// The focus `follow_focus` last saw.
+    pub focus_seen: crate::ui::nav::Focus,
     /// The Report's settings (persisted) and the open Report (spec 20;
     /// None until `open_report`, so tests write no files).
     pub report_config: crate::report::ReportConfig,
@@ -412,6 +438,9 @@ pub struct AppState {
     /// The HFDL VFO's message service and its view's state (0.4.5).
     pub hfdl: Option<crate::hfdl::service::HfdlService>,
     pub hfdl_ui: crate::hfdl_app::HfdlUi,
+    /// Every ALE VFO's message service and the view's state (0.6.0).
+    pub ale: Option<crate::ale::service::AleService>,
+    pub ale_ui: crate::ale_app::AleUi,
     pub navtex: Option<crate::navtex::service::NavtexService>,
     pub navtex_ui: crate::navtex_app::NavtexUi,
     /// What a DRM VFO's receiver reports (0.4.10): the latest status and
@@ -546,6 +575,8 @@ impl Default for AppState {
             vfo_view_visible: false,
             work_slot_visible: false,
             work_owner: Default::default(),
+            open_pages: Vec::new(),
+            focus_seen: crate::ui::nav::Focus::Global,
             report_config: Default::default(),
             report: None,
             report_seen: Default::default(),
@@ -564,6 +595,8 @@ impl Default for AppState {
             dsc_ui: Default::default(),
             hfdl: None,
             hfdl_ui: Default::default(),
+            ale: None,
+            ale_ui: Default::default(),
             navtex: None,
             navtex_ui: Default::default(),
             drm: Default::default(),
@@ -859,7 +892,8 @@ impl AppState {
 
     pub fn toggle_tune_mode(&mut self) {
         self.tune_mode = match self.tune_mode {
-            TuneMode::Center => TuneMode::Free,
+            TuneMode::Center => TuneMode::Pan,
+            TuneMode::Pan => TuneMode::Free,
             TuneMode::Free => TuneMode::Center,
         };
     }
@@ -924,6 +958,7 @@ impl AppState {
         match f {
             RadioField::Manage => self.press_vfo_manage(),
             RadioField::AddVfo => self.open_add_vfo(),
+            RadioField::Networks => self.open_ale_networks(),
             // a stepper: Left / Right, the wheel, its arrows
             RadioField::Volume => {}
             RadioField::Mute => self.radio.toggle_mute(),
@@ -973,6 +1008,15 @@ impl AppState {
     /// The recordings folder of the active VFO's type (the `Dir:` row).
     pub fn active_rec_dir(&self) -> &str {
         self.rec_dir_of(&self.radio.active().vfo_type)
+    }
+
+    /// Where the active VFO's recording goes: the folder of the scheduled
+    /// job recording on it, else its type's (spec 57).
+    pub fn recording_dir(&self) -> &str {
+        match &self.radio.active().rec_dir {
+            Some(d) => d,
+            None => self.active_rec_dir(),
+        }
     }
 
     /// ENTER on a recorder text field opens a prompt with its value.
@@ -1199,6 +1243,28 @@ impl AppState {
         }
     }
 
+    /// The play position to persist: the loaded file's, unless at the start.
+    fn file_position(&self) -> Option<crate::config::FilePosition> {
+        let f = &self.source.file;
+        f.meta.as_ref()?;
+        Some(crate::config::FilePosition {
+            path: f.path.clone()?,
+            frame: f.position,
+        })
+        .filter(|p| p.frame > 0)
+    }
+
+    /// Continue where the loaded file was left, when `saved` is its own.
+    fn restore_file_position(&mut self, saved: Option<&crate::config::FilePosition>) {
+        let f = &mut self.source.file;
+        if let (Some(saved), Some(m)) = (saved, &f.meta)
+            && f.path.as_deref() == Some(saved.path.as_str())
+        {
+            f.position = saved.frame.min(m.frames);
+            f.pending_seek = None;
+        }
+    }
+
     /// ENTER or a click on a File transport button.
     pub fn press_file_button(&mut self, b: crate::source::model::FileButton) {
         use crate::source::model::{FileButton, SKIP_SECONDS};
@@ -1315,6 +1381,8 @@ impl AppState {
                 self.popup = Some(ListPopup::new("Type", items, selected));
                 self.popup_target = Some(PopupTarget::VfoType);
             }
+            // Radio buttons show every option at once: no picker (spec 59.7).
+            Focus::Radio if self.radio.is_radio(self.radio.field()) => {}
             Focus::Radio if self.radio.is_choice(self.radio.field()) => {
                 let RadioField::Setting(i) = self.radio.field() else {
                     return;
@@ -1731,7 +1799,10 @@ impl AppState {
         let (Some(p), Some(t)) = (self.prompt.take(), self.prompt_target.take()) else {
             return;
         };
-        let typed = expand_home(p.input.text().trim());
+        let mut typed = expand_home(p.input.text().trim());
+        if typed.is_empty() && t == PromptTarget::SchedRecDir {
+            typed = expand_home(&self.sched_default_rec_dir());
+        }
         let typed = std::path::Path::new(&typed);
         self.file_browser = Some(if t.is_folder() {
             crate::ui::file_browser::FileBrowser::open_folder(typed)
@@ -2120,6 +2191,10 @@ impl AppState {
     /// The wheel over the spectrum or the waterfall: move the active VFO
     /// by its step (`dir` notches), onto the step's grid, as SDR++ does.
     pub fn wheel_tune(&mut self, dir: i32) {
+        self.wheel_tune_in(dir, self.tune_mode);
+    }
+
+    fn wheel_tune_in(&mut self, dir: i32, mode: TuneMode) {
         if self.global_editing {
             self.global_editing = false;
             self.center_freq.cancel();
@@ -2128,7 +2203,47 @@ impl AppState {
         let cur = self.radio.active().frequency_hz as i64;
         let next = ((cur + step * dir as i64) as f64 / step as f64).round() as i64 * step;
         let (lo, hi) = self.freq_band();
-        self.tune_active_to((next.max(0) as u64).clamp(lo, hi));
+        self.tune_active_in((next.max(0) as u64).clamp(lo, hi), mode);
+    }
+
+    /// The wheel over the spectrum or the waterfall (spec 59.5). `tune`
+    /// (Shift or Alt held) tunes the active VFO by its step, the spectrum
+    /// staying unless the VFO would leave it. The plain wheel moves the
+    /// spectrum by that step: in Pan every VFO moves with it, in Free they
+    /// keep their frequencies. In Center, with the active VFO in the middle,
+    /// both tune it and the spectrum follows; off the middle (a secondary
+    /// VFO) Center works as Free.
+    pub fn wheel_plot(&mut self, dir: i32, tune: bool) {
+        let centered = self.radio.active().frequency_hz == self.center_hz();
+        match self.tune_mode {
+            TuneMode::Center if centered => self.wheel_tune_in(dir, TuneMode::Center),
+            _ if tune => self.wheel_tune_in(dir, TuneMode::Free),
+            TuneMode::Pan => self.wheel_pan(dir, true),
+            _ => self.wheel_pan(dir, false),
+        }
+    }
+
+    /// Move the spectrum (the source's center) by the active VFO's step;
+    /// `carry`: every VFO moves by the same amount (Pan), else they keep
+    /// their frequencies (`user_center_moved`).
+    fn wheel_pan(&mut self, dir: i32, carry: bool) {
+        if self.global_editing {
+            self.global_editing = false;
+            self.center_freq.cancel();
+        }
+        let step = self.radio.active().step_hz().max(1) as i64;
+        let old = self.center_hz();
+        let (lo, hi) = self.center_band();
+        let new = (old as i64 + step * dir as i64).clamp(lo as i64, hi as i64) as u64;
+        if new == old {
+            return;
+        }
+        self.center_freq.retune(new);
+        if carry {
+            self.radio.shift_all(new as i64 - old as i64);
+        } else {
+            self.user_center_moved(old, new);
+        }
     }
 
     /// The user moved the center from `old` to `new`: the VFOs follow
@@ -2489,6 +2604,12 @@ impl AppState {
                     Ok(())
                 }
             }
+            PromptTarget::SchedRecDir => {
+                if let Some(ed) = &mut self.sched_editor {
+                    ed.rec_dir = name.trim().to_string();
+                }
+                Ok(())
+            }
             PromptTarget::VfoSetting(i) => self.radio.set_setting_text(i as usize, name.trim()),
             PromptTarget::NetServer => {
                 self.set_network_server(name.trim());
@@ -2516,7 +2637,8 @@ impl AppState {
             | PromptTarget::DscLocation
             | PromptTarget::DscApiKey
             | PromptTarget::DscEndpoint
-            | PromptTarget::DscSave) => self.dsc_prompt_confirm(t, &name),
+            | PromptTarget::DscSave
+            | PromptTarget::DscWatch) => self.dsc_prompt_confirm(t, &name),
             t @ (PromptTarget::HfdlSearch
             | PromptTarget::HfdlLocation
             | PromptTarget::HfdlSave
@@ -2526,6 +2648,13 @@ impl AppState {
             | PromptTarget::HfdlAircraftFile
             | PromptTarget::HfdlAirlinesFile
             | PromptTarget::HfdlAirportsFile) => self.hfdl_prompt_confirm(t, &name),
+            t @ (PromptTarget::AleSearch
+            | PromptTarget::AleSave
+            | PromptTarget::AleWatch
+            | PromptTarget::AleAddOwn
+            | PromptTarget::AleOwnChannel
+            | PromptTarget::AleLocation
+            | PromptTarget::AleDay) => self.ale_prompt_confirm(t, &name),
             t @ (PromptTarget::NavtexSearch
             | PromptTarget::NavtexLocation
             | PromptTarget::NavtexSave) => self.navtex_prompt_confirm(t, &name),
@@ -2715,14 +2844,18 @@ impl AppState {
     }
 
     /// Move the active VFO to `hz`. Center mode re-centers the source on it;
-    /// Free mode moves only the VFO while its channel fits the span, else
-    /// retunes the source SDR++-style (`normal_tuning_center`). Other VFOs
-    /// keep their frequencies (spec 37.2).
+    /// Free (and Pan) mode moves only the VFO while its channel fits the
+    /// span, else retunes the source SDR++-style (`normal_tuning_center`).
+    /// Other VFOs keep their frequencies (spec 37.2).
     pub fn tune_active_to(&mut self, hz: u64) {
+        self.tune_active_in(hz, self.tune_mode);
+    }
+
+    fn tune_active_in(&mut self, hz: u64, mode: TuneMode) {
         let center = self.center_hz();
-        let target = match self.tune_mode {
+        let target = match mode {
             TuneMode::Center => hz,
-            TuneMode::Free => crate::vfo::model::normal_tuning_center(
+            TuneMode::Pan | TuneMode::Free => crate::vfo::model::normal_tuning_center(
                 center as f64,
                 self.display_span_hz(),
                 self.radio.active().bandwidth_hz,
@@ -2817,6 +2950,7 @@ impl AppState {
             device_args: self.source.local_device_args(),
             source_kind: self.source.kind,
             file_path: self.source.file.path.clone(),
+            file_position: self.file_position(),
             source_devices,
             decimation: self.source.decimation(),
             recordings_dir: Some(self.rec_dir.clone()),
@@ -2950,6 +3084,7 @@ impl AppState {
             if self.source.file.path.is_none() {
                 self.source.file.path = Some(p.to_string());
             }
+            self.restore_file_position(cfg.file_position.as_ref());
         }
         self.bookmarks.apply_view_config(&cfg.bookmarks);
         self.work_area = cfg.work_area;
@@ -3257,16 +3392,17 @@ mod tests {
     }
 
     #[test]
-    fn add_vfo_is_refused_at_four() {
+    fn add_vfo_is_refused_at_the_limit() {
+        use crate::vfo::radio::MAX_VFOS;
         let mut s = AppState::default();
-        for _ in 0..3 {
+        for _ in 1..MAX_VFOS {
             s.open_add_vfo();
             s.prompt_confirm();
         }
-        assert_eq!(s.radio.vfos().len(), 4);
+        assert_eq!(s.radio.vfos().len(), MAX_VFOS);
         s.open_add_vfo();
         assert!(s.prompt.is_none());
-        assert!(s.popup.as_ref().unwrap().title.contains("At most 4"));
+        assert!(s.popup.as_ref().unwrap().title.contains("At most 12"));
     }
 
     #[test]
@@ -3895,11 +4031,15 @@ mod tests {
         s.page_fkey(18);
         assert_eq!(s.radio.active().name, "DSC 4 (2)");
         // refused at the limit
+        let max = crate::vfo::radio::MAX_VFOS;
+        while s.radio.vfos().len() < max {
+            s.page_fkey(18);
+        }
         s.page_fkey(18);
-        assert_eq!(s.radio.vfos().len(), 4);
+        assert_eq!(s.radio.vfos().len(), max);
         assert_eq!(
             s.popup.as_ref().map(|p| p.title.as_str()),
-            Some("At most 4 VFOs: remove one first")
+            Some("At most 12 VFOs: remove one first")
         );
     }
 
@@ -3911,7 +4051,7 @@ mod tests {
         l.bookmarks.push(Bookmark {
             name: "NAVTEX 518".into(),
             frequency_hz: 156_525_000,
-            vfo_type: "ALE".into(),
+            vfo_type: "STANAG".into(),
             ..Bookmark::default()
         });
         s.bookmarks.replace_store(BookmarkStore {
@@ -4089,7 +4229,7 @@ mod tests {
     }
 
     #[test]
-    fn mode_field_opens_popup_listing_all_modes() {
+    fn the_mode_radio_buttons_open_no_popup() {
         use crate::ui::nav::Focus;
         use crate::vfo::model::Mode;
         use crate::vfo::radio::RadioField;
@@ -4099,44 +4239,54 @@ mod tests {
         assert_eq!(s.radio.field(), RadioField::Type);
         s.radio.field_next();
         assert_eq!(s.radio.field(), RadioField::MODE);
+        assert!(s.radio.is_radio(RadioField::MODE), "Mode is radio buttons");
         s.open_popup_for_focus();
-        let p = s.popup.as_ref().expect("mode popup opened");
-        assert_eq!(p.items.len(), Mode::ALL.len(), "lists every mode");
-        assert_eq!(p.items[0], "NFM");
-        assert_eq!(p.cursor, 0, "opens on current mode (NFM)");
+        assert!(s.popup.is_none(), "every mode is on screen: no picker");
+        assert_eq!(s.radio.active().mode, Mode::Nfm);
+    }
+
+    /// The AM AGC row: a choice with a picker, under Mode in AM.
+    fn on_am_agc() -> AppState {
+        use crate::ui::nav::Focus;
+        use crate::vfo::radio::RadioField;
+        let mut s = AppState::with_mock_source();
+        s.nav.focus = Focus::Radio;
+        s.radio.pick_radio(0, 2); // AM
+        s.radio.select_field(RadioField::AM_AGC);
+        assert_eq!(s.radio.field(), RadioField::AM_AGC);
+        assert!(!s.radio.is_radio(RadioField::AM_AGC));
+        s
     }
 
     #[test]
-    fn popup_confirm_applies_selected_mode() {
-        use crate::ui::nav::Focus;
-        use crate::vfo::model::Mode;
-        let mut s = AppState::with_mock_source();
-        s.nav.focus = Focus::Radio;
-        s.radio.field_next(); // Type
-        s.radio.field_next(); // Mode
+    fn popup_confirm_applies_the_selected_choice() {
+        use crate::vfo::model::AmAgcMode;
+        let mut s = on_am_agc();
+        assert_eq!(s.radio.active().am_agc, AmAgcMode::Audio);
         s.open_popup_for_focus();
-        s.popup_down(); // WFM
-        s.popup_down(); // AM
+        let p = s.popup.as_ref().expect("AM AGC popup opened");
+        assert_eq!(p.items, ["Off", "Audio", "Carrier"]);
+        assert_eq!(p.cursor, 1, "opens on the current choice");
+        s.popup_down(); // Carrier
         s.popup_confirm();
         assert!(s.popup.is_none(), "popup closes on confirm");
-        assert_eq!(s.radio.active().mode, Mode::Am, "selected mode applied");
+        assert_eq!(s.radio.active().am_agc, AmAgcMode::Carrier);
     }
 
     #[test]
-    fn popup_cancel_leaves_mode_unchanged() {
-        use crate::ui::nav::Focus;
-        use crate::vfo::model::Mode;
-        let mut s = AppState::with_mock_source();
-        s.nav.focus = Focus::Radio;
-        s.radio.field_next(); // Type
-        s.radio.field_next(); // Mode
-        let before = s.radio.active().mode;
-        assert_eq!(before, Mode::Nfm);
+    fn popup_cancel_leaves_the_choice_unchanged() {
+        use crate::vfo::model::AmAgcMode;
+        let mut s = on_am_agc();
         s.open_popup_for_focus();
+        assert!(s.popup.is_some());
         s.popup_down();
         s.popup_cancel();
         assert!(s.popup.is_none(), "popup closes on cancel");
-        assert_eq!(s.radio.active().mode, before, "mode unchanged on cancel");
+        assert_eq!(
+            s.radio.active().am_agc,
+            AmAgcMode::Audio,
+            "unchanged on cancel"
+        );
     }
 
     #[test]
@@ -4147,7 +4297,11 @@ mod tests {
         s.toggle_waterfall();
         assert!(!s.waterfall_on);
         s.toggle_tune_mode();
+        assert_eq!(s.tune_mode, TuneMode::Pan);
+        s.toggle_tune_mode();
         assert_eq!(s.tune_mode, TuneMode::Free);
+        s.toggle_tune_mode();
+        assert_eq!(s.tune_mode, TuneMode::Center, "a cycle");
         s.toggle_run();
         assert_eq!(s.run, RunState::Running);
     }
@@ -4314,18 +4468,23 @@ mod tests {
     }
 
     #[test]
-    fn at_most_four_vfos_are_loaded_master_first() {
+    fn at_most_max_vfos_are_loaded_master_first() {
+        use crate::vfo::radio::MAX_VFOS;
         let mut cfg = AppState::with_mock_source().to_config();
         let m = cfg.vfo["Master"].clone();
-        for (i, n) in ["E", "D", "C", "B"].iter().enumerate() {
+        // one more than fits, in reverse order: the last by order is left out
+        let names: Vec<String> = (0..MAX_VFOS).map(|i| format!("V{i:02}")).collect();
+        for (i, n) in names.iter().rev().enumerate() {
             let mut e = m.clone();
-            e.order = 10 - i as u32;
-            cfg.vfo.insert((*n).to_string(), e);
+            e.order = 100 - i as u32;
+            cfg.vfo.insert(n.clone(), e);
         }
         let mut s = AppState::with_mock_source();
         s.apply_config(&cfg);
-        let names: Vec<&str> = s.radio.vfos().iter().map(|v| v.name.as_str()).collect();
-        assert_eq!(names, ["Master", "B", "C", "D"]);
+        let got: Vec<&str> = s.radio.vfos().iter().map(|v| v.name.as_str()).collect();
+        let mut want = vec!["Master"];
+        want.extend(names[..MAX_VFOS - 1].iter().map(String::as_str));
+        assert_eq!(got, want);
     }
 
     #[test]
@@ -4728,6 +4887,10 @@ mod tests {
         s.press_file_button(FileButton::Rewind);
         assert_eq!(s.source.file.position, 0);
         assert_eq!(s.source.file.pending_seek, Some(0));
+        s.press_file_button(FileButton::Fwd(4));
+        assert_eq!(s.source.file.position, 8_000, "5 min forward clamps");
+        s.press_file_button(FileButton::Back(4));
+        assert_eq!(s.source.file.position, 0, "5 min back");
         s.run = RunState::Stopped;
         s.press_file_button(FileButton::StartStop);
         assert_eq!(s.run, RunState::Running);
@@ -4818,6 +4981,48 @@ mod tests {
         u.apply_config(&back);
         assert!(u.source.file.error.is_some());
         assert_eq!(u.source.file.path.as_deref(), p.to_str());
+    }
+
+    #[test]
+    fn file_position_persists_with_its_file_only() {
+        let p = temp_iq_wav("resume", "r_7000000Hz.wav", "");
+        let q = p.with_file_name("other_7000000Hz.wav");
+        std::fs::copy(&p, &q).unwrap();
+        let mut s = AppState::with_mock_source();
+        s.toggle_source_kind();
+        s.load_file(p.to_str().unwrap()).unwrap();
+        assert_eq!(s.to_config().file_position, None, "nothing at the start");
+        s.source.file.position = 5_000;
+        let cfg = s.to_config();
+        let text = toml::to_string(&cfg).unwrap();
+        let back: crate::config::Config = toml::from_str(&text).unwrap();
+        assert_eq!(
+            back.file_position,
+            Some(crate::config::FilePosition {
+                path: p.to_str().unwrap().to_string(),
+                frame: 5_000,
+            })
+        );
+        let mut t = AppState::with_mock_source();
+        t.apply_config(&back);
+        assert_eq!(t.source.file.position, 5_000, "restored on startup");
+        assert_eq!(t.source.file.pending_seek, None);
+        // Another file starts at 0 and drops the saved position.
+        t.load_file(q.to_str().unwrap()).unwrap();
+        assert_eq!(t.source.file.position, 0);
+        assert_eq!(t.to_config().file_position, None);
+        // A position saved for another file is not applied.
+        let mut other = back.clone();
+        other.file_path = q.to_str().map(String::from);
+        let mut u = AppState::with_mock_source();
+        u.apply_config(&other);
+        assert_eq!(u.source.file.position, 0);
+        // A saved position past the end clamps to it.
+        let mut far = back.clone();
+        far.file_position.as_mut().unwrap().frame = 1_000_000;
+        let mut v = AppState::with_mock_source();
+        v.apply_config(&far);
+        assert_eq!(v.source.file.position, 8_000);
     }
 
     #[test]

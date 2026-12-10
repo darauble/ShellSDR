@@ -195,6 +195,9 @@ pub struct Job {
     /// moves only when the bookmark's channel does not fit the span.
     pub center: bool,
     pub center_hz: Option<u64>,
+    /// A Record job's recordings folder (0.5.4-b, spec 57); empty: the
+    /// folder of the VFO's type (`Dir:`). Older files lack it: empty.
+    pub rec_dir: String,
 }
 
 impl Default for Job {
@@ -215,6 +218,7 @@ impl Default for Job {
             vfo: MASTER.to_string(),
             center: true,
             center_hz: None,
+            rec_dir: String::new(),
         }
     }
 }

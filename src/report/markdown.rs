@@ -87,6 +87,20 @@ pub fn day_report(profile: &str, day: &str, p: &Period, events: &[Event], clock:
     if let Some(n) = p.max_of(keys::NAVTEX_STATIONS) {
         md += &format!("| NAVTEX stations received | {n} | |\n");
     }
+    if g(keys::ALE_CALLS) + gf(keys::ALE_CALLS) > 0 {
+        md += &format!(
+            "| ALE calls (soundings {}, AMD {}, LQA {}) | {} | {} |\n",
+            g(keys::ALE_SOUNDINGS),
+            g(keys::ALE_AMD),
+            g(keys::ALE_LQA),
+            g(keys::ALE_CALLS),
+            gf(keys::ALE_CALLS)
+        );
+    }
+    if let Some(n) = p.max_of(keys::ALE_STATIONS) {
+        let ch = p.max_of(keys::ALE_CHANNELS).unwrap_or(0);
+        md += &format!("| ALE stations heard | {n} (on {ch} channels) | |\n");
+    }
     md += &format!(
         "| FAX pictures | {} | {} |\n",
         g(keys::FAX_PICTURES),

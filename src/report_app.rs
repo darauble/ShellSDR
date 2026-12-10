@@ -54,6 +54,7 @@ pub enum ReportSetting {
     HookDsc,
     HookHfdl,
     HookNavtex,
+    HookAle,
     HookHealth,
     HookTest,
     /// The phone status page (spec 49.10): the switch, the address, the
@@ -65,7 +66,7 @@ pub enum ReportSetting {
 }
 
 impl ReportSetting {
-    pub const ALL: [ReportSetting; 17] = [
+    pub const ALL: [ReportSetting; 18] = [
         ReportSetting::Folder,
         ReportSetting::LocalTime,
         ReportSetting::KeepDays,
@@ -77,6 +78,7 @@ impl ReportSetting {
         ReportSetting::HookDsc,
         ReportSetting::HookHfdl,
         ReportSetting::HookNavtex,
+        ReportSetting::HookAle,
         ReportSetting::HookHealth,
         ReportSetting::HookTest,
         ReportSetting::StatusPage,
@@ -94,6 +96,7 @@ impl ReportSetting {
                 | ReportSetting::HookDsc
                 | ReportSetting::HookHfdl
                 | ReportSetting::HookNavtex
+                | ReportSetting::HookAle
                 | ReportSetting::HookHealth
                 | ReportSetting::StatusPage
         )
@@ -147,6 +150,7 @@ impl Show {
             Show::Category(C::Navtex),
             Show::Category(C::Fax),
             Show::Category(C::Digital),
+            Show::Category(C::Ale),
             Show::Category(C::Health),
         ];
         let i = order.iter().position(|s| *s == self).unwrap_or(0);
@@ -281,7 +285,7 @@ pub fn job_runs(events: &[&crate::report::model::Event], name: &str) -> Vec<JobR
 /// NAVTEX is not one: a station sends for a few minutes every four hours,
 /// and an HF channel stays quiet for hours.
 fn decodes(vfo_type: &str) -> bool {
-    matches!(vfo_type, "DSC" | "HFDL" | "FAX" | "Digital")
+    matches!(vfo_type, "DSC" | "HFDL" | "FAX" | "Digital" | "ALE")
 }
 
 /// The median of a spectrum frame, dB.
@@ -306,6 +310,21 @@ fn severity_name(s: crate::dsc::message::Severity) -> &'static str {
         Severity::Safety => "safety",
         Severity::Routine => "routine",
     }
+}
+
+/// How a DSC call counts in the Report: its severity (none for a distress
+/// or urgency call whose ECC failed: it is not counted as one), whether it
+/// counts as garbled (errors, or such a failed ECC), and whether it raises
+/// a Warning event (distress or urgency with a good ECC only).
+fn dsc_call_counts(c: &crate::dsc::service::ReportedCall) -> (Option<&'static str>, bool, bool) {
+    let sev = severity_name(c.severity);
+    let serious = matches!(sev, "distress" | "urgency");
+    let unconfirmed = serious && !c.ecc_ok;
+    (
+        (!unconfirmed).then_some(sev),
+        c.garbled || unconfirmed,
+        serious && c.ecc_ok,
+    )
 }
 
 fn mb(bytes: u64) -> String {
@@ -515,20 +534,24 @@ impl AppState {
             self.report_event(level, Category::Hfdl, format!("{tag}{text}"), None);
         }
         self.report_navtex();
+        self.report_ale();
         let calls = self
             .dsc
             .as_mut()
             .map(|d| d.take_reported())
             .unwrap_or_default();
         for c in calls {
-            let sev = severity_name(c.severity);
+            let (severity, garbled, alert) = dsc_call_counts(&c);
             self.note_decoded(1);
             self.report_output(keys::DSC_MESSAGES, 1);
-            self.report_output(&format!("{}{sev}", keys::DSC_SEVERITY), 1);
-            if c.garbled {
+            if let Some(sev) = severity {
+                self.report_output(&format!("{}{sev}", keys::DSC_SEVERITY), 1);
+            }
+            if garbled {
                 self.report_output(keys::DSC_GARBLED, 1);
             }
-            if matches!(sev, "distress" | "urgency") {
+            let sev = severity_name(c.severity);
+            if alert {
                 self.report_event(
                     Level::Warning,
                     Category::Dsc,
@@ -728,6 +751,41 @@ impl AppState {
                 format!("{tag}{text}"),
                 None,
             );
+        }
+    }
+
+    fn report_ale(&mut self) {
+        let n = self
+            .ale
+            .as_mut()
+            .map(|s| s.take_reported())
+            .unwrap_or_default();
+        self.report_ale_counts(n);
+    }
+
+    /// Count what the ALE service accepted (also its last calls when the
+    /// last ALE VFO goes): the counters, the addresses and channels heard
+    /// (live only), and a log line for each watched address heard and each
+    /// AMD text (spec 60.7).
+    pub fn report_ale_counts(&mut self, n: crate::ale::service::Reported) {
+        self.note_decoded(n.calls);
+        self.report_output(keys::ALE_CALLS, n.calls);
+        self.report_output(keys::ALE_SOUNDINGS, n.soundings);
+        self.report_output(keys::ALE_AMD, n.amd);
+        self.report_output(keys::ALE_LQA, n.lqa);
+        if self.source.kind != crate::source::model::SourceKind::File
+            && let Some(r) = &mut self.report
+        {
+            let (now, off) = (now_unix(), self.utc_offset_min);
+            let st: Vec<String> = n.stations.into_iter().collect();
+            let ch: Vec<String> = n.channels.into_iter().collect();
+            use crate::report::seen::SeenKind;
+            r.seen(now, off, SeenKind::AleStation, &st);
+            r.seen(now, off, SeenKind::AleChannel, &ch);
+        }
+        for (text, hz) in n.events {
+            let tag = self.vfo_tag_near(crate::vfo::types::ALE, hz);
+            self.report_event(Level::Info, Category::Ale, format!("{tag}{text}"), None);
         }
     }
 
@@ -1088,6 +1146,7 @@ impl AppState {
             | ReportSetting::HookDsc
             | ReportSetting::HookHfdl
             | ReportSetting::HookNavtex
+            | ReportSetting::HookAle
             | ReportSetting::HookHealth => {
                 let c = &mut self.report_config;
                 let b = match row {
@@ -1096,6 +1155,7 @@ impl AppState {
                     ReportSetting::HookDsc => &mut c.hook_dsc,
                     ReportSetting::HookHfdl => &mut c.hook_hfdl,
                     ReportSetting::HookNavtex => &mut c.hook_navtex,
+                    ReportSetting::HookAle => &mut c.hook_ale,
                     _ => &mut c.hook_health,
                 };
                 *b = !*b;
@@ -1202,6 +1262,7 @@ impl AppState {
             r.config.hook_dsc = c.hook_dsc;
             r.config.hook_hfdl = c.hook_hfdl;
             r.config.hook_navtex = c.hook_navtex;
+            r.config.hook_ale = c.hook_ale;
             r.config.hook_health = c.hook_health;
         }
     }
@@ -1431,6 +1492,45 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dsc_distress_and_urgency_count_only_with_a_good_ecc() {
+        use crate::dsc::message::Severity;
+        use crate::dsc::service::ReportedCall;
+        let call = |severity, ecc_ok| ReportedCall {
+            severity,
+            garbled: false,
+            ecc_ok,
+            from: "002570000".into(),
+            channel: "2187.5 kHz".into(),
+        };
+        assert_eq!(
+            dsc_call_counts(&call(Severity::Distress, true)),
+            (Some("distress"), false, true)
+        );
+        assert_eq!(
+            dsc_call_counts(&call(Severity::Urgency, true)),
+            (Some("urgency"), false, true)
+        );
+        // a failed ECC: not a distress or urgency, no event, garbled
+        assert_eq!(
+            dsc_call_counts(&call(Severity::Distress, false)),
+            (None, true, false)
+        );
+        assert_eq!(
+            dsc_call_counts(&call(Severity::Urgency, false)),
+            (None, true, false)
+        );
+        // other severities count as before
+        assert_eq!(
+            dsc_call_counts(&call(Severity::Routine, false)),
+            (Some("routine"), false, false)
+        );
+        assert_eq!(
+            dsc_call_counts(&call(Severity::Safety, true)),
+            (Some("safety"), false, false)
+        );
+    }
     use crate::report::ReportConfig;
 
     fn state_with_report(name: &str) -> (AppState, std::path::PathBuf) {
@@ -1578,6 +1678,45 @@ mod tests {
         assert!(
             r.config.hook_filter().wants(e),
             "on NAVTEX D is on by default"
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn ale_calls_are_counted_with_their_stations_and_watch_in_the_log() {
+        let (mut s, d) = state_with_report("ale");
+        let n = crate::ale::service::Reported {
+            calls: 5,
+            soundings: 3,
+            amd: 1,
+            lqa: 1,
+            stations: ["PLA".to_string(), "SL3ZXB".to_string()].into(),
+            channels: ["11226.0".to_string()].into(),
+            events: vec![
+                ("AMD from PLA on 11226.0 kHz: QRV".into(), 11_226_000),
+                ("WATCH 13:02  PLA heard on 11226.0 kHz".into(), 11_226_000),
+            ],
+        };
+        s.report_ale_counts(n);
+        let r = s.report.as_ref().unwrap();
+        let day = r.doc().day(r.today_key()).unwrap();
+        assert_eq!(day.get(keys::ALE_CALLS), 5);
+        assert_eq!(day.get(keys::ALE_SOUNDINGS), 3);
+        assert_eq!(day.get(keys::ALE_AMD), 1);
+        assert_eq!(day.get(keys::ALE_LQA), 1);
+        assert_eq!(day.max_of(keys::ALE_STATIONS), Some(2));
+        assert_eq!(day.max_of(keys::ALE_CHANNELS), Some(1));
+        assert_eq!(day.hourly[keys::ALE_CALLS].iter().sum::<u64>(), 5);
+        let ev = r.today();
+        let (amd, watch) = (&ev[ev.len() - 2], &ev[ev.len() - 1]);
+        assert_eq!((amd.level, amd.category), (Level::Info, Category::Ale));
+        assert!(
+            !r.config.hook_filter().wants(amd),
+            "an AMD text is not hooked"
+        );
+        assert!(
+            r.config.hook_filter().wants(watch),
+            "on ALE watch is on by default"
         );
         std::fs::remove_dir_all(d).unwrap();
     }

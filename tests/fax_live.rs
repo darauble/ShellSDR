@@ -239,3 +239,124 @@ fn a_synthetic_fax_is_aligned_straightened_saved_and_recorded() {
     assert_eq!(after.first_line, fax.lines, "freed up to the saved end");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `c` in the view (spec 15.6): the picture being received is dropped up to
+/// now and goes on as a fresh start, its slant measured again from the new
+/// lines, its recording in a new file.
+#[test]
+fn a_cleared_picture_starts_afresh_and_its_slant_is_measured_again() {
+    let Some(lib) = library() else {
+        eprintln!("SKIPPED: libfax.so.1 not found (set SHELLSDR_LIB_DIR)");
+        return;
+    };
+    let rate = 12_000.0;
+    let ppm = -30.0;
+    let mut first = Synth::new(rate, ppm);
+    first.tone(5.0, 300.0); // START
+    first.phasing(30.0);
+    first.chart(120.0);
+    let cut = first.iq.len();
+    first.chart(120.0);
+
+    let dir = std::env::temp_dir().join(format!("shellsdr-fax-clear-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut svc = FaxService::new(
+        lib,
+        Config {
+            lpm: 120,
+            width: 1809,
+            clock_ppm: 0.0,
+        },
+        true,
+        64 << 20,
+    );
+    svc.start_recording(RecNaming {
+        dir: dir.clone(),
+        template: "$y$M$d-$h$m$s-$n-$f-$t".into(),
+        vfo_name: "Test".into(),
+        freq_hz: 3_855_000.0,
+    });
+    let settle = |svc: &mut FaxService| {
+        for _ in 0..300 {
+            svc.tick();
+            if !svc.measuring() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let mut p = FaxProcessor::new(rate, 0.0);
+    let mut feed = |svc: &mut FaxService, iq: &[Complex32]| {
+        for block in iq.chunks(1200) {
+            p.process(block);
+            for item in p.take_data() {
+                let DataItem::FaxAudio { samples, rate } = item else {
+                    panic!("only audio");
+                };
+                svc.push(&samples, rate, 1_763_000_000.0);
+            }
+        }
+    };
+    feed(&mut svc, &first.iq[..cut]);
+    settle(&mut svc);
+    let before = svc.current().unwrap();
+    assert!(
+        matches!(svc.slant_state(&before), SlantState::Found { .. }),
+        "{:?}",
+        svc.slant_state(&before)
+    );
+
+    let dropped = svc.drop_current().unwrap();
+    let after = svc.current().unwrap();
+    assert_eq!(after.id, before.id, "the same picture goes on");
+    assert_eq!(dropped, before.lines - before.first_line);
+    assert_eq!(after.first_line, before.lines, "nothing before the cut");
+    assert_eq!(
+        svc.slant_state(&after),
+        SlantState::Waiting { lines: after.lines },
+        "the slant starts again"
+    );
+
+    feed(&mut svc, &first.iq[cut..]);
+    settle(&mut svc);
+    let end = svc.current().unwrap();
+    assert!(end.lines - end.first_line >= 200, "{end:?}");
+    match svc.slant_state(&end) {
+        SlantState::Found {
+            ppm: found, lines, ..
+        } => {
+            assert!(
+                (found - ppm).abs() < 2.0,
+                "slant {found} ppm, expected {ppm}"
+            );
+            assert!(
+                lines <= end.lines - end.first_line,
+                "measured on the new lines only"
+            );
+        }
+        other => panic!("slant not found again: {other:?}"),
+    }
+    // the marker column is in the middle on the new lines
+    let px = svc.render(end.id, end.lines - 5, 1, 1809, 1).unwrap();
+    let dark = (0..1809 - 14)
+        .min_by_key(|&i| px[i..i + 14].iter().map(|&v| u32::from(v)).sum::<u32>())
+        .unwrap()
+        + 7;
+    assert!(dark.abs_diff(904) <= 6, "marker at {dark}");
+
+    // the recording: the lines before the cut and a new file after it
+    svc.stop_recording();
+    let files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 2, "{files:?}");
+    let heights: Vec<i32> = files.iter().map(|f| png_height(f) as i32).collect();
+    let has = |n: i32| heights.iter().any(|&h| (h - n).abs() <= 2);
+    assert!(
+        has(before.lines - before.first_line),
+        "{heights:?} vs {before:?}"
+    );
+    assert!(has(end.lines - end.first_line), "{heights:?} vs {end:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

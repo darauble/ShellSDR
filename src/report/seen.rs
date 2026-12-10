@@ -1,5 +1,6 @@
 //! Distinct things heard (spec 27): HFDL planes seen and ground stations
-//! received, NAVTEX stations received (spec 34.7). A count of distinct
+//! received, NAVTEX stations received (spec 34.7), ALE addresses and
+//! channels heard (spec 60.7). A count of distinct
 //! things is not a sum, so they are kept apart from the counters: one file per month,
 //! `<profile>_seen_YYYY-MM.json`, each thing with a mask of the days of the
 //! month it was heard on (bit 0 = the 1st). A day's count is the things
@@ -22,10 +23,20 @@ pub enum SeenKind {
     Station,
     /// NAVTEX / SITOR-B stations heard (their name, 0.4.13).
     Navtex,
+    /// 2G ALE addresses heard calling (0.6.0).
+    AleStation,
+    /// 2G ALE channels calls were heard on (kHz, 0.6.0).
+    AleChannel,
 }
 
 impl SeenKind {
-    pub const ALL: [SeenKind; 3] = [SeenKind::Aircraft, SeenKind::Station, SeenKind::Navtex];
+    pub const ALL: [SeenKind; 5] = [
+        SeenKind::Aircraft,
+        SeenKind::Station,
+        SeenKind::Navtex,
+        SeenKind::AleStation,
+        SeenKind::AleChannel,
+    ];
 }
 
 /// One month's file.
@@ -35,6 +46,8 @@ pub struct SeenMonth {
     pub aircraft: BTreeMap<String, u32>,
     pub stations: BTreeMap<String, u32>,
     pub navtex: BTreeMap<String, u32>,
+    pub ale_stations: BTreeMap<String, u32>,
+    pub ale_channels: BTreeMap<String, u32>,
 }
 
 impl SeenMonth {
@@ -43,6 +56,8 @@ impl SeenMonth {
             SeenKind::Aircraft => &self.aircraft,
             SeenKind::Station => &self.stations,
             SeenKind::Navtex => &self.navtex,
+            SeenKind::AleStation => &self.ale_stations,
+            SeenKind::AleChannel => &self.ale_channels,
         }
     }
 
@@ -51,6 +66,8 @@ impl SeenMonth {
             SeenKind::Aircraft => &mut self.aircraft,
             SeenKind::Station => &mut self.stations,
             SeenKind::Navtex => &mut self.navtex,
+            SeenKind::AleStation => &mut self.ale_stations,
+            SeenKind::AleChannel => &mut self.ale_channels,
         }
     }
 
@@ -77,7 +94,7 @@ pub struct Seen {
     month: String,
     cur: SeenMonth,
     dirty: bool,
-    lifetime: [HashSet<String>; 3],
+    lifetime: [HashSet<String>; 5],
 }
 
 fn slot(kind: SeenKind) -> usize {
@@ -85,6 +102,8 @@ fn slot(kind: SeenKind) -> usize {
         SeenKind::Aircraft => 0,
         SeenKind::Station => 1,
         SeenKind::Navtex => 2,
+        SeenKind::AleStation => 3,
+        SeenKind::AleChannel => 4,
     }
 }
 

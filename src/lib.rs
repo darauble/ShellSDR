@@ -1,6 +1,7 @@
 //! ShellSDR library crate: exposes the modules so both the binary and
 //! examples/tests can use them.
 
+pub mod ale;
 pub mod app;
 pub mod arrange_app;
 pub mod bandplan;
@@ -23,6 +24,7 @@ pub mod freq;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod hfdl;
+pub mod ale_app;
 pub mod hfdl_app;
 pub mod mfsk;
 pub mod navtex;
@@ -30,8 +32,10 @@ pub mod navtex_app;
 pub mod network_app;
 pub mod page_app;
 pub mod record;
+pub mod regulars;
 pub mod remote;
 pub mod report;
+pub mod recent_app;
 pub mod report_app;
 pub mod rtty;
 pub mod rtty_app;

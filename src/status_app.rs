@@ -246,7 +246,23 @@ impl AppState {
             "vfos": self.status_vfos(running),
             "schedule": self.status_schedule(now, offset),
             "today": self.status_today(),
+            "recent": self.status_recent(),
         })
+    }
+
+    /// Each decoder's last messages (0.5.14): `[{"cat", "items": [{"time",
+    /// "khz", "text"}]}]`, newest first.
+    fn status_recent(&self) -> Value {
+        self.recent()
+            .into_iter()
+            .map(|(cat, items)| {
+                let items: Vec<Value> = items
+                    .into_iter()
+                    .map(|m| json!({"time": m.utc, "khz": m.khz, "text": m.text}))
+                    .collect();
+                json!({"cat": cat, "items": items})
+            })
+            .collect()
     }
 
     fn status_health(&self, now: i64, running: bool) -> Value {

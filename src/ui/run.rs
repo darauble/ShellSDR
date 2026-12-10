@@ -607,10 +607,80 @@ fn apply_help(state: &mut AppState, action: Action) {
     }
 }
 
+/// A key from the keyboard (local or a viewer's). A plain letter goes
+/// first to the focused Work Area view, so a view's own letter (`c` clears
+/// the Digital and RTTY text) wins over ShellSDR's global meaning of it
+/// (`c` Center / Free); a letter the view does not use keeps its global
+/// meaning. `q` always quits. While a text field captures the keyboard,
+/// letters are text.
+pub fn apply_key(state: &mut AppState, key: KeyEvent) {
+    if state.text_capture() {
+        if let Some(a) = translate_text_key(key) {
+            apply_action(state, a);
+        }
+        return;
+    }
+    if let Some(c) = work_area_letter(state, key)
+        && offer_letter(state, c)
+    {
+        state.apply_pending_freqs();
+        return;
+    }
+    if let Some(a) = translate_key(key) {
+        apply_action(state, a);
+    }
+}
+
+/// The letter of `key` when it is to be offered to the focused Work Area
+/// view first: a plain ASCII letter other than `q`, the view focused and
+/// nothing open over it (help, a popup, its F9 menu, arranging).
+fn work_area_letter(state: &AppState, key: KeyEvent) -> Option<char> {
+    use crate::ui::nav::Focus;
+    let KeyCode::Char(c) = key.code else {
+        return None;
+    };
+    let menu_open = state.dsc_ui.menu.is_some()
+        || state.hfdl_ui.menu.is_some()
+        || state.ale_ui.menu.is_some()
+        || state.navtex_ui.menu.is_some()
+        || state.fax_ui.menu.is_some()
+        || state.digital_ui.menu.is_some()
+        || state.rtty_ui.menu.is_some();
+    (c.is_ascii_alphabetic()
+        && c != 'q'
+        && !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        && state.nav.focus == Focus::WorkArea
+        && state.work_area_view_shown()
+        && state.help.is_none()
+        && !state.popup_open()
+        && state.arrange.is_none()
+        && !menu_open)
+        .then_some(c)
+}
+
+/// Offer `c` to the view on screen; whether it took it.
+fn offer_letter(state: &mut AppState, c: char) -> bool {
+    let a = Action::Char(c);
+    if state.page_shown() {
+        return state.page_key(a);
+    }
+    (state.voice_view_shown() && state.voice_key(a))
+        || (state.dsc_view_shown() && state.dsc_key(a))
+        || (state.hfdl_view_shown() && state.hfdl_key(a))
+        || (state.ale_view_shown() && state.ale_key(a))
+        || (state.navtex_view_shown() && state.navtex_key(a))
+        || (state.fax_view_shown() && state.fax_key(a))
+        || (state.digital_view_shown() && state.digital_key(a))
+        || (state.rtty_view_shown() && state.rtty_key(a))
+}
+
 /// Apply an action to the state; a frequency edited by it tunes at once.
 pub fn apply_action(state: &mut AppState, action: Action) {
     apply_action_inner(state, action);
     state.apply_pending_freqs();
+    state.follow_focus();
 }
 
 fn apply_action_inner(state: &mut AppState, action: Action) {
@@ -758,6 +828,10 @@ fn apply_action_inner(state: &mut AppState, action: Action) {
             state.hfdl_menu_key(action);
             return;
         }
+        if state.ale_ui.menu.is_some() && state.ale_view_shown() {
+            state.ale_menu_key(action);
+            return;
+        }
         if state.navtex_ui.menu.is_some() && state.navtex_view_shown() {
             state.navtex_menu_key(action);
             return;
@@ -787,6 +861,7 @@ fn apply_action_inner(state: &mut AppState, action: Action) {
         if let Action::FKey(n) = action {
             state.dsc_fkey(n);
             state.hfdl_fkey(n);
+            state.ale_fkey(n);
             state.navtex_fkey(n);
             state.fax_fkey(n);
             state.digital_fkey(n);
@@ -797,6 +872,9 @@ fn apply_action_inner(state: &mut AppState, action: Action) {
             return;
         }
         if state.nav.focus == Focus::WorkArea && state.hfdl_view_shown() && state.hfdl_key(action) {
+            return;
+        }
+        if state.nav.focus == Focus::WorkArea && state.ale_view_shown() && state.ale_key(action) {
             return;
         }
         if state.nav.focus == Focus::WorkArea
@@ -1295,6 +1373,7 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
         state.sync_slots();
         state.sync_dsc(wall as i64, check_disk);
         state.sync_hfdl(wall as i64, check_disk);
+        state.sync_ale(wall as i64, check_disk);
         state.sync_navtex(wall as i64, check_disk);
         state.sync_fax(wall as i64);
         state.sync_digital(wall as i64);
@@ -1366,7 +1445,11 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
             state.dsc_ui.meter = None;
             state.dsc_ui.vfo_meters.clear();
         }
-        if state.dsc_take_bell() | state.hfdl_take_bell() | state.navtex_take_bell() {
+        if state.dsc_take_bell()
+            | state.hfdl_take_bell()
+            | state.ale_take_bell()
+            | state.navtex_take_bell()
+        {
             front.bell();
         }
 
@@ -1787,7 +1870,7 @@ fn reconcile_vfo(
     // service (spec 15.4); only a baseband needs a WAV writer.
     let fax_native =
         state.fax_active() && state.radio.active().rec.kinds().contains(&RecKind::Native);
-    let dir = std::path::PathBuf::from(crate::app::expand_home(state.active_rec_dir()));
+    let dir = std::path::PathBuf::from(crate::app::expand_home(state.recording_dir()));
     let was_fax = state.fax.as_ref().is_some_and(|f| f.recording());
     state.fax_record(want && fax_native, &dir);
     if was_fax
@@ -2303,8 +2386,8 @@ mod tests {
         }
         key(&mut s, KeyCode::Enter);
         // Down past Days, Repeat, Tune only, Turn VFO off, Record, Native,
-        // Baseband, Mute, Then to the buttons and Apply.
-        for _ in 0..9 {
+        // Baseband, Folder, Mute, Then to the buttons and Apply.
+        for _ in 0..10 {
             key(&mut s, KeyCode::Down);
         }
         key(&mut s, KeyCode::Enter);
@@ -2320,15 +2403,36 @@ mod tests {
 
     /// Feed a key through the same translation the event loop uses.
     fn key(s: &mut AppState, code: KeyCode) {
-        let k = press(code);
-        let a = if s.text_capture() {
-            translate_text_key(k)
-        } else {
-            translate_key(k)
-        };
-        if let Some(a) = a {
-            apply_action(s, a);
-        }
+        apply_key(s, press(code));
+    }
+
+    #[test]
+    fn a_letter_goes_to_the_focused_view_before_its_global_meaning() {
+        use crate::ui::nav::Focus;
+        let mut s = AppState::default();
+        s.radio.set_type(crate::vfo::types::RTTY);
+        s.vfo_view_visible = true;
+        s.sync_rtty(0);
+        s.nav.set_work_area(true);
+        let mode = s.tune_mode;
+        // focused RTTY view: `c` clears its live text, not Center / Free
+        s.nav.focus = Focus::WorkArea;
+        s.rtty_ui.back = 5;
+        key(&mut s, KeyCode::Char('c'));
+        assert_eq!(s.rtty_ui.back, 0, "cleared");
+        assert_eq!(s.tune_mode, mode, "c did not reach the global key");
+        // a letter the view does not use keeps its global meaning
+        let muted = s.muted;
+        key(&mut s, KeyCode::Char('m'));
+        assert_ne!(s.muted, muted, "m mutes");
+        // elsewhere `c` is Center / Free
+        s.nav.focus = Focus::Radio;
+        key(&mut s, KeyCode::Char('c'));
+        assert_ne!(s.tune_mode, mode);
+        // q always quits
+        s.nav.focus = Focus::WorkArea;
+        key(&mut s, KeyCode::Char('q'));
+        assert!(!s.running, "stopped source: q quits");
     }
 
     #[test]
@@ -2585,7 +2689,7 @@ mod tests {
         apply_action(&mut s, Action::ToggleRun);
         assert_eq!(s.run, RunState::Running);
         apply_action(&mut s, Action::ToggleTuneMode);
-        assert_eq!(s.tune_mode, TuneMode::Free);
+        assert_eq!(s.tune_mode, TuneMode::Pan);
     }
 
     #[test]
@@ -2682,35 +2786,41 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_mode_field_opens_popup_and_confirm_applies() {
+    fn enter_on_the_mode_buttons_does_nothing() {
         use crate::ui::nav::Focus;
         use crate::vfo::model::Mode;
         let mut s = AppState::with_mock_source();
         s.nav.focus = Focus::Radio;
         apply_action(&mut s, Action::Down); // Type
         apply_action(&mut s, Action::Down); // Mode
-        apply_action(&mut s, Action::Enter); // open popup
-        assert!(s.popup_open(), "Enter on Mode opens the popup");
-        apply_action(&mut s, Action::Down); // WFM
-        apply_action(&mut s, Action::Down); // AM
-        apply_action(&mut s, Action::Enter); // confirm
-        assert!(!s.popup_open(), "confirm closes the popup");
-        assert_eq!(s.radio.active().mode, Mode::Am);
+        apply_action(&mut s, Action::Enter);
+        assert!(!s.popup_open(), "no picker: every mode is a button");
+        assert!(!s.radio.is_editing());
+        assert_eq!(s.radio.active().mode, Mode::Nfm);
+        apply_action(&mut s, Action::Left); // wraps to CW
+        assert_eq!(s.radio.active().mode, Mode::Cw);
     }
 
     #[test]
-    fn escape_closes_open_popup_without_applying() {
+    fn enter_on_a_choice_opens_its_popup_and_escape_applies_nothing() {
         use crate::ui::nav::Focus;
-        use crate::vfo::model::Mode;
+        use crate::vfo::model::AmAgcMode;
+        use crate::vfo::radio::RadioField;
         let mut s = AppState::with_mock_source();
         s.nav.focus = Focus::Radio;
-        apply_action(&mut s, Action::Down); // Type
-        apply_action(&mut s, Action::Down); // Mode
+        s.radio.pick_radio(0, 2); // AM
+        s.radio.select_field(RadioField::AM_AGC);
         apply_action(&mut s, Action::Enter); // open
-        apply_action(&mut s, Action::Down); // would be WFM
+        assert!(s.popup_open(), "Enter on AM AGC opens the popup");
+        apply_action(&mut s, Action::Down); // would be Carrier
         apply_action(&mut s, Action::Escape);
         assert!(!s.popup_open(), "escape closes the popup");
-        assert_eq!(s.radio.active().mode, Mode::Nfm, "nothing applied");
+        assert_eq!(s.radio.active().am_agc, AmAgcMode::Audio, "nothing applied");
+        apply_action(&mut s, Action::Enter);
+        apply_action(&mut s, Action::Down); // Carrier
+        apply_action(&mut s, Action::Enter); // confirm
+        assert!(!s.popup_open(), "confirm closes the popup");
+        assert_eq!(s.radio.active().am_agc, AmAgcMode::Carrier);
     }
 
     #[test]

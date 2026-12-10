@@ -165,6 +165,8 @@ fn append_line(path: &Path, line: &str) -> Result<(), String> {
 
 /// The service.
 pub struct NavtexService {
+    /// The Regulars view's counts (SPECIFICATION.md 61).
+    regulars: crate::regulars::RegularsBook,
     dir: PathBuf,
     tz: TimeZone,
     prefs: NavtexPrefs,
@@ -191,6 +193,8 @@ pub struct NavtexService {
     clock: f64,
     sync: bool,
     afc_hz: f32,
+    /// Each VFO's decoder state (in phase, AFC), by VFO name (0.5.14).
+    status: HashMap<String, (bool, f32)>,
     alert: Option<AlertInfo>,
     effects: Effects,
     notifier: fn(&str, &str, bool),
@@ -238,6 +242,12 @@ impl NavtexService {
             });
         let (stations, notes) = Stations::load(&dir);
         let mut s = Self {
+            regulars: {
+                let mut b =
+                    crate::regulars::RegularsBook::new("navtex", super::regulars::sightings);
+                b.utc_hours = true;
+                b
+            },
             dir,
             tz,
             prefs,
@@ -256,6 +266,7 @@ impl NavtexService {
             clock: 0.0,
             sync: false,
             afc_hz: 0.0,
+            status: HashMap::new(),
             alert: None,
             effects: Effects::default(),
             notifier: desktop_notify,
@@ -313,6 +324,7 @@ impl NavtexService {
         }
         self.flush();
         self.dir = dir;
+        self.regulars.reset();
         let (st, notes) = Stations::load(&self.dir);
         self.stations = st;
         for n in notes {
@@ -325,6 +337,34 @@ impl NavtexService {
 
     fn local_date(&self, utc: i64) -> String {
         time::local_date(utc, time::offset_at(&self.tz, utc))
+    }
+
+    /// The Regulars view's counts (SPECIFICATION.md 61).
+    pub fn regulars(&self) -> &crate::regulars::RegularsBook {
+        &self.regulars
+    }
+
+    pub fn regulars_mut(&mut self) -> &mut crate::regulars::RegularsBook {
+        &mut self.regulars
+    }
+
+    /// Keep the Regulars counted while their view is open (the period ends
+    /// today, whichever day the list shows).
+    pub fn tick_regulars(&mut self, now: i64) {
+        self.regulars.poll();
+        self.regulars.set_home(self.location);
+        let today = self.local_date(now);
+        self.regulars.keep_fresh(&self.dir, &today, now);
+    }
+
+    pub fn next_regulars_period(&mut self, now: i64) {
+        let today = self.local_date(now);
+        self.regulars.next_period(&self.dir, &today, now);
+    }
+
+    /// The time zone the days are local to.
+    pub fn tz(&self) -> &TimeZone {
+        &self.tz
     }
 
     /// The local date in view (`YYYY-MM-DD`), and whether it is today.
@@ -489,6 +529,38 @@ impl NavtexService {
     pub fn set_status(&mut self, sync: bool, afc_hz: f32) {
         self.sync = sync;
         self.afc_hz = afc_hz;
+    }
+
+    /// VFO `vfo`'s decoder state (and the last one's for the view).
+    pub fn set_status_of(&mut self, vfo: &str, sync: bool, afc_hz: f32) {
+        self.set_status(sync, afc_hz);
+        self.status.insert(vfo.to_string(), (sync, afc_hz));
+    }
+
+    /// VFO `vfo`'s state: in phase, AFC (not in phase before it decodes).
+    pub fn status_of(&self, vfo: &str) -> (bool, f32) {
+        self.status.get(vfo).copied().unwrap_or((false, 0.0))
+    }
+
+    /// VFO `vfo`'s last characters, as they came (empty before any).
+    pub fn live_of(&self, vfo: &str) -> &str {
+        self.sources
+            .iter()
+            .find(|(n, _, _)| n == vfo)
+            .map_or("", |(_, f, _)| f.live())
+    }
+
+    /// The message VFO `vfo` is receiving: (id, body so far).
+    pub fn receiving_of(&self, vfo: &str) -> Option<(&str, &str)> {
+        self.sources
+            .iter()
+            .find(|(n, _, _)| n == vfo)
+            .and_then(|(_, f, _)| f.receiving())
+    }
+
+    /// How many VFOs have sent text.
+    pub fn source_count(&self) -> usize {
+        self.sources.len()
     }
 
     pub fn sync(&self) -> bool {
@@ -859,6 +931,11 @@ impl NavtexService {
 
     pub fn row(&self, r: usize) -> Option<&Entry> {
         self.rows.get(r).map(|&i| &self.entries[i])
+    }
+
+    /// Every entry of the day in view, filters or not, in time order.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
     }
 
     /// The entry index of row `r` (for `received_times`).
@@ -1292,6 +1369,28 @@ mod tests {
         // the live text marks each VFO's run
         assert!(s.live().contains("[East 518.0] "), "{}", s.live());
         assert!(s.live().contains("[Local 490.0] "));
+    }
+
+    #[test]
+    fn each_vfo_has_its_own_live_text_and_state() {
+        let (_t, mut s) = svc("live-of");
+        let o490 = Origin {
+            khz: 490.0,
+            src: "NAVTEX 490.0 kHz".into(),
+            file: None,
+        };
+        s.receive_from("East", "ZCZC UA12\nTALLINN", NOW as f64, o518());
+        s.receive_from("Local", "LOCAL NEWS", NOW as f64, o490);
+        s.set_status_of("East", true, 3.0);
+        s.set_status_of("Local", false, -2.0);
+        assert_eq!(s.live_of("East"), "ZCZC UA12\nTALLINN");
+        assert_eq!(s.live_of("Local"), "LOCAL NEWS");
+        assert_eq!(s.live_of("Other"), "");
+        assert_eq!(s.receiving_of("East").map(|r| r.0), Some("UA12"));
+        assert_eq!(s.receiving_of("Local"), None);
+        assert_eq!(s.status_of("East"), (true, 3.0));
+        assert_eq!(s.status_of("Local"), (false, -2.0));
+        assert_eq!(s.source_count(), 2);
     }
 
     #[test]

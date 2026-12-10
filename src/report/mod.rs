@@ -41,6 +41,8 @@ pub struct ReportConfig {
     pub hook_hfdl: bool,
     /// NAVTEX search and rescue messages (0.4.13).
     pub hook_navtex: bool,
+    /// A watched ALE address heard (0.6.0).
+    pub hook_ale: bool,
     pub hook_health: bool,
     /// The phone status page (spec 49.10): served by a child process
     /// while on, at `status_listen`, for `status_token` (empty: made when
@@ -64,6 +66,7 @@ impl Default for ReportConfig {
             hook_dsc: true,
             hook_hfdl: true,
             hook_navtex: true,
+            hook_ale: true,
             hook_health: true,
             status_page: false,
             status_listen: crate::status::DEFAULT_LISTEN.to_string(),
@@ -80,6 +83,7 @@ impl ReportConfig {
             dsc: self.hook_dsc,
             hfdl: self.hook_hfdl,
             navtex: self.hook_navtex,
+            ale: self.hook_ale,
             health: self.hook_health,
         }
     }
@@ -393,6 +397,8 @@ impl Report {
                 SeenKind::Aircraft => keys::HFDL_AIRCRAFT,
                 SeenKind::Station => keys::HFDL_STATIONS,
                 SeenKind::Navtex => keys::NAVTEX_STATIONS,
+                SeenKind::AleStation => keys::ALE_STATIONS,
+                SeenKind::AleChannel => keys::ALE_CHANNELS,
             };
             let (day, month) = (
                 self.seen.day_count(kind, &at.day),
@@ -411,6 +417,8 @@ impl Report {
             (keys::HFDL_AIRCRAFT, SeenKind::Aircraft),
             (keys::HFDL_STATIONS, SeenKind::Station),
             (keys::NAVTEX_STATIONS, SeenKind::Navtex),
+            (keys::ALE_STATIONS, SeenKind::AleStation),
+            (keys::ALE_CHANNELS, SeenKind::AleChannel),
         ] {
             let n = self.seen.lifetime_count(kind);
             if n > 0 {

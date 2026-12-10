@@ -135,6 +135,21 @@ pub fn detail_lines(state: &AppState, width: usize) -> Vec<(String, bool)> {
     let Some(svc) = state.navtex.as_ref() else {
         return Vec::new();
     };
+    if state.navtex_ui.regulars {
+        let Some(fields) = crate::navtex_app::regular_detail_fields(svc) else {
+            return Vec::new();
+        };
+        let label_w = fields
+            .iter()
+            .map(|(l, _)| l.chars().count())
+            .max()
+            .unwrap_or(0);
+        return fields
+            .iter()
+            .flat_map(|(l, v)| hard_wrap(&format!("{l:label_w$} : {v}"), width))
+            .map(|x| (x, false))
+            .collect();
+    }
     let (Some(fields), Some(e)) = (svc.detail_fields(), svc.selected_entry()) else {
         return Vec::new();
     };
@@ -208,7 +223,7 @@ pub fn render_navtex_view(
     let l = layout_for(area, state);
     render_menu_bar(frame, l.menu, state, theme, hits);
     render_status(frame, l.status, state, svc, theme);
-    render_live(frame, l.live, svc, theme);
+    render_live(frame, l.live, state, svc, theme);
     if let Some(a) = svc.alert() {
         let text = format!(" {}  [a: acknowledge] ", a.summary);
         frame.render_widget(
@@ -222,7 +237,33 @@ pub fn render_navtex_view(
         );
         hits.push(l.banner, HitTarget::NavtexBanner);
     }
-    render_list(frame, l.list, state, svc, theme, hits);
+    if state.navtex_ui.regulars {
+        let cols = crate::ui::regulars_view::Columns {
+            id_head: "ID/KHZ",
+            id_w: 8,
+            what: "stations",
+            who: &crate::navtex_app::regular_who,
+            watched: &|_| false,
+            hint: " Enter: their messages  s: sort  n: new/gone  p: period  g: messages ",
+        };
+        let focused =
+            state.nav.focus == Focus::WorkArea && state.navtex_ui.part == NavtexPart::List;
+        crate::ui::regulars_view::render_list(
+            frame,
+            l.list,
+            svc.regulars(),
+            &cols,
+            svc.tz(),
+            state.navtex_ui.reg_top,
+            focused,
+            theme,
+            hits,
+            HitTarget::NavtexList,
+            HitTarget::NavtexRow,
+        );
+    } else {
+        render_list(frame, l.list, state, svc, theme, hits);
+    }
     if !l.detail.is_empty() {
         render_detail(frame, l.detail, state, theme, hits);
     }
@@ -282,9 +323,10 @@ fn render_status(frame: &mut Frame, r: Rect, state: &AppState, svc: &NavtexServi
         return;
     }
     let live = state.run == RunState::Running;
+    let (sync, afc) = svc.status_of(&state.radio.active().name);
     let mode = if !live {
         Span::styled(" Stopped ", theme.text_style().add_modifier(Modifier::BOLD))
-    } else if svc.sync() {
+    } else if sync {
         Span::styled(
             " IN PHASE ",
             Style::default()
@@ -312,7 +354,7 @@ fn render_status(frame: &mut Frame, r: Rect, state: &AppState, svc: &NavtexServi
     let (day, today) = svc.day();
     let text = format!(
         " AFC {:+.0} Hz  {}: {} received, {} shown{}{}",
-        svc.afc_hz(),
+        afc,
         if today { "today" } else { day },
         svc.total(),
         svc.len(),
@@ -337,14 +379,19 @@ fn render_status(frame: &mut Frame, r: Rect, state: &AppState, svc: &NavtexServi
     );
 }
 
-fn render_live(frame: &mut Frame, r: Rect, svc: &NavtexService, theme: &Theme) {
+/// The active VFO's live text; its name and frequency in the title (two
+/// NAVTEX VFOs share the list, not the live text; 0.5.14).
+fn render_live(frame: &mut Frame, r: Rect, state: &AppState, svc: &NavtexService, theme: &Theme) {
     if r.height < 3 {
         return;
     }
-    let title = match svc.receiving() {
-        Some((id, _)) => format!(" Live: receiving ZCZC {id} "),
-        None => " Live ".to_string(),
+    let v = state.radio.active();
+    let whose = format!("{} {:.1} kHz", v.name, v.frequency_hz as f64 / 1000.0);
+    let title = match svc.receiving_of(&v.name) {
+        Some((id, _)) => format!(" Live: {whose}, receiving ZCZC {id} "),
+        None => format!(" Live: {whose} "),
     };
+    let text = svc.live_of(&v.name);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.border_style(false))
@@ -354,7 +401,7 @@ fn render_live(frame: &mut Frame, r: Rect, svc: &NavtexService, theme: &Theme) {
     if inner.is_empty() {
         return;
     }
-    let lines = hard_wrap(svc.live(), inner.width as usize);
+    let lines = hard_wrap(text, inner.width as usize);
     // the newest lines, the last one maybe still growing
     let mut lines: Vec<&String> = lines.iter().collect();
     while lines.len() > 1 && lines.last().is_some_and(|l| l.is_empty()) {
@@ -366,7 +413,7 @@ fn render_live(frame: &mut Frame, r: Rect, svc: &NavtexService, theme: &Theme) {
         .skip(lines.len().saturating_sub(rows))
         .map(|l| Line::from(Span::styled((*l).clone(), theme.text_style())))
         .collect();
-    if shown.is_empty() || svc.live().trim().is_empty() {
+    if shown.is_empty() || text.trim().is_empty() {
         frame.render_widget(
             Paragraph::new("(nothing received yet)").style(theme.dim_style()),
             inner,
@@ -519,7 +566,11 @@ fn render_detail(frame: &mut Frame, r: Rect, state: &AppState, theme: &Theme, hi
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.border_style(focused))
-        .title(" Message ");
+        .title(if state.navtex_ui.regulars {
+            " Regular details "
+        } else {
+            " Message "
+        });
     let inner = block.inner(r);
     frame.render_widget(block, r);
     hits.push(r, HitTarget::NavtexDetail);

@@ -15,6 +15,7 @@ pub mod message;
 pub mod notify;
 pub mod presentation;
 pub mod record;
+pub mod regulars;
 pub mod service;
 pub mod settings;
 pub mod stations;

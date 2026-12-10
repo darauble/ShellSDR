@@ -109,17 +109,29 @@ pub fn layout(area: Rect, detail_open: bool, banner: bool, channel_rows: usize) 
 /// The layout for the current state.
 pub fn layout_for(area: Rect, state: &AppState) -> HfdlLayout {
     let (banner, n) = match &state.hfdl {
-        Some(s) => (s.alert().is_some(), s.channels().len()),
+        Some(s) => (
+            s.alert().is_some(),
+            s.channels_of(&state.radio.active().name).count(),
+        ),
         None => (false, 0),
     };
-    let open =
-        state.hfdl_ui.detail_open && state.hfdl.as_ref().is_some_and(|s| s.tab == Tab::Messages);
+    let open = state.hfdl_ui.detail_open
+        && state
+            .hfdl
+            .as_ref()
+            .is_some_and(|s| matches!(s.tab, Tab::Messages | Tab::Regulars));
     layout(area, open, banner, n.div_ceil(2))
 }
 
 /// The detail text's lines wrapped to `width`.
 pub fn detail_lines(state: &AppState, width: usize) -> Vec<(String, bool)> {
-    let Some(fields) = state.hfdl.as_ref().and_then(|s| s.detail_fields()) else {
+    let Some(fields) = state.hfdl.as_ref().and_then(|s| {
+        if s.tab == Tab::Regulars {
+            crate::hfdl_app::regular_detail_fields(s)
+        } else {
+            s.detail_fields()
+        }
+    }) else {
         return Vec::new();
     };
     let label_w = fields
@@ -254,6 +266,7 @@ pub fn render_hfdl_view(
         Tab::Messages => render_messages(frame, l.list, state, svc, theme, hits),
         Tab::Aircraft => render_aircraft(frame, l.list, state, svc, theme, hits),
         Tab::Stations => render_stations(frame, l.list, state, svc, theme, hits),
+        Tab::Regulars => render_regulars(frame, l.list, state, svc, theme, hits),
     }
     if !l.detail.is_empty() {
         render_detail(frame, l.detail, state, theme, hits);
@@ -332,9 +345,9 @@ fn render_status(frame: &mut Frame, r: Rect, state: &AppState, svc: &HfdlService
         Span::styled(" Stopped ", theme.text_style().add_modifier(Modifier::BOLD))
     };
     let now = svc.clock(now_utc());
-    let ch = svc.channels();
-    let decoding = ch
-        .values()
+    let decoding = svc
+        .channels_of(&state.radio.active().name)
+        .map(|(_, c)| c)
         .filter(|c| live && c.state(now) == ChannelState::Decoding)
         .count();
     let p = svc.prefs();
@@ -342,7 +355,7 @@ fn render_status(frame: &mut Frame, r: Rect, state: &AppState, svc: &HfdlService
     let text = format!(
         " msgs: {}  channels: {} ({decoding} decoding)  aircraft: {}  alerts: {}  [{}] hide link  [{}] hide joined{}",
         svc.total(),
-        ch.len(),
+        svc.channels_of(&state.radio.active().name).count(),
         svc.aircraft_count(),
         svc.alerts_count(),
         flag(p.filter_link),
@@ -369,14 +382,16 @@ fn render_channels(frame: &mut Frame, r: Rect, state: &AppState, svc: &HfdlServi
     if r.height < 3 {
         return;
     }
+    // the active VFO's channels, named (two HFDL VFOs share the list)
+    let vfo = &state.radio.active().name;
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(theme.border_style(false));
+        .border_style(theme.border_style(false))
+        .title(format!(" Channels: {vfo} "));
     let inner = block.inner(r);
     let live = state.run == RunState::Running;
     let now = svc.clock(now_utc());
-    let mut chans: Vec<(&u32, &crate::hfdl::service::ChannelInfo)> =
-        svc.channels().iter().collect();
+    let mut chans: Vec<(&u32, &crate::hfdl::service::ChannelInfo)> = svc.channels_of(vfo).collect();
     // decoding, then activity, then the busiest
     let rank = |c: &crate::hfdl::service::ChannelInfo| match c.state(now) {
         ChannelState::Decoding => 0,
@@ -501,6 +516,7 @@ fn render_tabs(frame: &mut Frame, r: Rect, svc: &HfdlService, theme: &Theme, hit
             Tab::Stations,
             format!("Ground stations ({})", crate::hfdl::stations::count()),
         ),
+        (Tab::Regulars, "Regulars".to_string()),
     ];
     let mut spans = vec![Span::raw(" ")];
     let mut x = r.x + 1;
@@ -793,6 +809,55 @@ fn render_aircraft(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+fn render_regulars(
+    frame: &mut Frame,
+    r: Rect,
+    state: &AppState,
+    svc: &HfdlService,
+    theme: &Theme,
+    hits: &mut HitMap,
+) {
+    let ground = svc.regulars().scope() == Some(crate::hfdl::regulars::GROUND);
+    let watched = |g: &crate::regulars::Regular| {
+        !ground
+            && svc
+                .prefs()
+                .watch
+                .iter()
+                .any(|w| w.eq_ignore_ascii_case(g.id()))
+    };
+    let cols = crate::ui::regulars_view::Columns {
+        id_head: if ground { "STATION" } else { "ICAO" },
+        id_w: if ground { 24 } else { 7 },
+        what: if ground {
+            "ground stations"
+        } else {
+            "aircraft"
+        },
+        who: &crate::hfdl_app::regular_who,
+        watched: &watched,
+        hint: if ground {
+            " g: aircraft  Enter: messages  s: sort  n: new/gone  p: period  r: messages "
+        } else {
+            " g: ground stations  Enter: messages  F4: watch  s: sort  n: new/gone  p: period "
+        },
+    };
+    let focused = state.nav.focus == Focus::WorkArea && state.hfdl_ui.part == HfdlPart::List;
+    crate::ui::regulars_view::render_list(
+        frame,
+        r,
+        svc.regulars(),
+        &cols,
+        svc.tz(),
+        state.hfdl_ui.list_top,
+        focused,
+        theme,
+        hits,
+        HitTarget::HfdlList,
+        HitTarget::HfdlRow,
+    );
+}
+
 fn render_stations(
     frame: &mut Frame,
     r: Rect,
@@ -895,7 +960,13 @@ fn render_detail(frame: &mut Frame, r: Rect, state: &AppState, theme: &Theme, hi
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.border_style(focused))
-        .title(" Message details ");
+        .title(
+            if state.hfdl.as_ref().is_some_and(|s| s.tab == Tab::Regulars) {
+                " Regular details "
+            } else {
+                " Message details "
+            },
+        );
     let inner = block.inner(r);
     frame.render_widget(block, r);
     hits.push(r, HitTarget::HfdlDetail);

@@ -1,0 +1,131 @@
+{
+ "name": "HFLink",
+ "what": "Amateur radio ALE channels (HFN, HFL nets), worldwide",
+ "source": "HFLINK worldwide channel matrix V2019MAY09D, http://hflink.com/channels/",
+ "date": "2019-07-15",
+ "sideband": "usb",
+ "channels": [
+  {
+   "khz": 475.5,
+   "label": "00B HFL (EUR HFL)"
+  },
+  {
+   "khz": 1843.0,
+   "label": "01B HFL/HFN (EUR HFL+)"
+  },
+  {
+   "khz": 1909.0,
+   "label": "01D HFL"
+  },
+  {
+   "khz": 1996.0,
+   "label": "01F HFL/HFN (EUR HFN)"
+  },
+  {
+   "khz": 3527.0,
+   "label": "03A HFN"
+  },
+  {
+   "khz": 3596.0,
+   "label": "03D HFN (EUR HFN+)"
+  },
+  {
+   "khz": 3600.5,
+   "label": "03E HFL"
+  },
+  {
+   "khz": 3791.0,
+   "label": "03H HFL (EUR HFL+)"
+  },
+  {
+   "khz": 3996.0,
+   "label": "03L HFL"
+  },
+  {
+   "khz": 5354.5,
+   "label": "05C HFL (EUR HFL+)"
+  },
+  {
+   "khz": 5357.0,
+   "label": "05E HFL (EUR HFL+)"
+  },
+  {
+   "khz": 5371.5,
+   "label": "05G HFL"
+  },
+  {
+   "khz": 7049.5,
+   "label": "07B HFL (EUR HFL)"
+  },
+  {
+   "khz": 7102.0,
+   "label": "07D HFN (EUR HFN+)"
+  },
+  {
+   "khz": 7185.0,
+   "label": "07E HFL (EUR HFL+)"
+  },
+  {
+   "khz": 7296.0,
+   "label": "07H HFL"
+  },
+  {
+   "khz": 10131.0,
+   "label": "10B HFL (EUR HFL)"
+  },
+  {
+   "khz": 10145.5,
+   "label": "10D HFN (EUR HFN+)"
+  },
+  {
+   "khz": 14109.0,
+   "label": "14B HFN (EUR HFN+)"
+  },
+  {
+   "khz": 14346.0,
+   "label": "14E HFL (EUR HFL+)"
+  },
+  {
+   "khz": 18106.0,
+   "label": "18A HFN (EUR HFN+)"
+  },
+  {
+   "khz": 18117.5,
+   "label": "18D HFL (EUR HFL+)"
+  },
+  {
+   "khz": 21096.0,
+   "label": "21B HFN (EUR HFN)"
+  },
+  {
+   "khz": 21432.5,
+   "label": "21E HFL (EUR HFL)"
+  },
+  {
+   "khz": 24926.0,
+   "label": "24B HFN (EUR HFN)"
+  },
+  {
+   "khz": 24932.0,
+   "label": "24C HFL (EUR HFL)"
+  },
+  {
+   "khz": 28146.0,
+   "label": "28B HFN (EUR HFN+)"
+  },
+  {
+   "khz": 28312.5,
+   "label": "28D HFL (EUR HFL+)"
+  },
+  {
+   "khz": 50162.5,
+   "label": "50B HFL (EUR HFL)"
+  },
+  {
+   "khz": 70162.5,
+   "label": "70B HFL (EUR HFL)"
+  }
+ ],
+ "stations": [],
+ "note": "Amateur addresses are call signs (HFLink's call sign to ALE address standard); a + after a net in EUR marks a channel to scan in Europe."
+}

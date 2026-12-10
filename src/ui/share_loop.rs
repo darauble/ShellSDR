@@ -293,4 +293,5 @@ pub fn modal_open(s: &AppState) -> bool {
         || s.fax_ui.menu.is_some()
         || s.digital_ui.menu.is_some()
         || s.rtty_ui.menu.is_some()
+        || s.ale_ui.menu.is_some()
 }

@@ -368,9 +368,9 @@ mod tests {
         let am = Bookmark::voice("x", 1, VoiceSettings::for_mode(Mode::Am));
         assert!(details_label(&am).contains("10 kHz"));
         let dsc = Bookmark {
-            vfo_type: "ALE".into(),
+            vfo_type: "STANAG".into(),
             ..Bookmark::default()
         };
-        assert_eq!(details_label(&dsc), "?ALE  all day");
+        assert_eq!(details_label(&dsc), "?STANAG  all day");
     }
 }

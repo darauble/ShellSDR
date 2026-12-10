@@ -192,7 +192,8 @@ impl VfoType for VoiceType {
             "vfo_type": VOICE,
             "fields": [
                 {"key": "mode", "label": "Mode", "kind": "choice", "default": "Nfm",
-                 "bookmark": true, "options": options(&Mode::ALL, Mode::label)},
+                 "bookmark": true, "options": options(&Mode::ALL, Mode::label),
+                 "radio_columns": 3},
                 {"key": "bandwidth_hz", "label": "Bandwidth", "kind": "number",
                  "default": d.bandwidth_hz, "min": v.mode.min_bandwidth(),
                  "max": MAX_BANDWIDTH_HZ, "step": v.mode.bandwidth_step(), "unit": "Hz",

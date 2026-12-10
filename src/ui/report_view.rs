@@ -90,6 +90,11 @@ pub fn work_lines(p: &Period) -> Vec<String> {
         };
         v.push(format!(" NAVTEX  {nav:>4} msgs{extra}"));
     }
+    let ale = p.get(keys::ALE_CALLS);
+    if ale > 0 {
+        let st = p.max_of(keys::ALE_STATIONS).unwrap_or(0);
+        v.push(format!(" ALE     {ale:>4} calls, {st} stations"));
+    }
     let fax = p.get(keys::FAX_PICTURES);
     if fax > 0 {
         v.push(format!(" FAX     {fax:>4} pictures"));

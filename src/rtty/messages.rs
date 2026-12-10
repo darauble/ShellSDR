@@ -274,6 +274,8 @@ pub struct Log {
     /// The last station line made: its key (row, start, text length,
     /// location) and the line.
     station_cache: std::cell::RefCell<Option<(StationKey, String)>>,
+    /// The Regulars view's counts (SPECIFICATION.md 61).
+    regulars: crate::regulars::RegularsBook,
 }
 
 type StationKey = (usize, i64, usize, Option<(i64, i64)>);
@@ -297,6 +299,11 @@ impl Log {
             written: (0, 0),
             stations: Stations::builtin(),
             station_cache: Default::default(),
+            regulars: {
+                let mut b = crate::regulars::RegularsBook::new("rtty", super::regulars::sightings);
+                b.utc_hours = true;
+                b
+            },
         };
         l.load_stations();
         l.load();
@@ -384,9 +391,57 @@ impl Log {
         time::local_date(t, time::offset_at(&self.tz, t))
     }
 
+    /// The Regulars view's counts (SPECIFICATION.md 61).
+    pub fn regulars(&self) -> &crate::regulars::RegularsBook {
+        &self.regulars
+    }
+
+    pub fn regulars_mut(&mut self) -> &mut crate::regulars::RegularsBook {
+        &mut self.regulars
+    }
+
+    /// Keep the Regulars counted while their view is open (the period ends
+    /// today, whichever day the list shows).
+    pub fn tick_regulars(&mut self, now: i64, home: Option<(f64, f64)>) {
+        self.regulars.poll();
+        self.regulars.set_home(home);
+        let today = self.date(now);
+        self.regulars.keep_fresh(&self.dir, &today, now);
+    }
+
+    pub fn next_regulars_period(&mut self, now: i64) {
+        let today = self.date(now);
+        self.regulars.next_period(&self.dir, &today, now);
+    }
+
+    /// The time zone the days are local to.
+    pub fn tz(&self) -> &TimeZone {
+        &self.tz
+    }
+
+    /// Show the day of `utc` and select the entry that started then
+    /// (the Regulars' Enter).
+    pub fn show_entry_at(&mut self, utc: i64) {
+        let Some(cur) = time::parse_iso_utc(&format!("{}T12:00:00Z", self.day)) else {
+            return;
+        };
+        let Some(want) = time::parse_iso_utc(&format!("{}T12:00:00Z", self.date(utc))) else {
+            return;
+        };
+        let days = (want - cur).div_euclid(86_400);
+        if days != 0 {
+            self.step_day(days);
+        }
+        if let Some(i) = self.entries.iter().position(|e| e.start == utc) {
+            self.follow = false;
+            self.select(i);
+        }
+    }
+
     /// Another folder: the day in view is read from it.
     pub fn set_dir(&mut self, dir: PathBuf) {
         self.dir = dir;
+        self.regulars.reset();
         self.load_stations();
         self.load();
     }
@@ -631,6 +686,11 @@ impl Log {
 
     pub fn len(&self) -> usize {
         self.entries.len() + self.open_rows().len()
+    }
+
+    /// The closed entries (the first rows).
+    pub fn closed(&self) -> usize {
+        self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {

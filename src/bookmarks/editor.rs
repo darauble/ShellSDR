@@ -845,12 +845,12 @@ mod tests {
         let bm = Bookmark {
             name: "NAVTEX 518".into(),
             frequency_hz: 156_525_000,
-            vfo_type: "ALE".into(),
+            vfo_type: "STANAG".into(),
             settings: json!({"channel": 70}).as_object().unwrap().clone(),
             ..Bookmark::default()
         };
         let mut e = BookmarkEditor::new(&bm, Some((0, 0)), 0, vec!["Ships".into()]);
-        assert_eq!(e.type_label(), "?ALE");
+        assert_eq!(e.type_label(), "?STANAG");
         assert!(
             !e.visible_fields()
                 .iter()
@@ -858,7 +858,7 @@ mod tests {
         );
         e.select_field(EditorField::Type);
         e.enter();
-        assert_eq!(e.vfo_type, "ALE", "cannot be changed");
+        assert_eq!(e.vfo_type, "STANAG", "cannot be changed");
         e.select_field(EditorField::Name);
         e.begin_text_edit(EditorField::Name);
         type_str(&mut e, "Ch 70");

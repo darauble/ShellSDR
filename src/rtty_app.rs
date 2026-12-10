@@ -35,6 +35,11 @@ pub enum RttyCmd {
     Mode,
     PrevDay,
     NextDay,
+    /// The Regulars list, its order, filter and period (SPECIFICATION.md 61).
+    Regulars,
+    RegularsSort,
+    RegularsShow,
+    RegularsPeriod,
 }
 
 /// The function-key bar, left to right.
@@ -72,6 +77,10 @@ pub const MENUS: [(&str, &[MenuItem]); 4] = [
             item("Save the text", "F2", RttyCmd::Save),
             item("Follow the newest", "End", RttyCmd::Follow),
             item("Clear the live text", "c", RttyCmd::Clear),
+            item("Regulars / Messages", "r", RttyCmd::Regulars),
+            item("Regulars: sort", "s", RttyCmd::RegularsSort),
+            item("Regulars: all/new/gone", "n", RttyCmd::RegularsShow),
+            item("Regulars: period", "p", RttyCmd::RegularsPeriod),
         ],
     ),
     (
@@ -110,6 +119,8 @@ pub enum RttyMode {
     Messages,
     /// Everything received since the VFO became RTTY, as it comes.
     Live,
+    /// The stations heard on many days (SPECIFICATION.md 61).
+    Regulars,
 }
 
 /// The part of the Messages view the keys move (Tab switches).
@@ -209,8 +220,13 @@ impl AppState {
     /// The once a second look at today's day file: what another program
     /// (DSQrust) appended shows, as in NAVTEX's list.
     pub fn follow_rtty_log(&mut self, now: i64) {
+        let regulars = self.rtty_ui.mode == RttyMode::Regulars && self.rtty_view_shown();
+        let home = self.location;
         if let Some(l) = self.rtty_log.as_mut() {
             l.follow_disk(now);
+            if regulars {
+                l.tick_regulars(now, home);
+            }
         }
     }
 
@@ -384,6 +400,11 @@ impl AppState {
             RttyCmd::Menu => self.rtty_ui.menu = Some((0, 0)),
             RttyCmd::Follow => match self.rtty_ui.mode {
                 RttyMode::Live => self.rtty_ui.back = 0,
+                RttyMode::Regulars => {
+                    if let Some(l) = self.rtty_log.as_mut() {
+                        l.regulars_mut().last();
+                    }
+                }
                 RttyMode::Messages => {
                     if let Some(l) = self.rtty_log.as_mut() {
                         l.set_follow(true);
@@ -394,8 +415,30 @@ impl AppState {
             RttyCmd::Mode => {
                 self.rtty_ui.mode = match self.rtty_ui.mode {
                     RttyMode::Messages => RttyMode::Live,
-                    RttyMode::Live => RttyMode::Messages,
+                    RttyMode::Live | RttyMode::Regulars => RttyMode::Messages,
                 };
+            }
+            RttyCmd::Regulars => {
+                if self.rtty_ui.mode == RttyMode::Regulars {
+                    self.rtty_ui.mode = RttyMode::Messages;
+                } else {
+                    self.rtty_ui.mode = RttyMode::Regulars;
+                    self.rtty_ui.part = RttyPart::List;
+                    let (now, home) = (self.now_secs as i64, self.location);
+                    if let Some(l) = self.rtty_log.as_mut() {
+                        l.tick_regulars(now, home);
+                    }
+                }
+            }
+            RttyCmd::RegularsSort | RttyCmd::RegularsShow | RttyCmd::RegularsPeriod => {
+                let now = self.now_secs as i64;
+                if let Some(l) = self.rtty_log.as_mut() {
+                    match cmd {
+                        RttyCmd::RegularsSort => l.regulars_mut().next_sort(),
+                        RttyCmd::RegularsShow => l.regulars_mut().next_show(),
+                        _ => l.next_regulars_period(now),
+                    }
+                }
             }
             RttyCmd::PrevDay | RttyCmd::NextDay => {
                 if let Some(l) = self.rtty_log.as_mut() {
@@ -508,6 +551,7 @@ impl AppState {
             RttyCmd::Follow => Some(match self.rtty_ui.mode {
                 RttyMode::Live => self.rtty_ui.back == 0,
                 RttyMode::Messages => self.rtty_log.as_ref().is_some_and(Log::follow),
+                RttyMode::Regulars => return None,
             }),
             _ => None,
         }
@@ -546,6 +590,46 @@ impl AppState {
         use crate::ui::run::Action;
         if self.rtty.is_none() {
             return false;
+        }
+        if action == Action::Char('r') {
+            self.rtty_command(RttyCmd::Regulars);
+            return true;
+        }
+        if self.rtty_ui.mode == RttyMode::Regulars && !matches!(action, Action::Char('v' | 'c')) {
+            let cmd = match action {
+                Action::Char('s') => Some(RttyCmd::RegularsSort),
+                Action::Char('n') => Some(RttyCmd::RegularsShow),
+                Action::Char('p') => Some(RttyCmd::RegularsPeriod),
+                _ => None,
+            };
+            if let Some(cmd) = cmd {
+                self.rtty_command(cmd);
+                return true;
+            }
+            let page = self.rtty_ui.list_rows.get().max(2) as isize - 1;
+            let Some(l) = self.rtty_log.as_mut() else {
+                return false;
+            };
+            let book = l.regulars_mut();
+            match action {
+                Action::Up => book.move_by(-1),
+                Action::Down => book.move_by(1),
+                Action::PageUp => book.move_by(-page),
+                Action::PageDown => book.move_by(page),
+                Action::Home => book.first(),
+                Action::End => book.last(),
+                Action::Escape => book.clear_filters(),
+                Action::Enter => {
+                    // their messages: the entry they were last heard in
+                    if let Some(t) = book.selected().map(|g| g.last) {
+                        l.show_entry_at(t);
+                        self.rtty_ui.mode = RttyMode::Messages;
+                        self.rtty_ui.detail_top = 0;
+                    }
+                }
+                _ => return false,
+            }
+            return true;
         }
         match action {
             Action::Char('v') => {
@@ -741,6 +825,62 @@ mod tests {
         assert!(!s.rtty_log.as_ref().unwrap().follow());
         assert!(s.rtty_key(Action::Char('v')));
         assert_eq!(s.rtty_ui.mode, RttyMode::Live);
+        // the Regulars: DDK2 by its call, DDH7 by its frequency
+        s.rtty_log.as_mut().unwrap().flush();
+        s.now_secs = t0 as u64 + 8;
+        assert!(s.rtty_key(Action::Char('r')));
+        assert_eq!(s.rtty_ui.mode, RttyMode::Regulars);
+        s.rtty_log.as_mut().unwrap().regulars_mut().wait();
+        let b = s.rtty_log.as_ref().unwrap().regulars();
+        let mut calls: Vec<&str> = (0..b.len()).map(|i| b.row(i).unwrap().id()).collect();
+        calls.sort();
+        assert_eq!(calls, ["DDH7", "DDK2"]);
+        assert!(s.rtty_key(Action::Char('s')), "s sorts here");
+        assert!(s.rtty_key(Action::Home));
+        let first = s
+            .rtty_log
+            .as_ref()
+            .unwrap()
+            .regulars()
+            .selected()
+            .unwrap()
+            .last;
+        let d = crate::ui::rtty_view::regular_detail_fields(s.rtty_log.as_ref().unwrap()).unwrap();
+        assert!(
+            d.iter().any(|(l, v)| l == "Hours" && v.ends_with("UTC")),
+            "{d:?}"
+        );
+        {
+            s.switch_work_tab();
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 46)).unwrap();
+            term.draw(|f| {
+                crate::ui::render::render_with_hits(f, &s);
+            })
+            .unwrap();
+            let b = term.backend().buffer().clone();
+            let all: String = (0..46)
+                .map(|y| {
+                    (0..150)
+                        .map(|x| b[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                        + "\n"
+                })
+                .collect();
+            if std::env::var("SHOW_DRAW").is_ok() {
+                eprintln!("{all}");
+            }
+            assert!(
+                all.contains("Regulars: 2 stations in 30 days")
+                    || all.contains("Regulars: 1 station in 30 days"),
+                "{all}"
+            );
+            assert!(all.contains("Regular details"), "{all}");
+        }
+        assert!(s.rtty_key(Action::Enter), "the entry last heard");
+        assert_eq!(s.rtty_ui.mode, RttyMode::Messages);
+        let l = s.rtty_log.as_ref().unwrap();
+        assert_eq!(l.row(l.selected().unwrap()).unwrap().start, first);
         // another type: the session goes, the open text is closed
         s.rtty_receive(vec![text("RYRYRYRYRYRYRYRYRYRYRYRY\n")], t0 + 9.0);
         s.radio.set_type(crate::vfo::types::VOICE);

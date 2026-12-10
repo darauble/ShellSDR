@@ -65,6 +65,15 @@ pub struct Field {
     /// Shown only while each named field holds one of the listed values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible_if: Option<BTreeMap<String, Vec<Value>>>,
+    /// A choice shown in the VFO panel as radio buttons, this many to a
+    /// row, all options at once (0.5.10-b, spec 59.7); 0 = the usual
+    /// `Label: value` row with a picker. The bookmark editor ignores it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub radio_columns: u8,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 /// A type's settings schema, computed for its current settings (ranges and
@@ -106,6 +115,24 @@ impl Field {
                 .iter()
                 .all(|(k, vals)| settings.get(k).is_some_and(|v| vals.contains(v)))
         })
+    }
+
+    /// The radio-button options and how many go to a row, when the field
+    /// is a choice shown as radio buttons.
+    pub fn radio_options(&self) -> Option<(&[ChoiceOption], usize)> {
+        match &self.kind {
+            FieldKind::Choice { options } if self.radio_columns > 0 && !options.is_empty() => {
+                Some((options, self.radio_columns as usize))
+            }
+            _ => None,
+        }
+    }
+
+    /// The rows the field takes in the VFO panel: one, or one per row of
+    /// radio buttons.
+    pub fn panel_rows(&self) -> u16 {
+        self.radio_options()
+            .map_or(1, |(o, cols)| o.len().div_ceil(cols) as u16)
     }
 
     /// The value in `settings`, or the default.

@@ -201,6 +201,10 @@ pub struct Vfo {
     /// The job this VFO was made for (`VFO: (own)`, spec 37.7): runtime
     /// only, never saved; it goes when the job's occurrence ends.
     pub job: Option<u64>,
+    /// The recordings folder of the scheduled job recording on it (spec
+    /// 57): runtime only, set when the job starts recording, gone when the
+    /// recording stops.
+    pub rec_dir: Option<String>,
 }
 
 impl Vfo {
@@ -225,6 +229,7 @@ impl Vfo {
             vfo_type: crate::vfo::types::VOICE.to_string(),
             stash: Default::default(),
             job: None,
+            rec_dir: None,
         }
     }
 
@@ -559,6 +564,7 @@ impl Vfo {
             vfo_type: crate::vfo::types::VOICE.to_string(),
             stash: Default::default(),
             job: None,
+            rec_dir: None,
         }
     }
 }

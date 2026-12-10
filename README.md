@@ -1,20 +1,21 @@
 # ShellSDR
 
-A terminal (TUI) software-defined-radio receiver and recorder for Linux, optimized to run on an old **Raspberry Pi 3** (1 GB RAM). It talks to SDR hardware through **SoapySDR** (primary target: an **SDRplay RSPduo**), demodulates audio (**NFM/WFM/AM/DSB/USB/LSB/CW**), decodes maritime **DSC**, aircraft **HFDL** (ACARS, CPDLC, ADS-C), **weather fax**, **MFSK** text with pictures (RSID) and **DRM** (Digital Radio Mondiale) broadcasts, shows a power spectrum and waterfall, keeps bookmarks, records audio and baseband to WAV (also on a schedule), and plays back **SDR++/ShellSDR** baseband WAV files (baseband files have metadata saved in the RIFF Comment section). The UI is keyboard-first: every action has a visible control. Up to four VFOs run at once inside the received band, each of any type, each decoding and recording on its own. A running ShellSDR can be shared and used from another machine, also from Windows with the **ShellSDR Client**.
+A terminal (TUI) software-defined-radio receiver and recorder for Linux, optimized to run on an old **Raspberry Pi 3** (1 GB RAM). It talks to SDR hardware through **SoapySDR** (primary target: an **SDRplay RSPduo**), demodulates audio (**NFM/WFM/AM/DSB/USB/LSB/CW**), decodes maritime **DSC** and **NAVTEX**, aircraft **HFDL** (ACARS, CPDLC, ADS-C), **2G ALE** on every channel in the band at once, **RTTY**, **weather fax**, **MFSK** text with pictures (RSID) and **DRM** (Digital Radio Mondiale) broadcasts, shows a power spectrum and waterfall, keeps bookmarks, records audio and baseband to WAV (also on a schedule), and plays back **SDR++/ShellSDR** baseband WAV files (baseband files have metadata saved in the RIFF Comment section). The UI is keyboard-first: every action has a visible control. Up to twelve VFOs run at once inside the received band, each of any type, each decoding and recording on its own. A running ShellSDR can be shared and used from another machine, also from Windows with the **ShellSDR Client**.
 
 ## At a glance
 - **A whole receiver station in a terminal:** spectrum, waterfall, band plan, bookmarks, the EiBi broadcast schedule, recording, a scheduler and a daily report. It runs over SSH, in tmux or on a Pi without a desktop, and is driven from the keyboard (every action also has a clickable control).
-- **Up to four VFOs at once** inside the received band, each of any type, each decoding and recording on its own: for example DSC, NAVTEX, HFDL and a voice channel at the same time from one RSPduo tuner.
-- **Decoders built in, working straight from the IQ:** the DSC, NAVTEX/SITOR-B, RTTY, Digital (MFSK with pictures and RSID), FAX, HFDL and DRM VFOs take their channel directly from the receiver's samples. There is no USB/LSB/AM demodulator in front of them, no virtual audio cable and no second program, and nothing to set except the frequency. Their messages are separated, enriched (station names and distances, ships, aircraft, the ITU NAVTEX stations) and kept in day files.
+- **Up to twelve VFOs at once** inside the received band, each of any type, each decoding and recording on its own: for example DSC, NAVTEX, HFDL and a voice channel at the same time from one RSPduo tuner.
+- **Decoders built in, working straight from the IQ:** the DSC, NAVTEX/SITOR-B, RTTY, Digital (MFSK with pictures and RSID), FAX, HFDL, 2G ALE and DRM VFOs take their channel directly from the receiver's samples. There is no USB/LSB/AM demodulator in front of them, no virtual audio cable and no second program, and nothing to set except the frequency. Their messages are separated, enriched (station names and distances, ships, aircraft, the ITU NAVTEX stations, ALE networks and their stations) and kept in day files.
 - **HFDL across a whole band:** every HFDL channel of a band is decoded at once, each by two demodulators (about 6 % more frames than one).
+- **2G ALE across a whole span:** every known ALE channel inside the VFO's span (up to 64) is decoded at once: soundings, calls, AMD texts and LQA, with who the stations are from the web's network lists, and a watch on an address. One channel costs about 0.6 % of a Pi 3 core.
 - **DRM tuned for weak signals:** the Dream receiver with fixes that keep its lock through short fades.
-- **Made for small single-board computers:** written in Rust and optimised for a Raspberry Pi 3 (1 GB RAM). Decoding from the IQ skips the audio stage, and the channelizer only halves the rate down to each VFO's channel; four VFOs at 2 MHz take about a fifth of one desktop core.
-- **Minimised baseband recording:** besides audio and the full baseband, a VFO can record only its own channel, shifted to the center and reduced to the lowest rate its decoder needs (for example 7.8 kHz for USB instead of 2 MHz). An overnight DSC or HFDL watch then takes megabytes instead of gigabytes. The WAV files carry their frequency in SDR++'s metadata format and play back in ShellSDR with the VFO restored.
-- **Unattended operation:** a scheduler (per VFO, named lists of jobs, "then return to" the previous tuning), a report of what was decoded with a midnight summary, an event hook for phone notifications and a read-only status page for your phone.
+- **Made for small single-board computers:** written in Rust and optimised for a Raspberry Pi 3 (1 GB RAM). Decoding from the IQ skips the audio stage, and the channelizer only halves the rate down to each VFO's channel; four VFOs at 2 MHz take about a fifth of one *desktop* core.
+- **Minimised baseband recording:** besides audio and the full baseband, a VFO can record only its own channel, shifted to the center and reduced to the lowest rate its decoder needs (for example 7.8 kHz for USB instead of 2 MHz). An overnight DSC or HFDL watch then takes megabytes instead of gigabytes. The WAV files carry their frequency in metadata and play back in ShellSDR with the VFO restored.
+- **Unattended operation:** a scheduler (per VFO, named lists of jobs, "then return to" the previous tuning), a report of what was decoded with a midnight summary and each decoder's last messages, an event hook for phone notifications and a read-only status page for your phone.
 - **A remote desktop for the radio:** a ShellSDR running unattended in a terminal (on the Pi, in tmux) can be shared. Another ShellSDR, or the **ShellSDR Client on Windows**, then shows its full screen and works it as if sitting at it, with its audio compressed by Opus, while the radio keeps recording and decoding where it is. The window version draws the spectrum, waterfalls and pictures at full pixel resolution. A headless server mode (`--serve`) streams the IQ instead.
 - **Open:** GPL v3 or later, with Debian packages for x86_64 and arm64.
 
-**How it compares** (as found in December 2026): IQ-based DSC, NAVTEX and RTTY demodulators exist in [SDRangel](https://github.com/f4exb/sdrangel/wiki/Channel-Rx-plugins), and SDRangel's [File Sink](https://github.com/f4exb/sdrangel/tree/master/plugins/channelrx/filesink) records a single channel, decimated by at most a factor of two. Multi-mode decoding is otherwise mostly split across separate programs fed with audio ([MultiPSK](https://wiki.radioreference.com/index.php/HF_Software_Decoders), Dream, dumphfdl, fldigi) or done in a web receiver ([OpenWebRX](https://github.com/luarvique/openwebrx)). The terminal SDRs found ([sdrrat](https://github.com/qewer33/sdrrat/wiki), [spectrs](https://codeberg.org/Caigh/spectrs), [sdrtop](https://hackaday.io/project/206911-sdrtop), [TSDR](https://github.com/floens/tsdr)) listen to FM/AM/SSB or measure. I found no other program that combines these HF utility decoders in one terminal receiver with several VFOs, records each channel at its decoder's minimum rate, and can be taken over as a remote desktop while it runs unattended.
+**How it compares** (as found in December 2026): IQ-based DSC, NAVTEX and RTTY demodulators exist in [SDRangel](https://github.com/f4exb/sdrangel/wiki/Channel-Rx-plugins), and SDRangel's [File Sink](https://github.com/f4exb/sdrangel/tree/master/plugins/channelrx/filesink) records a single channel, decimated by at most a factor of two. Multi-mode decoding is otherwise mostly split across separate programs fed with audio ([MultiPSK](https://wiki.radioreference.com/index.php/HF_Software_Decoders), Dream, dumphfdl, fldigi, PC-ALE, LinuxALE) or done in a web receiver ([OpenWebRX](https://github.com/luarvique/openwebrx); KiwiSDR's ALE extension decodes one channel at a time, scanning). The terminal SDRs found ([sdrrat](https://github.com/qewer33/sdrrat/wiki), [spectrs](https://codeberg.org/Caigh/spectrs), [sdrtop](https://hackaday.io/project/206911-sdrtop), [TSDR](https://github.com/floens/tsdr)) listen to FM/AM/SSB or measure. I found no other program that combines these HF utility decoders in one terminal receiver with several VFOs, records each channel at its decoder's minimum rate, and can be taken over as a remote desktop while it runs unattended.
 
 **ShellSDR** (0.1.x) running happily on **RSPDuo** with a separate [DSC Decoder](https://github.com/darauble/DSC-Decoder-Seed) application on a **Raspberry Pi 3** in a [Twin Terminal Multiplexer](https://github.com/cosmos72/twin):
 
@@ -42,7 +43,7 @@ Another view of decoded messages with details (similar to DSC):
 
 HFDL Decoder specification and seed can be found [here](https://github.com/darauble/HFDL-ACARS-Decoder-Seed).
 
-**Several VFOs** (0.4.27-b): up to four VFOs of any type inside the received band, each decoding and recording on its own:
+**Several VFOs** (0.5.0): up to twelve VFOs (four until 0.6.0) of any type inside the received band, each decoding and recording on its own:
 
 ![Four VFOs on one band](screenshots/ShellSDR-Multi-VFO.png)
 
@@ -51,14 +52,19 @@ HFDL Decoder specification and seed can be found [here](https://github.com/darau
 ![DRM view](screenshots/ShellSDR-DRM.png)
 
 
-**NAVTEX** (0.4.13, 0.4.44-b): maritime safety messages with the station that sent them and its distance:
+**NAVTEX** (0.4.13, 0.5.0): maritime safety messages with the station that sent them and its distance:
 
 ![NAVTEX view](screenshots/ShellSDR-NAVTEX.png)
 
 
-**RTTY** (0.4.29-b): fldigi's receiver, messages from ZCZC to NNNN, here a DWD weather bulletin:
+**RTTY** (0.5.0): fldigi's receiver, messages from ZCZC to NNNN, here a DWD weather bulletin:
 
 ![RTTY view](screenshots/ShellSDR-RTTY.png)
+
+
+**2G ALE** (0.6.0): every known ALE channel inside the VFO's span decoded at once: soundings, calls, AMD texts and LQA, who the stations are from lists downloaded from the web (or a built-in seed), their distance, the stations heard day after day, and a watch on an address.
+
+![2G ALE view](screenshots/ShellSDR-ALE.png)
 
 
 **Voice with a notch and the bandplan** (0.4.9, 0.4.14): notch on the channel before the demodulator; the bands drawn under the spectrum:
@@ -68,25 +74,29 @@ HFDL Decoder specification and seed can be found [here](https://github.com/darau
 Multiple notches can be added if there are multiple offending interferences.
 
 
-**The scheduler on several VFOs** (0.4.22-b): jobs on different VFOs at the same time, a timeline lane each (here DSC at 8 MHz and Olympia SVO side by side):
+**The scheduler on several VFOs** (0.5.0): jobs on different VFOs at the same time, a timeline lane each (here DSC at 8 MHz and Olympia SVO side by side):
 
 ![Schedule page](screenshots/ShellSDR-Schedule.png)
 
 Scheduler may tune existing "static" VFOs, configured by user. However, for recording purposes, when it fits into the band, a scheduled job can create "own" VFO on demand and destroy it after the recording is done. This eases configuration and screen clutter.
 
 
-**Stations** (0.4.47-b): the EiBi schedule looked up at the VFO's frequency, with a page to search it and stations displayed in the bookmarks row:
+**Stations** (0.5.0): the EiBi schedule looked up at the VFO's frequency, with a page to search it and stations displayed in the bookmarks row:
 
 ![Stations module and page](screenshots/ShellSDR-Stations.png)
 
 
-**Status on the phone** (0.4.43-b): a *read-only* page served by the running ShellSDR:
+**Status on the phone** (0.5.0, the last messages 0.6.0): a *read-only* page served by the running ShellSDR with a DSC and NAVTEX decoders:
 
-![Phone status page](screenshots/ShellSDR-Phone-Status.png)
+![Phone status page](screenshots/ShellSDR-Phone-Status-1.png)
+
+Another page showing HFDL and 2G ALE status:
+
+![Phone status page](screenshots/ShellSDR-Phone-Status-2.png)
 
 Server configuration is in the **Report** module.
 
-**Your own order of modules** (0.4.50-b): `A` folds every module to its title, the arrows move them:
+**Your own order of modules** (0.5.0): `A` folds every module to its title, the arrows move them:
 
 ![Arranging the modules](screenshots/ShellSDR-Arrange.png)
 
@@ -104,7 +114,7 @@ The remote ShellSDR in the window, with its audio:
 
 
 ## What is new
-**0.5.0:** the **ShellSDR Client for Windows** (and Linux): a window into a sharing ShellSDR with a list of named servers, as a self-contained Windows installer. Every version's changes are in [VERSION_HISTORY.md](VERSION_HISTORY.md).
+**0.6.0:** **2G ALE**, a new VFO type: every known ALE channel in the span decoded at once, calls with who and where, networks and stations from the web lists, watch, the Report. **Regulars** in the DSC, HFDL, NAVTEX and RTTY views: the stations heard day after day. A **DSC watch**. **Last heard**: each decoder's last 5 messages on the Report and the phone page. **Up to twelve VFOs**. Three tuning modes, `[Center]` → `[Pan]` → `[Free]`, with the wheel moving the spectrum. EiBi stations tuned with the right mode or decoder; Voice modes as radio buttons; a folder per scheduled recording. **0.5.0:** **several VFOs** (up to four), each of any type, decoding and recording on its own, with the scheduler running jobs on each; **RTTY**, a new VFO type with messages from ZCZC to NNNN; **Stations**, the EiBi schedule looked up at the VFO's frequency; a **status page for your phone**; NAVTEX stations from the ITU list checked against the text; tuning as in SDR++ (the wheel, the step, zoom); the left panel's modules in any order; and the **ShellSDR Client for Windows** (and Linux): a window into a sharing ShellSDR with a list of named servers, as a self-contained Windows installer. Every version's changes are in [VERSION_HISTORY.md](VERSION_HISTORY.md).
 
 ## Documentation
 - [VERSION_HISTORY.md](VERSION_HISTORY.md): what changed in each version.
@@ -198,7 +208,7 @@ The **RSPduo's** two tuners are used by running two instances, each with its own
 | `../FAX` | [FAX 1.3.0 or newer](https://github.com/darauble/radio_fax_decoder) | `libfax.so.1`, the FAX type |
 | `../DBL-DRM` | [DBL-DRM 1.0.0 or newer](https://github.com/darauble/DBL-DRM) | `libdbldrm.so.1`, the DRM type |
 
-Other places can be given with `FAX_DIR` and `DRM_DIR`. Without one of them the package is still built, with whatever library is already in `assets/lib/<arch>/` (or none, and that type is unavailable).
+Other places can be given with `FAX_DIR` and `DRM_DIR`. Without one of them the package is still built, with whatever library is already in `assets/lib/<arch>/` (or none, and that type is unavailable). The GitHub workflow checks both projects out at the tags named at its top (`FAX_REF`, `DRM_REF`; `v1.3.0` and `v1.0.0` now) and refuses a package without either library.
 
 `tools/dev` compiles **ShellSDR** inside a container built on the oldest supported system, so the binary links against the oldest **glibc**, **libSoapySDR** and **libasound** it has to run with. Only **Docker** is needed on the host. This only compiles: the cross-built **arm64** binary is not run or tested (no **qemu**).
 
@@ -261,4 +271,5 @@ A build run from the checkout's `target/` also finds the type libraries in `asse
 - The fax decoder core comes from OpenCPN's weatherfax plugin via KiwiSDR.
 - The HFDL decoder follows **dumphfdl** and **libacars** by Tomasz Lemiech (szpajder): their message structure and JSON names, the ground-station table and the reference decodes of the test recordings.
 - The DRM type is the **Dream** DRM receiver (Volker Fischer, Alexander Kurpiers, Andrea Russo, Julian Cable, Andrew Murphy, Oliver Haffenden, David Flamand and its other authors; Technische Universität Darmstadt) as fixed and wrapped by **[sdroxide](https://github.com/dividebysandwich/sdroxide)** (dividebysandwich), with **FAAD2** (M. Bakker, Nero AG and contributors) for AAC; all built into DBL-DRM. xHE-AAC is decoded by the **Fraunhofer FDK AAC** library when installed, Opus by **libopus** (Xiph.Org). Thank you.
+- The 2G ALE receiver is written from MIL-STD-188-141B; **LinuxALE** (Charles Brain, Ilkka Toivanen), **gr-ale** (Milen Rangelov) and **KiwiSDR**'s ALE_2G extension (John Seamons) were its references. Its network lists come from **KiwiSDR**'s `ALE_nets.cjson`, **Utility World**'s ALE list and **HFLink**'s channel matrix.
 - **SDR++** for the DSP structure and **tuiner** for the Rust/Ratatui reference.

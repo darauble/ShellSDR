@@ -17,12 +17,11 @@ pub const FILE_MIN_VERSION: &str = "0.2.0";
 /// build cannot read that kind).
 pub const NETWORK_MIN_VERSION: &str = "0.4.0";
 
-/// The `min_version` of a profile with more than one VFO (1.0.0, spec
-/// 37.9): an older build would keep Master and drop the others when it
-/// saves. Until 1.0.0 is released it is this build (a literal "1.0.0" would
-/// make the 0.4.x development builds open their own profile read-only);
-/// step 1.0-11 makes it "1.0.0".
-pub const MULTI_VFO_MIN_VERSION: &str = VERSION;
+/// The `min_version` of a profile with more than one VFO (spec 37.9): an
+/// older build would keep Master and drop the others when it saves. Fixed
+/// at 0.5.0, the release with several VFOs, so a newer build does not make
+/// its files read-only for the builds between.
+pub const MULTI_VFO_MIN_VERSION: &str = "0.5.0";
 
 /// The version assumed for a file without `min_version`.
 pub const LEGACY_VERSION: &str = "0.1.0";

@@ -55,6 +55,15 @@ pub mod keys {
     pub const RTTY_CHARS: &str = "rtty.chars";
     /// RTTY messages (`ZCZC` ... `NNNN`) written (0.4.31).
     pub const RTTY_MESSAGES: &str = "rtty.messages";
+    /// 2G ALE (0.6.0, spec 60.7): every call, of them soundings, AMD
+    /// texts and LQA reports; the addresses heard calling and the channels
+    /// calls came on (maxima: distinct per day and month).
+    pub const ALE_CALLS: &str = "ale.calls";
+    pub const ALE_SOUNDINGS: &str = "ale.soundings";
+    pub const ALE_AMD: &str = "ale.amd";
+    pub const ALE_LQA: &str = "ale.lqa";
+    pub const ALE_STATIONS: &str = "ale.stations";
+    pub const ALE_CHANNELS: &str = "ale.channels";
     pub const REC_FILES: &str = "rec.files";
     pub const REC_BYTES: &str = "rec.bytes";
     pub const SCHED_RUNS: &str = "sched.runs";
@@ -85,10 +94,11 @@ pub const NOISE_MIN_READINGS: u64 = 30;
 pub const NOISE_CHANGE_DB: f64 = 6.0;
 
 /// Counters whose hours are kept for the "Activity by hour" row.
-pub const HOURLY: [&str; 5] = [
+pub const HOURLY: [&str; 6] = [
     keys::DSC_MESSAGES,
     keys::HFDL_MESSAGES,
     keys::NAVTEX_MESSAGES,
+    keys::ALE_CALLS,
     keys::FAX_PICTURES,
     keys::DIGITAL_BYTES,
 ];
@@ -472,11 +482,13 @@ pub enum Category {
     Navtex,
     Fax,
     Digital,
+    /// 2G ALE (0.6.0): watched addresses heard, AMD texts.
+    Ale,
     Health,
 }
 
 impl Category {
-    pub const ALL: [Category; 11] = [
+    pub const ALL: [Category; 12] = [
         Category::App,
         Category::Source,
         Category::User,
@@ -487,6 +499,7 @@ impl Category {
         Category::Navtex,
         Category::Fax,
         Category::Digital,
+        Category::Ale,
         Category::Health,
     ];
 
@@ -502,6 +515,7 @@ impl Category {
             Category::Navtex => "NAVTEX",
             Category::Fax => "FAX",
             Category::Digital => "DIGITAL",
+            Category::Ale => "ALE",
             Category::Health => "HEALTH",
         }
     }

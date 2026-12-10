@@ -15,9 +15,12 @@ use crate::ui::text_input::TextInput;
 
 /// Rows of the station list in the panel.
 pub const LIST_ROWS: usize = 5;
-/// The panel's content rows: buttons, Find, the list's heading, the list,
-/// the selected station's line, the status line.
-pub const MODULE_ROWS: u16 = 3 + LIST_ROWS as u16 + 2;
+/// The panel's content rows: buttons, checkboxes, Find, the list's
+/// heading, the list, the selected station's line, the status line.
+pub const MODULE_ROWS: u16 = 4 + LIST_ROWS as u16 + 2;
+
+/// The page's `±5 kHz`: how far around the typed frequency it searches.
+pub const FREQ_WIDE_KHZ: f64 = 5.0;
 
 /// Lookup tolerance: 1 kHz on SW, 2 kHz on LW and MW (9 / 10 kHz
 /// channels).
@@ -36,6 +39,9 @@ pub struct StationsConfig {
     pub path: Option<String>,
     /// The page shows and takes times in local time (else UTC).
     pub local_time: bool,
+    /// `Don't navigate` (0.5.11): a click (or ENTER) on a station, in the
+    /// panel or the page, only selects it; F6 and the strip still tune.
+    pub no_navigate: bool,
 }
 
 impl Default for StationsConfig {
@@ -46,6 +52,7 @@ impl Default for StationsConfig {
             on_strip: false,
             path: None,
             local_time: false,
+            no_navigate: false,
         }
     }
 }
@@ -87,6 +94,8 @@ pub fn load(path: &Path) -> Result<Loaded, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StationsField {
     Buttons,
+    /// The second row's checkboxes (`On strip`, `Don't navigate`).
+    Checks,
     Find,
     Items,
 }
@@ -97,14 +106,35 @@ pub enum StationsButton {
     Lookup,
     Manager,
     Update,
+    /// The second row: `[ ] On strip`, `[ ] Don't navigate`.
+    OnStrip,
+    NoNavigate,
 }
 
 impl StationsButton {
-    pub const ALL: [StationsButton; 3] = [
+    pub const ALL: [StationsButton; 5] = [
+        StationsButton::Lookup,
+        StationsButton::Manager,
+        StationsButton::Update,
+        StationsButton::OnStrip,
+        StationsButton::NoNavigate,
+    ];
+    /// The first row's buttons.
+    pub const FIRST: [StationsButton; 3] = [
         StationsButton::Lookup,
         StationsButton::Manager,
         StationsButton::Update,
     ];
+    /// The second row's checkboxes.
+    pub const CHECKS: [StationsButton; 2] = [StationsButton::OnStrip, StationsButton::NoNavigate];
+
+    /// The row it is on.
+    pub fn field(self) -> StationsField {
+        match self {
+            StationsButton::OnStrip | StationsButton::NoNavigate => StationsField::Checks,
+            _ => StationsField::Buttons,
+        }
+    }
 }
 
 /// What the app does for the module.
@@ -114,6 +144,9 @@ pub enum StationsRequest {
     OpenPage,
     /// Tune the active VFO to entry `i`.
     Tune(usize),
+    /// Show entry `i` in the open Manager, the VFO left alone (a click on
+    /// the selected row or ENTER with Don't navigate on, 0.5.11).
+    Show(usize),
     /// Copy entry `i` to bookmarks (the editor opens).
     Copy(usize),
     /// Ask for the schedule file.
@@ -136,14 +169,24 @@ pub enum PageFind {
     Language,
     /// On air at `HHMM` (UTC or local, as the page shows times).
     Time,
+    /// The frequency in kHz (0.5.11): the stations on it, or within
+    /// `FREQ_WIDE_KHZ` with `±5 kHz`.
+    Freq,
 }
 
 impl PageFind {
-    pub const ALL: [PageFind; 3] = [PageFind::Name, PageFind::Language, PageFind::Time];
+    /// In TAB order: the first row, then the frequency row.
+    pub const ALL: [PageFind; 4] = [
+        PageFind::Name,
+        PageFind::Language,
+        PageFind::Time,
+        PageFind::Freq,
+    ];
 
     fn step(self, dir: i32) -> Self {
+        let n = Self::ALL.len() as i32;
         let i = Self::ALL.iter().position(|f| *f == self).unwrap_or(0) as i32;
-        Self::ALL[(i + dir).rem_euclid(3) as usize]
+        Self::ALL[(i + dir).rem_euclid(n) as usize]
     }
 }
 
@@ -162,6 +205,10 @@ pub struct PageState {
     pub time: TextInput,
     /// On air now (the time field shows `now`).
     pub at_now: bool,
+    /// The frequency in kHz; empty: any.
+    pub freq: TextInput,
+    /// `±5 kHz`: the stations within 5 kHz of `freq`, not only on it.
+    pub freq_wide: bool,
     /// The field being typed into.
     pub editing: Option<PageFind>,
 }
@@ -175,6 +222,8 @@ impl Default for PageState {
             language: TextInput::default(),
             time: TextInput::digits("", 4),
             at_now: false,
+            freq: TextInput::digits("", 5),
+            freq_wide: false,
             editing: None,
         }
     }
@@ -186,6 +235,7 @@ impl PageState {
             PageFind::Name => &self.name,
             PageFind::Language => &self.language,
             PageFind::Time => &self.time,
+            PageFind::Freq => &self.freq,
         }
     }
 
@@ -194,6 +244,7 @@ impl PageState {
             PageFind::Name => &mut self.name,
             PageFind::Language => &mut self.language,
             PageFind::Time => &mut self.time,
+            PageFind::Freq => &mut self.freq,
         }
     }
 
@@ -250,15 +301,44 @@ impl PageState {
         self.cursor = 0;
     }
 
+    /// `±5 kHz` on or off (F2, a click).
+    pub fn toggle_freq_wide(&mut self) {
+        self.freq_wide = !self.freq_wide;
+        self.cursor = 0;
+    }
+
+    /// The frequency filter: the kHz typed and how far around it.
+    pub fn freq_filter(&self) -> Option<(f64, f64)> {
+        let khz = self.freq.text().parse::<u32>().ok().filter(|k| *k > 0)? as f64;
+        Some((khz, if self.freq_wide { FREQ_WIDE_KHZ } else { 0.5 }))
+    }
+
     /// Whether any filter is set.
     pub fn filtering(&self) -> bool {
-        !self.name.is_empty() || !self.language.is_empty() || self.at_now || self.time.len() == 4
+        !self.name.is_empty()
+            || !self.language.is_empty()
+            || self.at_now
+            || self.time.len() == 4
+            || self.freq_filter().is_some()
+    }
+
+    /// Clear every filter.
+    pub fn clear_filters(&mut self) {
+        self.name.clear();
+        self.language.clear();
+        self.time.clear();
+        self.at_now = false;
+        self.freq.clear();
     }
 }
 
 /// The page's buttons, in order: `[File…]`, `[Update]`, the Lookup and
 /// On strip checkboxes, the time zone (`Time: [UTC]`).
 pub const PAGE_BUTTONS: [&str; 5] = ["[File…]", "[Update]", "Lookup", "On strip", "Time"];
+/// The page's other buttons: 5 is `[Now]` by the time field, then
+/// `[ ] ±5 kHz` and `[ ] Don't navigate` (0.5.11).
+pub const PAGE_FREQ_WIDE: u8 = 6;
+pub const PAGE_NO_NAVIGATE: u8 = 7;
 
 /// The Stations module.
 #[derive(Debug, Default)]
@@ -308,7 +388,7 @@ impl StationsModule {
     }
 
     pub fn button(&self) -> StationsButton {
-        StationsButton::ALL[self.button.min(2)]
+        StationsButton::ALL[self.button.min(StationsButton::ALL.len() - 1)]
     }
 
     pub fn shown(&self) -> &[Shown] {
@@ -580,14 +660,19 @@ impl StationsModule {
                 self.clamp_scroll();
             }
             StationsField::Items => self.field = Some(StationsField::Find),
-            StationsField::Find => self.field = Some(StationsField::Buttons),
+            StationsField::Find => self.enter_checks(),
+            StationsField::Checks => {
+                self.field = Some(StationsField::Buttons);
+                self.button = self.button.saturating_sub(3).min(2);
+            }
             StationsField::Buttons => {}
         }
     }
 
     pub fn down(&mut self) {
         match self.field() {
-            StationsField::Buttons => self.field = Some(StationsField::Find),
+            StationsField::Buttons => self.enter_checks(),
+            StationsField::Checks => self.field = Some(StationsField::Find),
             StationsField::Find => self.field = Some(StationsField::Items),
             StationsField::Items => {
                 if self.cursor + 1 < self.shown.len() {
@@ -598,10 +683,24 @@ impl StationsModule {
         }
     }
 
+    /// The cursor onto the checkboxes' row (under the button it was on).
+    fn enter_checks(&mut self) {
+        let b = if self.field() == StationsField::Buttons {
+            self.button.min(1)
+        } else {
+            0
+        };
+        self.field = Some(StationsField::Checks);
+        self.button = 3 + b;
+    }
+
     pub fn horizontal(&mut self, dir: i32) {
-        if self.field() == StationsField::Buttons {
-            self.button = (self.button as i32 + dir).clamp(0, 2) as usize;
-        }
+        let (lo, hi) = match self.field() {
+            StationsField::Buttons => (0, 2),
+            StationsField::Checks => (3, 4),
+            _ => return,
+        };
+        self.button = (self.button as i32 + dir).clamp(lo, hi) as usize;
     }
 
     pub fn first(&mut self) {
@@ -627,17 +726,17 @@ impl StationsModule {
     /// ENTER on the focused row.
     pub fn enter(&mut self, today: (i32, u32, u32)) -> StationsRequest {
         match self.field() {
-            StationsField::Buttons => self.press(self.button(), today),
+            StationsField::Buttons | StationsField::Checks => self.press(self.button(), today),
             StationsField::Find => {
                 self.begin_find();
                 StationsRequest::None
             }
-            StationsField::Items => self.tune_request(),
+            StationsField::Items => self.click_tune_request(),
         }
     }
 
     pub fn press(&mut self, b: StationsButton, today: (i32, u32, u32)) -> StationsRequest {
-        self.field = Some(StationsField::Buttons);
+        self.field = Some(b.field());
         self.button = StationsButton::ALL
             .iter()
             .position(|x| *x == b)
@@ -651,6 +750,14 @@ impl StationsModule {
             StationsButton::Manager => StationsRequest::OpenPage,
             StationsButton::Update => {
                 self.start_update(today);
+                StationsRequest::None
+            }
+            StationsButton::OnStrip => {
+                self.cfg.on_strip = !self.cfg.on_strip;
+                StationsRequest::None
+            }
+            StationsButton::NoNavigate => {
+                self.cfg.no_navigate = !self.cfg.no_navigate;
                 StationsRequest::None
             }
         }
@@ -674,6 +781,18 @@ impl StationsModule {
             .map_or(StationsRequest::None, StationsRequest::Tune)
     }
 
+    /// A click on the selected row or ENTER: tunes, unless `Don't
+    /// navigate` is on: then the open Manager only shows the station (F6
+    /// still tunes, `tune_request`).
+    pub fn click_tune_request(&self) -> StationsRequest {
+        if self.cfg.no_navigate {
+            self.selected()
+                .map_or(StationsRequest::None, StationsRequest::Show)
+        } else {
+            self.tune_request()
+        }
+    }
+
     pub fn copy_request(&self) -> StationsRequest {
         self.selected()
             .map_or(StationsRequest::None, StationsRequest::Copy)
@@ -688,8 +807,9 @@ impl StationsModule {
         }
     }
 
-    /// The page's table: every station matching its filters (name,
-    /// language, on air now or at a time), by frequency.
+    /// The page's table: every station matching all its filters at once
+    /// (name, language, on air now or at a time, the frequency), by
+    /// frequency.
     pub fn page_list(&self, now: UtcNow) -> Vec<usize> {
         let Some(d) = &self.data else {
             return Vec::new();
@@ -698,6 +818,7 @@ impl StationsModule {
         let p = &self.page;
         let name = p.name.text().trim().to_lowercase();
         let lang = p.language.text().trim().to_lowercase();
+        let freq = p.freq_filter();
         let at = if p.at_now {
             Some(now)
         } else {
@@ -714,6 +835,7 @@ impl StationsModule {
                 (name.is_empty() || s.s(e.station).to_lowercase().contains(&name))
                     && (lang.is_empty() || s.speaks(e, &lang, d.readme.as_ref()))
                     && at.is_none_or(|t| s.on_air(e, t) != OnAir::No)
+                    && freq.is_none_or(|(k, around)| (e.khz - k).abs() <= around)
             })
             .collect()
     }
@@ -734,10 +856,7 @@ impl StationsModule {
     pub fn page_select_entry(&mut self, entry: usize, now: UtcNow) {
         let mut pos = self.page_list(now).iter().position(|&e| e == entry);
         if pos.is_none() && self.page.filtering() && self.page.editing.is_none() {
-            self.page.name.clear();
-            self.page.language.clear();
-            self.page.time.clear();
-            self.page.at_now = false;
+            self.page.clear_filters();
             pos = self.page_list(now).iter().position(|&e| e == entry);
         }
         if let Some(p) = pos {
@@ -887,6 +1006,7 @@ mod tests {
             on_strip: false,
             path: None,
             local_time: false,
+            no_navigate: false,
         });
         let readme = Readme::parse(
             "   IV) Transmitter site codes.\n   CHN: f-Fuzhou 26N05-119E18\n   IRN: c-Kamalabad 35N46-51E27\n   LTU: Sitkunai 55N02-23E48\n",
@@ -1094,6 +1214,103 @@ mod tests {
         );
         m.page.toggle_now();
         assert_eq!(names(&m).len(), all);
+    }
+
+    #[test]
+    fn the_page_filters_by_frequency_and_all_filters_combine() {
+        let mut m = ready();
+        let now = UtcNow {
+            hhmm: 2100,
+            weekday: 5,
+        };
+        let names = |m: &StationsModule| -> Vec<String> {
+            let s = &m.data.as_ref().unwrap().schedule;
+            m.page_list(now)
+                .iter()
+                .map(|&i| s.s(s.entries[i].station).to_string())
+                .collect()
+        };
+        m.page.begin(PageFind::Name);
+        m.page.next(-1);
+        assert_eq!(m.page.editing, Some(PageFind::Freq), "TAB order wraps");
+        for c in "765".chars() {
+            m.page.type_char(c);
+        }
+        m.page.end(true);
+        assert_eq!(
+            names(&m),
+            ["CNR5 Cross-Strait Radio", "IRIB Voice of I.R.Iran"],
+            "on the frequency only"
+        );
+        m.page.toggle_freq_wide();
+        assert_eq!(names(&m).len(), 3, "±5 kHz: 766 too");
+        // AND: the frequency and the name
+        for c in "radio".chars() {
+            m.page.name.insert(c);
+        }
+        assert_eq!(names(&m), ["CNR5 Cross-Strait Radio", "Near Radio"]);
+        // AND: and on air now (2100: only IRIB airs at 765/766), none left
+        m.page.toggle_now();
+        assert!(names(&m).is_empty());
+        m.page.name.clear();
+        assert_eq!(names(&m), ["IRIB Voice of I.R.Iran"]);
+        // a station hidden by the frequency: following it clears the filters
+        let greece = m
+            .data
+            .as_ref()
+            .unwrap()
+            .schedule
+            .entries
+            .iter()
+            .position(|e| e.khz == 9420.0)
+            .unwrap();
+        m.page_select_entry(greece, now);
+        assert!(m.page.freq.is_empty() && !m.page.filtering());
+    }
+
+    #[test]
+    fn the_checkboxes_row_takes_the_keys_and_dont_navigate_stops_enter() {
+        let mut m = ready();
+        let today = (2026, 12, 9);
+        m.down();
+        assert_eq!(
+            (m.field(), m.button()),
+            (StationsField::Checks, StationsButton::OnStrip)
+        );
+        m.enter(today);
+        assert!(m.cfg.on_strip);
+        m.horizontal(1);
+        m.horizontal(1);
+        assert_eq!(m.button(), StationsButton::NoNavigate, "stays on the row");
+        m.enter(today);
+        assert!(m.cfg.no_navigate);
+        m.up();
+        assert_eq!(m.field(), StationsField::Buttons);
+        m.down();
+        m.down();
+        m.down();
+        assert_eq!(m.field(), StationsField::Items);
+        m.tick(
+            UtcNow {
+                hhmm: 300,
+                weekday: 5,
+            },
+            765_000,
+            None,
+            false,
+        );
+        assert!(m.selected().is_some());
+        assert_eq!(
+            m.enter(today),
+            StationsRequest::Show(m.selected().unwrap()),
+            "ENTER only shows it in the Manager"
+        );
+        assert!(
+            matches!(m.tune_request(), StationsRequest::Tune(_)),
+            "F6 tunes"
+        );
+        m.cfg.no_navigate = false;
+        assert!(matches!(m.enter(today), StationsRequest::Tune(_)));
     }
 
     #[test]

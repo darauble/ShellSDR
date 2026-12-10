@@ -7,6 +7,7 @@ pub mod frame;
 pub mod identify;
 pub mod positions;
 pub mod record;
+pub mod regulars;
 pub mod service;
 pub mod sitor;
 pub mod stations;

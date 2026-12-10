@@ -32,6 +32,11 @@ pub enum NavtexCmd {
     Notify,
     Ack,
     About,
+    /// The Regulars list, its order, filter and period (SPECIFICATION.md 61).
+    Regulars,
+    RegularsSort,
+    RegularsShow,
+    RegularsPeriod,
 }
 
 /// The function-key bar, left to right.
@@ -82,6 +87,10 @@ pub const MENUS: [(&str, &[MenuItem]); 4] = [
             item("Follow / Hold", "F8 f", NavtexCmd::Follow),
             item("Previous day", "p", NavtexCmd::PrevDay),
             item("Next day", "n", NavtexCmd::NextDay),
+            item("Regulars / Messages", "g", NavtexCmd::Regulars),
+            item("Regulars: sort", "s", NavtexCmd::RegularsSort),
+            item("Regulars: all/new/gone", "n", NavtexCmd::RegularsShow),
+            item("Regulars: period", "p", NavtexCmd::RegularsPeriod),
         ],
     ),
     (
@@ -139,6 +148,9 @@ pub struct NavtexUi {
     pub menu: Option<(usize, usize)>,
     /// The latest notice and when it goes away (Unix seconds).
     pub notice: Option<(String, u64)>,
+    /// The Regulars list instead of the messages (SPECIFICATION.md 61).
+    pub regulars: bool,
+    pub reg_top: usize,
 }
 
 impl Default for NavtexUi {
@@ -153,6 +165,8 @@ impl Default for NavtexUi {
             detail_rows: 0,
             menu: None,
             notice: None,
+            regulars: false,
+            reg_top: 0,
         }
     }
 }
@@ -220,6 +234,12 @@ impl AppState {
                 }
             }
         }
+        if self.navtex_ui.regulars
+            && self.navtex_view_shown()
+            && let Some(s) = self.navtex.as_mut()
+        {
+            s.tick_regulars(now);
+        }
         if let Some(n) = self.navtex.as_mut().and_then(|s| s.take_notice()) {
             self.navtex_notice(n);
         }
@@ -273,7 +293,7 @@ impl AppState {
                 sync,
             } = item
             {
-                svc.set_status(sync, afc_hz);
+                svc.set_status_of(&vfo, sync, afc_hz);
                 if !text.is_empty() {
                     svc.receive_from(&vfo, &text, at - age_s, origin.clone());
                 }
@@ -327,7 +347,12 @@ impl AppState {
             },
             NavtexCmd::Live => self.navtex_ui.live_open = !self.navtex_ui.live_open,
             NavtexCmd::Copy => {
-                let r = match svc.detail_text() {
+                let text = if self.navtex_ui.regulars {
+                    regular_detail_fields(svc).map(|f| crate::dsc_app::fields_text(&f))
+                } else {
+                    svc.detail_text()
+                };
+                let r = match text {
                     None => "no message selected".to_string(),
                     Some(t) => match crate::dsc::service::copy_to_clipboard(&t) {
                         Ok(tool) => format!("copied ({tool})"),
@@ -343,6 +368,14 @@ impl AppState {
                     ui.part = NavtexPart::List;
                 }
                 ui.detail_scroll = 0;
+            }
+            NavtexCmd::Search if self.navtex_ui.regulars => {
+                let q = svc.regulars().query().to_string();
+                self.navtex_prompt(
+                    PromptTarget::NavtexSearch,
+                    "Search the regulars (letter, station, country, subject)",
+                    q,
+                );
             }
             NavtexCmd::Search => {
                 let q = svc.query().to_string();
@@ -375,6 +408,20 @@ impl AppState {
                 prefs.every_copy = !prefs.every_copy;
                 self.navtex_set_prefs(prefs);
             }
+            NavtexCmd::ClearFilters if self.navtex_ui.regulars => {
+                svc.regulars_mut().clear_filters()
+            }
+            NavtexCmd::Regulars => {
+                let ui = &mut self.navtex_ui;
+                ui.regulars = !ui.regulars;
+                ui.detail_scroll = 0;
+                if ui.regulars {
+                    svc.tick_regulars(now);
+                }
+            }
+            NavtexCmd::RegularsSort => svc.regulars_mut().next_sort(),
+            NavtexCmd::RegularsShow => svc.regulars_mut().next_show(),
+            NavtexCmd::RegularsPeriod => svc.next_regulars_period(now),
             NavtexCmd::ClearFilters => {
                 svc.clear_filters();
                 let p = svc.prefs().clone();
@@ -430,6 +477,9 @@ impl AppState {
         };
         let t = text.trim();
         match target {
+            PromptTarget::NavtexSearch if self.navtex_ui.regulars => {
+                svc.regulars_mut().set_query(t)
+            }
             PromptTarget::NavtexSearch => svc.set_query(t),
             PromptTarget::NavtexLocation => {
                 let loc = if t.is_empty() {
@@ -506,6 +556,45 @@ impl AppState {
         let ui = &mut self.navtex_ui;
         let page = ui.list_rows.max(1) as isize;
         let dpage = ui.detail_rows.max(1);
+        if ui.regulars {
+            if let Action::Char(c @ ('s' | 'n' | 'p')) = action {
+                self.navtex_command(match c {
+                    's' => NavtexCmd::RegularsSort,
+                    'n' => NavtexCmd::RegularsShow,
+                    _ => NavtexCmd::RegularsPeriod,
+                });
+                return true;
+            }
+            if ui.part == NavtexPart::List {
+                let mut taken = true;
+                match action {
+                    Action::Up => svc.regulars_mut().move_by(-1),
+                    Action::Down => svc.regulars_mut().move_by(1),
+                    Action::PageUp => svc.regulars_mut().move_by(-page),
+                    Action::PageDown => svc.regulars_mut().move_by(page),
+                    Action::Home => svc.regulars_mut().first(),
+                    Action::End => svc.regulars_mut().last(),
+                    Action::Enter => {
+                        // their messages: the day last heard, searched for
+                        // the station
+                        if let Some(g) = svc.regulars().selected() {
+                            let off = crate::dsc::time::offset_at(svc.tz(), g.last);
+                            let day = crate::dsc::time::local_date(g.last, off);
+                            let name = g.tags_of("name:").into_iter().next().map(|(n, _)| n);
+                            let now = self.now_secs as i64;
+                            let _ = svc.view_day(&day, now);
+                            svc.set_query(name.as_deref().unwrap_or(""));
+                            ui.regulars = false;
+                        }
+                    }
+                    _ => taken = false,
+                }
+                if taken {
+                    ui.detail_scroll = 0;
+                    return true;
+                }
+            }
+        }
         match (ui.part, action) {
             (NavtexPart::List, Action::Nav(NavKey::Tab)) if ui.detail_open => {
                 ui.part = NavtexPart::Detail
@@ -569,6 +658,14 @@ impl AppState {
         let Some(svc) = &self.navtex else {
             return;
         };
+        if ui.regulars {
+            let b = svc.regulars();
+            let sel = b.selected_row().unwrap_or(0);
+            if rows > 0 {
+                ui.reg_top = crate::dsc_app::keep_in_window(ui.reg_top, sel, rows, b.len());
+            }
+            return;
+        }
         let n = svc.len();
         let sel = svc.selected_row().unwrap_or(n.saturating_sub(1));
         if rows == 0 {
@@ -589,6 +686,14 @@ impl AppState {
         let Some(s) = self.navtex.as_mut() else {
             return;
         };
+        if self.navtex_ui.regulars {
+            let again = s.regulars().selected_row() == Some(row);
+            s.regulars_mut().select_row(row);
+            if again {
+                self.navtex_command(NavtexCmd::Detail);
+            }
+            return;
+        }
         let again = s.selected_row() == Some(row);
         s.select_row(row);
         if again {
@@ -714,10 +819,11 @@ pub fn about_text() -> String {
     )
 }
 
-/// The view's own letter keys. Only letters ShellSDR itself leaves as plain
-/// characters reach the view (`l`, `w`, `m` and others are global keys), so
-/// each one here must translate to `Action::Char` (see the test).
-const NAVTEX_LETTERS: [(char, NavtexCmd); 10] = [
+/// The view's own letter keys. A letter reaches the focused view before its
+/// global meaning (`ui::run::apply_key`), so a global letter could be used
+/// too; these are kept to letters without one (see the test).
+const NAVTEX_LETTERS: [(char, NavtexCmd); 11] = [
+    ('g', NavtexCmd::Regulars),
     ('f', NavtexCmd::Follow),
     ('v', NavtexCmd::Live),
     ('p', NavtexCmd::PrevDay),
@@ -729,6 +835,35 @@ const NAVTEX_LETTERS: [(char, NavtexCmd); 10] = [
     ('r', NavtexCmd::Reverse),
     ('b', NavtexCmd::Sound),
 ];
+
+/// Who a NAVTEX regular is: the station and its country.
+pub fn regular_who(g: &crate::regulars::Regular) -> String {
+    let first = |p: &str| g.tags_of(p).into_iter().next().map(|(t, _)| t);
+    match (first("name:"), first("country:")) {
+        (Some(n), Some(c)) => format!("{n}, {c}"),
+        (Some(n), None) => n,
+        _ => "(station not identified)".into(),
+    }
+}
+
+/// The detail of the selected regular.
+pub fn regular_detail_fields(svc: &NavtexService) -> Option<Vec<(String, String)>> {
+    use crate::ui::regulars_view::counted;
+    crate::ui::regulars_view::detail_fields(
+        svc.regulars(),
+        "Station",
+        &regular_who,
+        &|g| {
+            let mut f = vec![
+                ("Subjects".to_string(), counted(g, "subj:", 8)),
+                ("Received".to_string(), counted(g, "got:", 2)),
+            ];
+            f.retain(|(_, v)| !v.is_empty());
+            f
+        },
+        svc.tz(),
+    )
+}
 
 fn navtex_letter(c: char) -> Option<NavtexCmd> {
     NAVTEX_LETTERS
@@ -824,12 +959,91 @@ mod tests {
             for it in items {
                 for k in it.key.split(' ').filter(|k| k.chars().count() == 1) {
                     let c = k.chars().next().unwrap();
-                    if c.is_ascii_lowercase() && c != 'a' {
+                    // the Regulars' s n p are taken before the table while
+                    // they are shown
+                    let regulars = matches!(
+                        it.cmd,
+                        NavtexCmd::RegularsSort
+                            | NavtexCmd::RegularsShow
+                            | NavtexCmd::RegularsPeriod
+                    );
+                    if c.is_ascii_lowercase() && c != 'a' && !regulars {
                         assert_eq!(navtex_letter(c), Some(it.cmd), "menu key '{c}'");
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_regulars_list_counts_the_stations_and_leads_to_their_messages() {
+        let (mut s, t) = navtex_state("regulars");
+        let (day, _) = s.navtex.as_ref().unwrap().day();
+        let day = day.to_string();
+        let utc = crate::dsc::time::iso_utc(NOW - 3600);
+        let line = format!(
+            r#"{{"v":1,"utc":"{utc}","end":"{utc}","khz":518.0,"kind":"msg","id":"KA12","b1":"K","b2":"A","nr":12,"complete":true,"lost":0,"chars":30,"st":{{"name":"Niton","country":"United Kingdom","lat":50.58,"lon":-1.3,"how":"letter"}},"src":"NAVTEX 518.0 kHz","text":"ZCZC KA12\nGALE WARNING\nNNNN"}}"#
+        );
+        std::fs::create_dir_all(&t.0).unwrap();
+        std::fs::write(
+            t.0.join(format!("{day}.ndjson")),
+            format!("{line}\n{line}\n"),
+        )
+        .unwrap();
+        s.nav.focus = crate::ui::nav::Focus::WorkArea;
+        assert!(s.navtex_key(Action::Char('g')));
+        assert!(s.navtex_ui.regulars);
+        s.navtex.as_mut().unwrap().regulars_mut().wait();
+        let svc = s.navtex.as_ref().unwrap();
+        let g = svc.regulars().selected().unwrap();
+        assert_eq!((g.id(), g.count), ("K/518", 2));
+        assert_eq!(regular_who(g), "Niton, United Kingdom");
+        let d = regular_detail_fields(svc).unwrap();
+        assert!(
+            d.iter().any(|(l, v)| l == "Hours" && v.ends_with("UTC")),
+            "{d:?}"
+        );
+        assert!(
+            d.iter()
+                .any(|(l, v)| l == "Subjects" && v == "A Navigational warning (2)"),
+            "{d:?}"
+        );
+        s.navtex_command(NavtexCmd::Detail);
+        {
+            s.switch_work_tab();
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 46)).unwrap();
+            term.draw(|f| {
+                crate::ui::render::render_with_hits(f, &s);
+            })
+            .unwrap();
+            let b = term.backend().buffer().clone();
+            let all: String = (0..46)
+                .map(|y| {
+                    (0..150)
+                        .map(|x| b[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                        + "\n"
+                })
+                .collect();
+            if std::env::var("SHOW_DRAW").is_ok() {
+                eprintln!("{all}");
+            }
+            assert!(
+                all.contains("Regulars: 2 stations in 30 days")
+                    || all.contains("Regulars: 1 station in 30 days"),
+                "{all}"
+            );
+            assert!(all.contains("Regular details"), "{all}");
+        }
+        s.navtex_command(NavtexCmd::Detail);
+        // s sorts the regulars here, not the safety filter
+        let safety = s.navtex.as_ref().unwrap().prefs().safety_only;
+        assert!(s.navtex_key(Action::Char('s')));
+        assert_eq!(s.navtex.as_ref().unwrap().prefs().safety_only, safety);
+        assert!(s.navtex_key(Action::Enter), "their messages");
+        assert!(!s.navtex_ui.regulars);
+        assert_eq!(s.navtex.as_ref().unwrap().query(), "Niton");
     }
 
     #[test]

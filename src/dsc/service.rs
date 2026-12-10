@@ -94,6 +94,9 @@ pub struct DscPrefs {
     /// settings, unused since Save offers the message folder).
     pub save_dir: String,
     pub detail_layout: DetailLayout,
+    /// The watched MMSIs: a call from one raises the banner
+    /// (SPECIFICATION.md 61.2).
+    pub watch: Vec<String>,
 }
 
 impl Default for DscPrefs {
@@ -108,6 +111,7 @@ impl Default for DscPrefs {
             desktop_notify: true,
             save_dir: String::new(),
             detail_layout: DetailLayout::Auto,
+            watch: Vec::new(),
         }
     }
 }
@@ -134,6 +138,17 @@ impl DscPrefs {
                 "Vertical" => DetailLayout::Vertical,
                 _ => DetailLayout::Auto,
             },
+            watch: s
+                .get("watch")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(|w| w.trim().to_string())
+                        .filter(|w| !w.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -156,6 +171,23 @@ impl DscPrefs {
             "detail_layout".into(),
             Value::from(self.detail_layout.key()),
         );
+        s.insert("watch".into(), Value::from(self.watch.clone()));
+    }
+
+    /// Whether an MMSI is watched.
+    pub fn is_watched(&self, mmsi: &str) -> bool {
+        self.watch.iter().any(|w| w == mmsi)
+    }
+
+    /// Watch an MMSI, or stop watching it; whether it is watched now.
+    pub fn toggle_watch(&mut self, mmsi: &str) -> bool {
+        if self.is_watched(mmsi) {
+            self.watch.retain(|w| w != mmsi);
+            false
+        } else {
+            self.watch.push(mmsi.to_string());
+            true
+        }
     }
 
     /// The endpoint in use.
@@ -175,7 +207,13 @@ pub struct AlertInfo {
     pub summary: String,
     pub body: String,
     pub severity: Severity,
+    /// Raised by a watched station, not by the call's category.
+    pub watched: bool,
 }
+
+/// A watched station heard again within this many seconds raises no new
+/// banner (a call repeated on several channels).
+pub const WATCH_MEMORY_S: i64 = 600;
 
 /// A decoded call as the service receives it.
 #[derive(Debug, Clone, PartialEq)]
@@ -222,6 +260,9 @@ pub struct Effects {
 pub struct ReportedCall {
     pub severity: Severity,
     pub garbled: bool,
+    /// Its ECC (the error-check character) matched: a distress or urgency
+    /// call counts as one, with an event, only then.
+    pub ecc_ok: bool,
     /// The caller: MMSI and name when known.
     pub from: String,
     /// The channel it came in on.
@@ -252,10 +293,14 @@ pub struct DscService {
     pending: HashMap<u64, Pending>,
     key_told: bool,
     alert: Option<AlertInfo>,
+    /// When each watched MMSI last raised its banner.
+    watch_heard: HashMap<String, i64>,
     notices: VecDeque<String>,
     effects: Effects,
     /// Desktop notifications (replaceable in tests).
     notifier: fn(&str, &str, bool),
+    /// The Regulars view's counts (SPECIFICATION.md 61).
+    regulars: crate::regulars::RegularsBook,
 }
 
 fn desktop_notify(summary: &str, body: &str, critical: bool) {
@@ -303,9 +348,11 @@ impl DscService {
             key_told: false,
             reported: Vec::new(),
             alert: None,
+            watch_heard: HashMap::new(),
             notices: VecDeque::new(),
             effects: Effects::default(),
             notifier: desktop_notify,
+            regulars: crate::regulars::RegularsBook::new("dsc", super::regulars::sightings),
         };
         s.open_day(now);
         s
@@ -350,7 +397,39 @@ impl DscService {
         self.dir = dir;
         self.own_lines.clear();
         self.day.clear();
+        self.regulars.reset();
         self.open_day(now);
+    }
+
+    /// The Regulars view's counts (SPECIFICATION.md 61).
+    pub fn regulars(&self) -> &crate::regulars::RegularsBook {
+        &self.regulars
+    }
+
+    pub fn regulars_mut(&mut self) -> &mut crate::regulars::RegularsBook {
+        &mut self.regulars
+    }
+
+    /// Keep the Regulars counted while their view is open: take a finished
+    /// count, count again when it is old; the distances from the location.
+    /// Returns whether the rows changed.
+    pub fn tick_regulars(&mut self, now: i64) -> bool {
+        let changed = self.regulars.poll();
+        let today = self.day.clone();
+        self.regulars.set_home(self.prefs.location);
+        self.regulars.keep_fresh(&self.dir, &today, now);
+        changed
+    }
+
+    /// Count the Regulars' days of another period (the view's `p`).
+    pub fn next_regulars_period(&mut self, now: i64) {
+        let today = self.day.clone();
+        self.regulars.next_period(&self.dir, &today, now);
+    }
+
+    /// The time zone the days are local to.
+    pub fn tz(&self) -> &TimeZone {
+        &self.tz
     }
 
     /// Reload the station files (Tools menu).
@@ -469,6 +548,7 @@ impl DscService {
         self.reported.push(ReportedCall {
             severity: r.message.severity,
             garbled: r.message.garbled_count > 0,
+            ecc_ok: r.message.ecc.ok,
             from: match (&r.message.from, &r.from_st) {
                 (Some(id), Some(st)) => match &st.name {
                     Some(n) => format!("{} {n}", id.digits),
@@ -550,6 +630,35 @@ impl DscService {
                 summary,
                 body,
                 severity,
+                watched: false,
+            });
+        } else if seq != 0
+            && r.message.ecc.ok
+            && let Some(mmsi) = r.message.from.as_ref().map(|id| id.digits.clone())
+            && self.prefs.is_watched(&mmsi)
+            && self
+                .watch_heard
+                .get(&mmsi)
+                .is_none_or(|t| (r.utc - t).abs() >= WATCH_MEMORY_S)
+        {
+            self.watch_heard.insert(mmsi.clone(), r.utc);
+            let who = r
+                .from_st
+                .as_ref()
+                .and_then(|st| st.name.clone())
+                .map_or_else(|| mmsi.clone(), |n| format!("{mmsi} {n}"));
+            let summary = format!("Watched station heard: {who}");
+            let (_, body) = presentation::alert_text(&r);
+            if self.prefs.desktop_notify {
+                (self.notifier)(&summary, &body, false);
+            }
+            self.effects.bell |= self.prefs.alert_sound;
+            self.alert = Some(AlertInfo {
+                seq,
+                summary,
+                body,
+                severity: r.message.severity,
+                watched: true,
             });
         }
     }
@@ -963,6 +1072,41 @@ mod tests {
     }
 
     #[test]
+    fn a_watched_station_raises_the_banner_once_in_ten_minutes() {
+        let d = Dir::new("watch");
+        let mut s = service(&d, DscPrefs::default(), NOON);
+        s.accept(rx(&samples::SAFETY, NOON), NOON);
+        assert!(s.alert().is_none(), "not watched, not distress");
+        let e = s.view().selected().cloned().unwrap();
+        assert!(e.record.message.ecc.ok);
+        let mmsi = e.record.message.from.as_ref().unwrap().digits.clone();
+        let mut prefs = DscPrefs::default();
+        assert!(prefs.toggle_watch(&mmsi));
+        // kept in the VFO's settings
+        let mut t = serde_json::Map::new();
+        prefs.write_to(&mut t);
+        assert_eq!(DscPrefs::from_settings(&t).watch, std::slice::from_ref(&mmsi));
+        s.set_prefs(prefs.clone());
+        s.take_effects();
+        s.accept(rx(&samples::SAFETY, NOON + 60), NOON + 60);
+        let a = s.alert().cloned().expect("watch banner");
+        assert!(a.watched && a.summary.contains(&mmsi), "{a:?}");
+        assert!(s.take_effects().bell);
+        s.acknowledge_alert();
+        s.accept(rx(&samples::SAFETY, NOON + 120), NOON + 120);
+        assert!(
+            s.alert().is_none(),
+            "the same call again on another channel"
+        );
+        s.accept(
+            rx(&samples::SAFETY, NOON + 60 + WATCH_MEMORY_S),
+            NOON + 60 + WATCH_MEMORY_S,
+        );
+        assert!(s.alert().is_some(), "heard again later");
+        assert!(!prefs.toggle_watch(&mmsi) && prefs.watch.is_empty());
+    }
+
+    #[test]
     fn lookup_without_a_key_tells_once_and_writes_at_once() {
         let d = Dir::new("nokey");
         let prefs = DscPrefs {
@@ -1034,6 +1178,7 @@ mod tests {
             desktop_notify: false,
             save_dir: "/tmp".into(),
             detail_layout: DetailLayout::Vertical,
+            watch: vec!["273123456".into()],
         };
         let mut s = Settings::new();
         s.insert("message_dir".into(), "x".into());

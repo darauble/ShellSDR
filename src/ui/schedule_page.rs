@@ -200,12 +200,14 @@ pub fn render_schedule_page(
         .set_string(lower.x, lower.y, "─".repeat(w), theme.border_style(false));
     let below = Rect::new(lower.x, lower.y + 1, lower.width, lower.height - 1);
     if let Some(ed) = &state.sched_editor {
-        // The editor in place of the details (no popup, spec 19.5).
+        // The editor in place of the details (no popup, spec 19.5); over
+        // the page when it does not fit there (a short terminal).
         let span = state.sched_editor_span();
+        let fits = below.height >= crate::ui::schedule_view::editor_height();
         crate::ui::schedule_view::render_sched_editor(
             ed,
             &span,
-            below,
+            if fits { below } else { area },
             theme,
             frame.buffer_mut(),
             hits,

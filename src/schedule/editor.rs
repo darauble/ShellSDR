@@ -50,6 +50,9 @@ pub enum SchedEditorField {
     RecNative,
     /// `[ ] Baseband` under Record.
     RecBaseband,
+    /// The job's recordings folder (0.5.4-b, spec 57): ENTER opens a
+    /// prompt with `[Browse…]`; empty: the VFO's folder.
+    RecDir,
     /// Mute the VFO while the job runs.
     Mute,
     /// What a Record job tunes to when it ends (0.4.11).
@@ -58,7 +61,7 @@ pub enum SchedEditorField {
 }
 
 impl SchedEditorField {
-    pub const ALL: [SchedEditorField; 17] = [
+    pub const ALL: [SchedEditorField; 18] = [
         SchedEditorField::Bookmark,
         SchedEditorField::Vfo,
         SchedEditorField::Center,
@@ -73,6 +76,7 @@ impl SchedEditorField {
         SchedEditorField::Record,
         SchedEditorField::RecNative,
         SchedEditorField::RecBaseband,
+        SchedEditorField::RecDir,
         SchedEditorField::Mute,
         SchedEditorField::Then,
         SchedEditorField::Buttons,
@@ -97,6 +101,7 @@ impl SchedEditorField {
             | SchedEditorField::Record
             | SchedEditorField::RecNative
             | SchedEditorField::RecBaseband => "",
+            SchedEditorField::RecDir => "Folder",
             SchedEditorField::Mute => "Mute",
             SchedEditorField::Then => "Then",
             SchedEditorField::Buttons => "",
@@ -159,6 +164,8 @@ pub enum SchedEditorOutcome {
     PickVfo,
     /// Fill the center with one that fits (the app computes it).
     Fit,
+    /// Ask for the job's recordings folder (a prompt with `[Browse…]`).
+    PickFolder,
 }
 
 /// The job editor form.
@@ -181,6 +188,11 @@ pub struct ScheduleEditor {
     pub record_native: bool,
     pub record_baseband: bool,
     pub mute: bool,
+    /// The job's recordings folder (empty: the VFO's, spec 57; kept while
+    /// Tune only is chosen, not saved then).
+    pub rec_dir: String,
+    /// The folder used when `rec_dir` is empty (the job's type's), shown.
+    pub default_rec_dir: String,
     /// What a Record job tunes to when it ends (kept while Tune only is
     /// chosen, not saved then).
     pub after: After,
@@ -226,6 +238,8 @@ impl ScheduleEditor {
             record_native: true,
             record_baseband: false,
             mute: false,
+            rec_dir: String::new(),
+            default_rec_dir: String::new(),
             after: After::None,
             after_jobs: Vec::new(),
             vfo: super::job::MASTER.to_string(),
@@ -258,6 +272,7 @@ impl ScheduleEditor {
         e.record_native = job.record_native;
         e.record_baseband = job.record_baseband;
         e.mute = job.mute;
+        e.rec_dir = job.rec_dir.clone();
         e.after = job.after;
         e.vfo = job.vfo.clone();
         e.center = job.center;
@@ -425,6 +440,7 @@ impl ScheduleEditor {
                     | SchedEditorField::Mute
                     | SchedEditorField::RecNative
                     | SchedEditorField::RecBaseband
+                    | SchedEditorField::RecDir
                     | SchedEditorField::Then
             ))
     }
@@ -553,6 +569,10 @@ impl ScheduleEditor {
                 format!("    {} Baseband", check(self.record_baseband))
             }
             SchedEditorField::Mute => format!("{} while it runs", check(self.mute)),
+            SchedEditorField::RecDir if self.rec_dir.is_empty() => {
+                format!("the VFO's: {} [..]", self.default_rec_dir)
+            }
+            SchedEditorField::RecDir => format!("{} [..]", self.rec_dir),
             SchedEditorField::Then if self.vfo == OWN && self.action == JobAction::Record => {
                 "own VFO: it goes when the job ends".into()
             }
@@ -621,6 +641,7 @@ impl ScheduleEditor {
             SchedEditorField::Bookmark => return SchedEditorOutcome::PickBookmark,
             SchedEditorField::Then => return SchedEditorOutcome::PickThen,
             SchedEditorField::Vfo => return SchedEditorOutcome::PickVfo,
+            SchedEditorField::RecDir => return SchedEditorOutcome::PickFolder,
             SchedEditorField::CenterTools => return self.press_center(self.center_tool),
             SchedEditorField::Days => self.days[self.day_cursor] = !self.days[self.day_cursor],
             SchedEditorField::Repeat => self.repeat = self.repeat.toggled(),
@@ -812,6 +833,11 @@ impl ScheduleEditor {
             record_baseband: self.record_baseband,
             rec_type: None,
             mute: self.mute && !tune,
+            rec_dir: if tune {
+                String::new()
+            } else {
+                self.rec_dir.trim().to_string()
+            },
             after: if tune || own { After::None } else { self.after },
             vfo: self.vfo.clone(),
             center: self.center || off,
@@ -1048,6 +1074,24 @@ mod tests {
         assert_eq!(e.repeat, Repeat::Once);
         let back = ScheduleEditor::new_edit(0, &j, false, 0);
         assert_eq!(back.action, JobAction::Tune);
+    }
+
+    #[test]
+    fn a_record_jobs_folder_round_trips_and_tune_only_has_none() {
+        let mut e = ScheduleEditor::new_add(false, 0);
+        e.set_bookmark("Ships", &navtex());
+        e.select_field(SchedEditorField::RecDir);
+        assert_eq!(e.enter(), SchedEditorOutcome::PickFolder);
+        e.rec_dir = "~/jobs".into();
+        assert_eq!(e.choice_label(SchedEditorField::RecDir), "~/jobs [..]");
+        let job = e.build().unwrap();
+        assert_eq!(job.rec_dir, "~/jobs");
+        let back = ScheduleEditor::new_edit(0, &job, false, 0);
+        assert_eq!(back.rec_dir, "~/jobs");
+        // Tune only: no folder (the row is skipped)
+        e.activate(SchedEditorField::TuneOnly);
+        assert!(!e.is_enabled(SchedEditorField::RecDir));
+        assert_eq!(e.build().unwrap().rec_dir, "");
     }
 
     #[test]

@@ -56,6 +56,42 @@ fn output_cell(p: &Period, prefix: &str, key: &str, unit: &str) -> String {
 }
 
 /// The day's pictures: fax and Digital pictures that have a file.
+/// `Last heard`: each decoder's newest messages, newest first.
+fn recent_lines(
+    recent: &[(&'static str, Vec<crate::recent_app::Recent>)],
+    clock: &crate::report::model::Clock,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    if recent.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![
+        Line::default(),
+        Line::from(Span::styled("Last heard", theme.dim_style())),
+    ];
+    for (cat, items) in recent {
+        for (i, m) in items.iter().enumerate() {
+            let khz = if m.khz > 0.0 {
+                format!("{:>8.1}", m.khz)
+            } else {
+                " ".repeat(8)
+            };
+            out.push(Line::from(vec![
+                Span::styled(
+                    format!(
+                        "  {:<8}{} {khz}  ",
+                        if i == 0 { *cat } else { "" },
+                        clock.time_of_day(m.utc)
+                    ),
+                    theme.dim_style(),
+                ),
+                Span::styled(m.text.clone(), theme.text_style()),
+            ]));
+        }
+    }
+    out
+}
+
 fn picture_lines(
     events: &[crate::report::model::Event],
     clock: &crate::report::model::Clock,
@@ -234,6 +270,28 @@ fn today_lines(p: &Period, theme: &Theme) -> Vec<Line<'static>> {
         String::new(),
         "distinct stations heard (live)".to_string(),
     ));
+    if g(keys::ALE_CALLS) + gf(keys::ALE_CALLS) > 0 || p.max_of(keys::ALE_STATIONS).is_some() {
+        out.push(row(
+            "ALE calls",
+            g(keys::ALE_CALLS).to_string(),
+            gf(keys::ALE_CALLS).to_string(),
+            format!(
+                "soundings {}, AMD {}, LQA {}",
+                g(keys::ALE_SOUNDINGS) + gf(keys::ALE_SOUNDINGS),
+                g(keys::ALE_AMD) + gf(keys::ALE_AMD),
+                g(keys::ALE_LQA) + gf(keys::ALE_LQA)
+            ),
+        ));
+        out.push(row(
+            "ALE stations",
+            seen(keys::ALE_STATIONS),
+            String::new(),
+            format!(
+                "distinct addresses heard on {} channels (live)",
+                seen(keys::ALE_CHANNELS)
+            ),
+        ));
+    }
     out.push(row(
         "FAX pictures",
         g(keys::FAX_PICTURES).to_string(),
@@ -363,6 +421,7 @@ fn today_lines(p: &Period, theme: &Theme) -> Vec<Line<'static>> {
         ("DSC", keys::DSC_MESSAGES),
         ("HFDL", keys::HFDL_MESSAGES),
         ("NAVTEX", keys::NAVTEX_MESSAGES),
+        ("ALE", keys::ALE_CALLS),
         ("FAX", keys::FAX_PICTURES),
         ("Digital", keys::DIGITAL_BYTES),
     ] {
@@ -594,6 +653,9 @@ pub fn render_report_page(
             let empty = Period::new("");
             let day = state.report_day().unwrap_or_default();
             let mut l = today_lines(r.doc().day(&day).unwrap_or(&empty), theme);
+            if day == r.today_key() {
+                l.extend(recent_lines(&state.recent(), &clock, theme));
+            }
             l.extend(picture_lines(state.report_day_events(), &clock, theme));
             l
         }
@@ -752,6 +814,11 @@ fn render_settings(
                 "  on NAVTEX D",
                 format!("[{}]", if c.hook_navtex { 'x' } else { ' ' }),
                 "search and rescue messages",
+            ),
+            ReportSetting::HookAle => (
+                "  on ALE watch",
+                format!("[{}]", if c.hook_ale { 'x' } else { ' ' }),
+                "a watched address heard",
             ),
             ReportSetting::HookHealth => (
                 "  on health",

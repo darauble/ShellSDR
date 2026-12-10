@@ -1,0 +1,36 @@
+{
+ "name": "HFGCS",
+ "what": "USAF High Frequency Global Communications System, the ground stations' ALE",
+ "source": "UDXF, USAF High Frequency Global Communications System (Ary Boender), revision 17 May 2025, http://udxf.nl/USAF-HFGCS.pdf",
+ "date": "2025-05-17",
+ "sideband": "usb",
+ "note": "Every station sounds on every channel (Ascension, Hickam and Yokota without 5708). Positions are the bases, approximately, not the transmitter sites.",
+ "channels": [
+  {"khz": 3137.0, "label": ""},
+  {"khz": 4721.0, "label": ""},
+  {"khz": 5708.0, "label": ""},
+  {"khz": 6721.0, "label": ""},
+  {"khz": 9025.0, "label": ""},
+  {"khz": 11226.0, "label": ""},
+  {"khz": 13215.0, "label": ""},
+  {"khz": 15043.0, "label": ""},
+  {"khz": 18003.0, "label": ""},
+  {"khz": 23337.0, "label": ""}
+ ],
+ "stations": [
+  {"address": "ADW", "who": "HFGCS Andrews", "place": "Andrews AFB, Maryland, USA", "lat": 38.81, "lon": -76.87, "note": ""},
+  {"address": "HAW", "who": "HFGCS Ascension", "place": "Ascension Island", "lat": -7.97, "lon": -14.39, "note": ""},
+  {"address": "CRO", "who": "HFGCS Croughton", "place": "RAF Croughton, United Kingdom", "lat": 51.99, "lon": -1.20, "note": ""},
+  {"address": "JDG", "who": "HFGCS Diego Garcia", "place": "Diego Garcia, Indian Ocean", "lat": -7.31, "lon": 72.41, "note": ""},
+  {"address": "AED", "who": "HFGCS Elmendorf", "place": "Elmendorf AFB, Alaska, USA", "lat": 61.25, "lon": -149.81, "note": ""},
+  {"address": "GUA", "who": "HFGCS Guam", "place": "Andersen AFB, Guam", "lat": 13.58, "lon": 144.93, "note": ""},
+  {"address": "HIK", "who": "HFGCS Hickam", "place": "Hickam AFB, Hawaii, USA", "lat": 21.33, "lon": -157.95, "note": ""},
+  {"address": "PLA", "who": "HFGCS Lajes", "place": "Lajes Field, Azores", "lat": 38.76, "lon": -27.09, "note": ""},
+  {"address": "MCC", "who": "HFGCS West Coast", "place": "McClellan, California, USA", "lat": 38.67, "lon": -121.40, "note": ""},
+  {"address": "OFF", "who": "HFGCS Offutt", "place": "Offutt AFB, Nebraska, USA", "lat": 41.12, "lon": -95.91, "note": ""},
+  {"address": "JNR", "who": "HFGCS Salinas", "place": "Salinas, Puerto Rico", "lat": 17.98, "lon": -66.30, "note": ""},
+  {"address": "ICZ", "who": "HFGCS Sigonella", "place": "NAS Sigonella, Sicily, Italy", "lat": 37.40, "lon": 14.92, "note": ""},
+  {"address": "MPA", "who": "HFGCS South Atlantic", "place": "Mount Pleasant, Falkland Islands", "lat": -51.82, "lon": -58.45, "note": "probably RAF"},
+  {"address": "JTY", "who": "HFGCS Yokota", "place": "Yokota AB, Japan", "lat": 35.75, "lon": 139.35, "note": ""}
+ ]
+}

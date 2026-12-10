@@ -13,6 +13,7 @@ pub mod lookup;
 pub mod msg;
 pub mod pdu;
 pub mod phy;
+pub mod regulars;
 pub mod rx;
 pub mod service;
 pub mod stations;

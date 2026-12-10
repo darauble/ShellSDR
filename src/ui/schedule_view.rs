@@ -256,6 +256,7 @@ pub fn render_sched_editor(
             | SchedEditorField::Mute
             | SchedEditorField::RecNative
             | SchedEditorField::RecBaseband
+            | SchedEditorField::RecDir
             | SchedEditorField::Then
                 if !enabled =>
             {
@@ -267,6 +268,7 @@ pub fn render_sched_editor(
                     SchedEditorField::Then => "tune only: it stays tuned".to_string(),
                     SchedEditorField::Mute if off => "[ ] turn off: nothing to mute".to_string(),
                     SchedEditorField::Mute => "[ ] tune only: nothing to mute".to_string(),
+                    SchedEditorField::RecDir => "-".to_string(),
                     _ => ed.choice_label(f),
                 };
                 r.push((Span::styled(note, theme.dim_style()), row_target));
@@ -359,6 +361,23 @@ pub fn render_sched_editor(
             | SchedEditorField::Mute
             | SchedEditorField::Then => {
                 r.push((Span::styled(ed.choice_label(f), style), row_target));
+            }
+            SchedEditorField::RecDir => {
+                // the folder's end shows (its last part matters)
+                let text = ed.choice_label(f);
+                let n = text.chars().count();
+                let text = if n > value_w && value_w > 1 {
+                    let skip = n - (value_w - 1);
+                    format!("…{}", text.chars().skip(skip).collect::<String>())
+                } else {
+                    text
+                };
+                let st = if ed.rec_dir.is_empty() && !sel {
+                    theme.dim_style()
+                } else {
+                    style
+                };
+                r.push((Span::styled(text, st), row_target));
             }
             SchedEditorField::Buttons => {
                 r.clear();

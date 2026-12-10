@@ -29,6 +29,8 @@ pub struct HookFilter {
     pub hfdl: bool,
     /// NAVTEX search and rescue messages (subject D).
     pub navtex: bool,
+    /// A watched ALE address heard (an info line starting `WATCH`).
+    pub ale: bool,
     /// Health warnings (disk, temperature, throttling, the clock, nothing
     /// decoded, the noise floor).
     pub health: bool,
@@ -43,6 +45,7 @@ impl HookFilter {
             (Level::Warning, Category::Navtex) => self.navtex || self.warnings,
             (Level::Warning, Category::Health) => self.health || self.warnings,
             (Level::Warning, _) => self.warnings,
+            (Level::Info, Category::Ale) => self.ale && e.text.contains("WATCH "),
             (Level::Info, _) => false,
         }
     }
@@ -188,6 +191,7 @@ mod tests {
             dsc: true,
             hfdl: true,
             navtex: true,
+            ale: true,
             health: false,
         };
         assert!(f.wants(&ev(Level::Error, Category::Rec, "x")));
@@ -199,6 +203,12 @@ mod tests {
         assert!(!f.wants(&ev(Level::Info, Category::Hfdl, "WATCH")));
         let off = HookFilter { hfdl: false, ..f };
         assert!(!off.wants(&ev(Level::Warning, Category::Hfdl, "EMERGENCY")));
+        // ALE: a watched address heard, not an AMD text
+        let watch = "Master: WATCH 13:02  PLA heard on 11226.0 kHz";
+        assert!(f.wants(&ev(Level::Info, Category::Ale, watch)));
+        assert!(!f.wants(&ev(Level::Info, Category::Ale, "AMD from PLA: HELLO")));
+        let off = HookFilter { ale: false, ..f };
+        assert!(!off.wants(&ev(Level::Info, Category::Ale, watch)));
     }
 
     fn wait_for(r: &mut HookRunner) -> Vec<String> {

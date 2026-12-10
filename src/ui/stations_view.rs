@@ -46,14 +46,30 @@ pub fn km_label(km: Option<f64>) -> String {
     km.map_or_else(String::new, |k| format!("{:.0}km", k))
 }
 
-pub fn button_label(m: &StationsModule, b: StationsButton) -> &'static str {
+pub fn button_label(m: &StationsModule, b: StationsButton) -> String {
+    let check = |on: bool, label: &str| format!("[{}] {label}", if on { 'x' } else { ' ' });
     match b {
-        StationsButton::Lookup if m.cfg.lookup => "[x] Lookup",
-        StationsButton::Lookup => "[ ] Lookup",
-        StationsButton::Manager => "[Manager]",
-        StationsButton::Update if m.is_updating() => "[Updating]",
-        StationsButton::Update => "[Update]",
+        StationsButton::Lookup => check(m.cfg.lookup, "Lookup"),
+        StationsButton::Manager => "[Manager]".into(),
+        StationsButton::Update if m.is_updating() => "[Updating]".into(),
+        StationsButton::Update => "[Update]".into(),
+        StationsButton::OnStrip => check(m.cfg.on_strip, "On strip"),
+        StationsButton::NoNavigate => check(m.cfg.no_navigate, "Don't navigate"),
     }
+}
+
+/// The checkboxes' row in `w` columns: `[ ] On strip [ ] Don't navigate`,
+/// the second label shortened in a narrow panel.
+fn checks_labels(m: &StationsModule, w: usize) -> [String; 2] {
+    let strip = button_label(m, StationsButton::OnStrip);
+    let mut nav = button_label(m, StationsButton::NoNavigate);
+    for short in ["No navigate", "No nav"] {
+        if strip.chars().count() + 1 + nav.chars().count() <= w {
+            break;
+        }
+        nav = format!("{} {short}", &nav[..3]);
+    }
+    [strip, nav]
 }
 
 /// One list row, `w` columns: the on-air mark, (searching) the frequency,
@@ -107,13 +123,31 @@ pub fn render_stations_contents(
 
     // `[x] Lookup [Manager] [Update]`
     let mut r: Vec<Tagged> = Vec::new();
-    for (i, b) in StationsButton::ALL.iter().enumerate() {
+    for (i, b) in StationsButton::FIRST.iter().enumerate() {
         if i > 0 {
             r.push((Span::raw(" "), None));
         }
         let sel = focused && field == StationsField::Buttons && m.button() == *b;
         r.push((
             Span::styled(button_label(m, *b), theme.field_style(sel, false)),
+            Some(HitTarget::StationsButton(*b)),
+        ));
+    }
+    rows.push(r);
+
+    // `[ ] On strip [ ] Don't navigate` (0.5.11)
+    let mut r: Vec<Tagged> = Vec::new();
+    for (i, (b, label)) in StationsButton::CHECKS
+        .iter()
+        .zip(checks_labels(m, w))
+        .enumerate()
+    {
+        if i > 0 {
+            r.push((Span::raw(" "), None));
+        }
+        let sel = focused && field == StationsField::Checks && m.button() == *b;
+        r.push((
+            Span::styled(label, theme.field_style(sel, false)),
             Some(HitTarget::StationsButton(*b)),
         ));
     }
@@ -239,8 +273,14 @@ mod tests {
             "{}",
             text(1)
         );
-        assert!(text(3).contains("At 765 kHz:"), "{}", text(3));
-        assert!(text(4).contains("CNR5"), "{}", text(4));
-        assert!(text(9).contains("M 0000-1705 TWN"), "{}", text(9));
+        // 30 columns: the second label shortened
+        assert!(
+            text(2).contains("[ ] On strip [ ] No navigate"),
+            "{}",
+            text(2)
+        );
+        assert!(text(4).contains("At 765 kHz:"), "{}", text(4));
+        assert!(text(5).contains("CNR5"), "{}", text(5));
+        assert!(text(10).contains("M 0000-1705 TWN"), "{}", text(10));
     }
 }

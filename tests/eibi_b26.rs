@@ -190,3 +190,45 @@ fn update_downloads_the_season() {
     assert!(l.readme.is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// How the B26 stations are tuned (spec 54.13): the file marks no utility
+/// station's mode, so names and bands decide.
+#[test]
+#[ignore]
+fn the_b26_stations_tunings() {
+    use shellsdr::eibi::tuning::Tuning;
+    use shellsdr::vfo::model::Mode;
+    let s = Schedule::parse(&decode(&std::fs::read(dir().join("freq-b26.txt")).unwrap()));
+    let mut count = std::collections::BTreeMap::new();
+    for e in &s.entries {
+        *count.entry(e.tuning.label()).or_insert(0) += 1;
+    }
+    println!("{count:?}");
+    if std::env::var("EIBI_LIST").is_ok() {
+        let mut names = std::collections::BTreeMap::new();
+        for e in &s.entries {
+            *names
+                .entry((e.tuning.label(), s.s(e.station).to_string()))
+                .or_insert(0) += 1;
+        }
+        for ((t, n), c) in names {
+            println!("{t}\t{c}\t{n}");
+        }
+    }
+    let of = |name: &str| {
+        s.entries
+            .iter()
+            .find(|e| s.s(e.station) == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .tuning
+    };
+    assert_eq!(of("Shannon Aeradio I"), Tuning::Voice(Mode::Usb));
+    assert_eq!(of("Romaradio IAR"), Tuning::Voice(Mode::Usb));
+    assert_eq!(of("VOK Labrador Coastguard"), Tuning::Voice(Mode::Usb));
+    assert_eq!(of("Shannon Volmet"), Tuning::Voice(Mode::Usb));
+    assert_eq!(of("DWD Pinneberg Met Fax"), Tuning::Fax);
+    assert_eq!(of("DWD 1 Pinneberg RTTY"), Tuning::Rtty);
+    assert_eq!(of("Shannon HFDL (ID7)"), Tuning::Hfdl);
+    assert_eq!(of("Radio Habana Cuba"), Tuning::Voice(Mode::Am));
+    assert_eq!(of("Sound of Hope"), Tuning::Voice(Mode::Am));
+}

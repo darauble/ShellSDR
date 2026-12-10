@@ -8,6 +8,7 @@ pub mod module;
 pub mod parse;
 pub mod readme;
 pub mod schedule;
+pub mod tuning;
 pub mod update;
 
 use std::collections::HashMap;
