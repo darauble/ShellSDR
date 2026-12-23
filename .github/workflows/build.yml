@@ -159,7 +159,10 @@ jobs:
           ls /usr/lib/shellsdr
           test -f /usr/lib/shellsdr/libfax.so.1
           test -f /usr/lib/shellsdr/libdbldrm.so.1
-          for f in copyright GPL-3 THIRD-PARTY.md DejaVu-LICENSE; do test -s /usr/share/doc/shellsdr/$f; done
+          # In the package, not on disk: the docker images keep only copyright under /usr/share/doc
+          for f in copyright GPL-3 THIRD-PARTY.md DejaVu-LICENSE; do
+            dpkg-deb -c dist/shellsdr_*_amd64.deb | grep -q " \./usr/share/doc/shellsdr/$f$" || { echo "::error::$f missing"; exit 1; }
+          done
           ! ldd /usr/bin/shellsdr /usr/bin/shellsdr-client /usr/lib/shellsdr/*.so* | grep 'not found'
       - name: Every plugin loads
         run: |
