@@ -92,6 +92,37 @@ fn recent_lines(
     out
 }
 
+/// `New and gone`: the day's newcomers and the regulars gone quiet, by
+/// kind (spec 61.2), a few names each.
+fn news_lines(
+    news: &[(crate::report::seen::SeenKind, crate::report::seen::News)],
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    use crate::report::seen::some_of;
+    if news.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![
+        Line::default(),
+        Line::from(Span::styled("New and gone", theme.dim_style())),
+    ];
+    for (kind, n) in news {
+        for (what, ids) in [("New", &n.new), ("Gone", &n.gone)] {
+            if ids.is_empty() {
+                continue;
+            }
+            out.push(Line::from(vec![
+                Span::styled(format!("  {what:<6}"), theme.dim_style()),
+                Span::styled(
+                    format!("{} {}: {}", kind.label(), ids.len(), some_of(ids, 10)),
+                    theme.text_style(),
+                ),
+            ]));
+        }
+    }
+    out
+}
+
 fn picture_lines(
     events: &[crate::report::model::Event],
     clock: &crate::report::model::Clock,
@@ -292,6 +323,29 @@ fn today_lines(p: &Period, theme: &Theme) -> Vec<Line<'static>> {
             ),
         ));
     }
+    if g(keys::WSJT_DECODES) + gf(keys::WSJT_DECODES) > 0 || p.max_of(keys::WSJT_STATIONS).is_some()
+    {
+        out.push(row(
+            "WSJT decodes",
+            g(keys::WSJT_DECODES).to_string(),
+            gf(keys::WSJT_DECODES).to_string(),
+            format!(
+                "{}; balloon fixes {}; slots dropped {}",
+                keys::wsjt_modes_text(|k| g(k) + gf(k)),
+                g(keys::WSJT_FIXES) + gf(keys::WSJT_FIXES),
+                g(keys::WSJT_DROPPED)
+            ),
+        ));
+        out.push(row(
+            "WSJT stations",
+            seen(keys::WSJT_STATIONS),
+            String::new(),
+            format!(
+                "distinct calls heard; {} balloons (live)",
+                seen(keys::WSJT_BALLOONS)
+            ),
+        ));
+    }
     out.push(row(
         "FAX pictures",
         g(keys::FAX_PICTURES).to_string(),
@@ -313,6 +367,15 @@ fn today_lines(p: &Period, theme: &Theme) -> Vec<Line<'static>> {
             g(keys::DIGITAL_SWITCHES) + gf(keys::DIGITAL_SWITCHES)
         ),
     ));
+    for (name, live, file) in p.plugin_counters() {
+        let (id, counter) = name.split_once('.').unwrap_or((&name, ""));
+        out.push(row(
+            &format!("{} {counter}", id.to_uppercase()),
+            live.to_string(),
+            file.to_string(),
+            "plugin".to_string(),
+        ));
+    }
     if g(keys::RTTY_CHARS) + gf(keys::RTTY_CHARS) > 0 {
         out.push(row(
             "RTTY characters",
@@ -422,6 +485,7 @@ fn today_lines(p: &Period, theme: &Theme) -> Vec<Line<'static>> {
         ("HFDL", keys::HFDL_MESSAGES),
         ("NAVTEX", keys::NAVTEX_MESSAGES),
         ("ALE", keys::ALE_CALLS),
+        ("WSJT", keys::WSJT_DECODES),
         ("FAX", keys::FAX_PICTURES),
         ("Digital", keys::DIGITAL_BYTES),
     ] {
@@ -433,6 +497,20 @@ fn today_lines(p: &Period, theme: &Theme) -> Vec<Line<'static>> {
                 Span::styled(bars, text),
             ]));
         }
+    }
+    // each plugin type's records (0.6.3-b)
+    for (key, h) in &p.hourly {
+        let Some(id) = key
+            .strip_prefix("plugin.")
+            .and_then(|k| k.strip_suffix(".records"))
+        else {
+            continue;
+        };
+        let bars: String = spark(h).chars().flat_map(|c| [c, c]).collect();
+        out.push(Line::from(vec![
+            Span::styled(format!("  {:<17}", id.to_uppercase()), dim),
+            Span::styled(bars, text),
+        ]));
     }
     out.push(Line::default());
     let maxv = |k: &str| p.max_of(k);
@@ -653,6 +731,9 @@ pub fn render_report_page(
             let empty = Period::new("");
             let day = state.report_day().unwrap_or_default();
             let mut l = today_lines(r.doc().day(&day).unwrap_or(&empty), theme);
+            if r.news_in_memory(&day) {
+                l.extend(news_lines(&r.news(&day), theme));
+            }
             if day == r.today_key() {
                 l.extend(recent_lines(&state.recent(), &clock, theme));
             }
@@ -819,6 +900,11 @@ fn render_settings(
                 "  on ALE watch",
                 format!("[{}]", if c.hook_ale { 'x' } else { ' ' }),
                 "a watched address heard",
+            ),
+            ReportSetting::HookWsjt => (
+                "  on WSJT watch",
+                format!("[{}]", if c.hook_wsjt { 'x' } else { ' ' }),
+                "a watched call heard, a followed balloon's fix",
             ),
             ReportSetting::HookHealth => (
                 "  on health",

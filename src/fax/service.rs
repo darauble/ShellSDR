@@ -81,6 +81,8 @@ impl RecNaming {
                 time,
                 mode: "FAX",
                 vfo_name: &self.vfo_name,
+                ps: "",
+                pi: "",
             },
         )
     }

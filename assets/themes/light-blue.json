@@ -1,0 +1,14 @@
+{
+  "name": "Light Blue",
+  "background": "#FFFFFF",
+  "text": "#0B2F8A",
+  "dim": "#6F8FB8",
+  "accent": "#B5179E",
+  "border": "#4A94DC",
+  "border_focused": "#B5179E",
+  "field_idle": "#5B82B8",
+  "field_selected": "#061A5C",
+  "editing_fg": "#FFFFFF",
+  "editing_bg": "#B5179E",
+  "off_note": "#9DB4D4"
+}

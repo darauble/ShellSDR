@@ -115,6 +115,8 @@ pub enum PopupTarget {
     ConfirmRemoveBookmark(usize),
     /// Confirm removing VFO `idx` (item 1 = remove; 1.0.0).
     ConfirmRemoveVfo(usize),
+    /// Confirm stopping the stream (item 1 = stop).
+    ConfirmStop,
     /// The list to copy / move bookmark `idx` of the selected list to.
     CopyBookmark(usize),
     MoveBookmark(usize),
@@ -137,6 +139,16 @@ pub enum PopupTarget {
     ScheduleVfo,
     /// Confirm removing scheduled job `idx` (item 1 = remove).
     ConfirmRemoveJob(usize),
+    /// The schedule editor's group (spec 64).
+    ScheduleGroup,
+    /// Group `id`: item 0 ungroup, 1 delete with its jobs, 2 cancel.
+    ConfirmRemoveGroup(u64),
+    /// The list to move group `id` (with its jobs) to.
+    MoveGroup(u64),
+    /// The group editor's "Then".
+    GroupThen,
+    /// The group editor's `[Add job…]` (index into `sched_group_pick`).
+    GroupAddJob,
     /// Quitting was refused because the source runs (only [OK]).
     QuitBlocked,
     /// A message with only [OK].
@@ -240,9 +252,22 @@ pub enum PromptTarget {
     AleOwnChannel,
     AleLocation,
     AleDay,
+    /// WSJT view (0.6.23-b): the balloons followed, the watch list.
+    WsjtBalloons,
+    WsjtWatch,
+    /// A plugin's view (0.6.2-b): the records' search, the day shown, a
+    /// prompt the plugin asked for (its answer goes back as a command).
+    PluginSearch,
+    PluginDay,
+    PluginEffect,
     /// RTTY view (0.4.29): a new baud / shift pair.
     RttyAddPair,
     RttySave,
+    /// The RDS window (0.6.7-b): save its text, search the logs.
+    RdsSave,
+    RdsSearch,
+    /// The FM scan's station table (0.6.8-b).
+    RdsScanSave,
     /// The EiBi schedule file (spec 54).
     StationsFile,
 }
@@ -368,6 +393,13 @@ pub struct AppState {
     pub schedule_path: Option<std::path::PathBuf>,
     /// An open schedule job editor.
     pub sched_editor: Option<crate::schedule::editor::ScheduleEditor>,
+    /// The open group editor (spec 64).
+    pub sched_group_editor: Option<crate::schedule::group_editor::GroupEditor>,
+    /// The jobs `[Add job…]` offers (ids, in its popup's order).
+    pub sched_group_pick: Vec<u64>,
+    /// The group whose editor `[Create job…]` came from: it opens again
+    /// when the job editor closes.
+    pub sched_return_group: Option<u64>,
     /// The rows of the schedule's bookmark picker, as (list, index), in
     /// popup order; None for the `List:` row and an empty list's line.
     pub sched_pick: Vec<Option<(usize, usize)>>,
@@ -441,11 +473,26 @@ pub struct AppState {
     /// Every ALE VFO's message service and the view's state (0.6.0).
     pub ale: Option<crate::ale::service::AleService>,
     pub ale_ui: crate::ale_app::AleUi,
+    /// Every WSJT VFO's decodes (0.6.21-b, spec 71).
+    pub wsjt: Option<crate::wsjt::service::WsjtService>,
+    /// The plugin types' services and views (0.6.2-b).
+    pub plugins: crate::plugin_app::Plugins,
     pub navtex: Option<crate::navtex::service::NavtexService>,
     pub navtex_ui: crate::navtex_app::NavtexUi,
     /// What a DRM VFO's receiver reports (0.4.10): the latest status and
     /// the text messages heard.
     pub drm: crate::drm::DrmLog,
+    /// The active VFO's RDS logs by frequency, its window and its
+    /// recording's `.md` (0.6.7-b, spec 65).
+    pub rds: crate::rds::log::RdsStore,
+    pub rds_ui: crate::rds_app::RdsUi,
+    pub rds_rec: Option<crate::rds_app::RdsRec>,
+    /// The FM band scan going on and the last one's table (0.6.8-b).
+    pub fm_scan: Option<crate::fm_scan_app::FmScan>,
+    pub fm_found: Option<crate::fm_scan_app::ScanResult>,
+    /// The RDS day file's last lines and the FM Regulars (0.6.8-b).
+    pub rds_seen: crate::rds::day::Seen,
+    pub rds_regs: crate::regulars::RegularsBook,
     /// The user's location (lat, lon), shared by the decoders (0.4.5).
     pub location: Option<(f64, f64)>,
     /// The fax receiver of a FAX VFO (0.2.2) and its view's state.
@@ -470,6 +517,9 @@ pub struct AppState {
     /// The screen being drawn is painted by a graphical front (0.4.8, spec
     /// 28): the views record their pictures' pixels for it.
     pub pixel_pictures: bool,
+    /// Ctrl is held on the screen being handled: the left-panel modules
+    /// show their numbers for Ctrl+number (spec 68).
+    pub module_numbers: bool,
     /// Pictures made lately, newest last (a picture is made once, not on
     /// every frame).
     pub picture_cache: std::cell::RefCell<Vec<std::sync::Arc<crate::remote::picture::Picture>>>,
@@ -561,6 +611,9 @@ impl Default for AppState {
             schedule: crate::schedule::module::ScheduleModule::default(),
             schedule_path: None,
             sched_editor: None,
+            sched_group_editor: None,
+            sched_group_pick: Vec::new(),
+            sched_return_group: None,
             sched_pick: Vec::new(),
             sched_pick_list: 0,
             now_secs: 0,
@@ -597,9 +650,21 @@ impl Default for AppState {
             hfdl_ui: Default::default(),
             ale: None,
             ale_ui: Default::default(),
+            wsjt: None,
+            plugins: Default::default(),
             navtex: None,
             navtex_ui: Default::default(),
             drm: Default::default(),
+            rds: Default::default(),
+            rds_ui: Default::default(),
+            rds_rec: None,
+            fm_scan: None,
+            fm_found: None,
+            rds_seen: crate::rds::day::Seen::default(),
+            rds_regs: crate::regulars::RegularsBook::new(
+                crate::rds::day::SERVICE,
+                crate::rds::day::sightings,
+            ),
             location: None,
             fax: None,
             fax_ui: Default::default(),
@@ -612,6 +677,7 @@ impl Default for AppState {
             parked: Default::default(),
             remote_shows: (false, false),
             pixel_pictures: false,
+            module_numbers: false,
             picture_cache: Default::default(),
             running: true,
         }
@@ -921,6 +987,27 @@ impl AppState {
         };
     }
 
+    /// Start/Stop as the user asks for it (Space, the Start/Stop controls):
+    /// Stop asks first while the Source's `Ask to stop` is on. Stops the
+    /// program makes itself (a file's end, a schedule) do not ask.
+    pub fn request_toggle_run(&mut self) {
+        if self.run == RunState::Running && self.source.ask_to_stop {
+            let what = match self.source.kind {
+                crate::source::model::SourceKind::File => "playback",
+                crate::source::model::SourceKind::SoapySdr
+                | crate::source::model::SourceKind::Network => "reception",
+            };
+            self.popup = Some(ListPopup::new(
+                format!("Stop {what}?"),
+                confirm_items("Stop"),
+                0,
+            ));
+            self.popup_target = Some(PopupTarget::ConfirmStop);
+            return;
+        }
+        self.toggle_run();
+    }
+
     /// `q`: quit, unless reception or file playback is running. Then a
     /// dialog says to stop it first (closing the help popup, which would
     /// cover it); nothing is stopped for the user.
@@ -1023,7 +1110,7 @@ impl AppState {
     pub fn open_rec_prompt(&mut self, target: PromptTarget) {
         let (title, value) = match target {
             PromptTarget::RecTemplate => (
-                "File name ($t $f $r $n $h $m $s $d $M $y)".to_string(),
+                "File name ($t $f $r $n $h $m $s $d $M $y $ps $pi)".to_string(),
                 self.radio.active().rec_template.clone(),
             ),
             PromptTarget::RecDir => (
@@ -1032,7 +1119,11 @@ impl AppState {
             ),
             _ => return,
         };
-        self.prompt = Some(TextPrompt::new(title, value));
+        let mut p = TextPrompt::new(title, value);
+        if target == PromptTarget::RecTemplate {
+            p = p.with_help(crate::record::naming::TOKEN_HELP);
+        }
+        self.prompt = Some(p);
         self.prompt_target = Some(target);
     }
 
@@ -1071,6 +1162,11 @@ impl AppState {
         let effective = self.source.effective_sample_rate().unwrap_or(0.0);
         let mode = t.mode_label(&settings);
         let prefix = self.rec_clash_prefix();
+        // `$ps` / `$pi` from the station's RDS (0.6.7-b)
+        let (ps, pi) = match self.rds_bookmark_name() {
+            Some((ps, pi)) => (ps, pi.map(|p| format!("{p:04X}")).unwrap_or_default()),
+            None => (String::new(), String::new()),
+        };
         let mut plans = Vec::new();
         for kind in kinds {
             let minimize = (kind == RecKind::Baseband && v.rec.minimize).then(|| Minimize {
@@ -1093,7 +1189,7 @@ impl AppState {
                     }
                     (
                         v.frequency_hz as f64,
-                        1,
+                        t.native_channels(&settings),
                         crate::engine::AUDIO_RATE,
                         t.native_token(),
                     )
@@ -1115,6 +1211,8 @@ impl AppState {
                     time: now,
                     mode: &mode,
                     vfo_name: &v.name,
+                    ps: &ps,
+                    pi: &pi,
                 },
             );
             // Another VFO would write the same name (1.0.0).
@@ -1154,6 +1252,7 @@ impl AppState {
                 kv("decimation", self.source.decimation().to_string()),
                 kv("start_time", now.iso()),
                 kv("timezone", "UTC".to_string()),
+                kv("channels", channels.to_string()),
             ];
             plans.push(RecPlan {
                 kind,
@@ -1269,7 +1368,7 @@ impl AppState {
     pub fn press_file_button(&mut self, b: crate::source::model::FileButton) {
         use crate::source::model::{FileButton, SKIP_SECONDS};
         match b {
-            FileButton::StartStop => self.toggle_run(),
+            FileButton::StartStop => self.request_toggle_run(),
             FileButton::Max => {
                 let f = &mut self.source.file;
                 if self.run == RunState::Stopped {
@@ -1594,6 +1693,12 @@ impl AppState {
                         self.bookmarks.remove_bookmark(i);
                     }
                 }
+                PopupTarget::ConfirmStop => {
+                    // it may have stopped by itself while the dialog was open
+                    if idx == 1 && self.run == RunState::Running {
+                        self.toggle_run();
+                    }
+                }
                 PopupTarget::ConfirmRemoveVfo(i) => {
                     if idx == 1 {
                         // A job's own VFO: the user stops the job (9b).
@@ -1626,6 +1731,24 @@ impl AppState {
                         self.schedule.remove_job(i);
                     }
                 }
+                PopupTarget::ScheduleGroup => {
+                    if let Some(ed) = &mut self.sched_editor {
+                        let o = ed.set_group_index(idx);
+                        self.sched_editor_outcome(o);
+                    }
+                }
+                PopupTarget::ConfirmRemoveGroup(id) => match idx {
+                    0 => self.schedule.remove_group(id, false),
+                    1 => self.schedule.remove_group(id, true),
+                    _ => {}
+                },
+                PopupTarget::MoveGroup(id) => self.schedule.move_group(id, idx),
+                PopupTarget::GroupThen => {
+                    if let Some(ed) = &mut self.sched_group_editor {
+                        ed.set_after_index(idx);
+                    }
+                }
+                PopupTarget::GroupAddJob => self.sched_group_add_confirm(idx),
                 PopupTarget::ScheduleList => self.schedule.select_list(idx),
                 PopupTarget::MoveJob(i) => self.schedule.move_job(i, idx),
                 PopupTarget::ConfirmDeleteSchedList => {
@@ -1712,6 +1835,7 @@ impl AppState {
                     v.toggle_agc();
                 }
             }
+            SourceField::AskToStop => self.source.ask_to_stop = !self.source.ask_to_stop,
             SourceField::FilePath | SourceField::NetServer | SourceField::NetToken => {}
             SourceField::NetAudio => self.source.network.step_bitrate(dir),
             SourceField::NetOpen => {}
@@ -1907,7 +2031,7 @@ impl AppState {
     pub fn global_enter(&mut self) {
         use GlobalField as G;
         match self.global_field {
-            G::StartStop => self.toggle_run(),
+            G::StartStop => self.request_toggle_run(),
             G::Spectrum => self.toggle_spectrum(),
             G::Waterfall => self.toggle_waterfall(),
             G::CenterFree => self.toggle_tune_mode(),
@@ -2333,7 +2457,10 @@ impl AppState {
         }
         // The editor form is modal and text-heavy: every key is text, so a
         // letter typed on a field edits it instead of firing an accelerator.
-        if self.bm_editor.is_some() || self.sched_editor.is_some() {
+        if self.bm_editor.is_some()
+            || self.sched_editor.is_some()
+            || self.sched_group_editor.is_some()
+        {
             return true;
         }
         self.bookmarks.is_filter_editing()
@@ -2443,9 +2570,26 @@ impl AppState {
         }
     }
 
+    /// A new bookmark of the active VFO for list `list`: "New Bookmark"
+    /// (or "… (n)"); a WFM station with RDS is named after its PS and
+    /// keeps its PI (`rds_pi`, 0.6.7-b).
+    fn new_bookmark(&self, list: usize) -> Bookmark {
+        let rds = self.rds_bookmark_name();
+        let base = rds.as_ref().map_or("New Bookmark", |(n, _)| n.as_str());
+        let name = self.bookmarks.unique_bookmark_name(list, base);
+        let mut bm = Bookmark::from_vfo(name, self.radio.active());
+        if let Some((_, Some(pi))) = rds {
+            bm.settings.insert(
+                crate::rds_app::BOOKMARK_PI.into(),
+                serde_json::json!(format!("{pi:04X}")),
+            );
+        }
+        bm
+    }
+
     /// `[Quick Add]`: the active VFO into the selected list as "New
     /// Bookmark" (or "New Bookmark (n)"), without the editor (spec 19.4).
-    fn quick_add_bookmark(&mut self) {
+    pub(crate) fn quick_add_bookmark(&mut self) {
         if self.bookmarks.list_index().is_none() {
             let _ = self
                 .bookmarks
@@ -2454,8 +2598,7 @@ impl AppState {
         let Some(list) = self.bookmarks.list_index() else {
             return;
         };
-        let name = self.bookmarks.unique_bookmark_name(list, "New Bookmark");
-        let bm = Bookmark::from_vfo(name, self.radio.active());
+        let bm = self.new_bookmark(list);
         // The new row is selected; only a failure needs a word.
         if let Err(e) = self.bookmarks.save_bookmark(None, list, bm) {
             self.show_notice(e);
@@ -2472,8 +2615,7 @@ impl AppState {
         let Some(list) = self.bookmarks.list_index() else {
             return;
         };
-        let name = self.bookmarks.unique_bookmark_name(list, "New Bookmark");
-        let bm = Bookmark::from_vfo(name, self.radio.active());
+        let bm = self.new_bookmark(list);
         self.bm_editor = Some(BookmarkEditor::new(
             &bm,
             None,
@@ -2655,12 +2797,22 @@ impl AppState {
             | PromptTarget::AleOwnChannel
             | PromptTarget::AleLocation
             | PromptTarget::AleDay) => self.ale_prompt_confirm(t, &name),
+            t @ (PromptTarget::WsjtBalloons | PromptTarget::WsjtWatch) => {
+                self.wsjt_prompt_confirm(t, &name)
+            }
+            t @ (PromptTarget::PluginSearch
+            | PromptTarget::PluginDay
+            | PromptTarget::PluginEffect) => self.plugin_prompt_confirm(t, &name),
             t @ (PromptTarget::NavtexSearch
             | PromptTarget::NavtexLocation
             | PromptTarget::NavtexSave) => self.navtex_prompt_confirm(t, &name),
             t @ (PromptTarget::RttyAddPair | PromptTarget::RttySave) => {
                 self.rtty_prompt_confirm(t, &name)
             }
+            t @ (PromptTarget::RdsSave | PromptTarget::RdsSearch) => {
+                self.rds_prompt_confirm(t, &name)
+            }
+            PromptTarget::RdsScanSave => self.fm_scan_save(&name),
             PromptTarget::StationsFile => self.stations_file_entered(&name),
         };
         match result {
@@ -2851,6 +3003,19 @@ impl AppState {
         self.tune_active_in(hz, self.tune_mode);
     }
 
+    /// Move the source center to `hz` (within the band); the VFOs keep
+    /// their frequencies as a center change keeps them (the FM scan,
+    /// 0.6.8-b).
+    pub fn set_center_to(&mut self, hz: u64) {
+        let center = self.center_hz();
+        let (lo, hi) = self.center_band();
+        let new_center = hz.clamp(lo, hi);
+        if new_center != center {
+            self.center_freq.retune(new_center);
+            self.user_center_moved(center, new_center);
+        }
+    }
+
     fn tune_active_in(&mut self, hz: u64, mode: TuneMode) {
         let center = self.center_hz();
         let target = match mode {
@@ -2949,6 +3114,7 @@ impl AppState {
             },
             device_args: self.source.local_device_args(),
             source_kind: self.source.kind,
+            ask_to_stop: self.source.ask_to_stop,
             file_path: self.source.file.path.clone(),
             file_position: self.file_position(),
             source_devices,
@@ -3075,6 +3241,7 @@ impl AppState {
         }
         sh.token = cfg.share.token.clone();
         sh.mute_while_viewed = cfg.share.mute_while_viewed;
+        self.source.ask_to_stop = cfg.ask_to_stop;
         self.source.set_kind(cfg.source_kind);
         if cfg.source_kind == crate::source::model::SourceKind::Network {
             self.network_query_for(cfg.network.device_args.clone());
@@ -3857,7 +4024,7 @@ mod tests {
         let p = &plans[0];
         assert_eq!(p.kind, RecKind::Baseband);
         assert_eq!(p.minimize, None);
-        assert_eq!(p.name, "baseband_13264000Hz_13-40-29_05-11-2026");
+        assert_eq!(p.name, "baseband_13264kHz_13-40-29_05-11-2026");
         assert_eq!(
             (p.channels, p.sample_rate),
             (2, 250_000),
@@ -3883,7 +4050,7 @@ mod tests {
             .unwrap();
         assert_eq!(plans.len(), 1, "Native only by default");
         let p = &plans[0];
-        assert_eq!(p.name, "audio_100000000Hz_13-40-29_05-11-2026");
+        assert_eq!(p.name, "audio_100MHz_13-40-29_05-11-2026");
         assert_eq!((p.channels, p.sample_rate), (1, 48_000));
         assert_eq!(info(p, "mode"), Some("NFM"));
         assert_eq!(info(p, "vfo_name"), Some("Master"));
@@ -3908,8 +4075,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                (RecKind::Native, "100000000Hz_134029_n"),
-                (RecKind::Baseband, "100000000Hz_134029_b")
+                (RecKind::Native, "100MHz_134029_n"),
+                (RecKind::Baseband, "100MHz_134029_b")
             ]
         );
     }
@@ -3933,7 +4100,7 @@ mod tests {
         assert_eq!(p.sample_rate, 15_625, "2 MHz / 128");
         assert_eq!(info(p, "center_freq"), Some("7100000"));
         assert_eq!(info(p, "minimized"), Some("1"));
-        assert!(p.name.starts_with("baseband_7100000Hz"), "{}", p.name);
+        assert!(p.name.starts_with("baseband_7100kHz"), "{}", p.name);
     }
 
     #[test]

@@ -10,6 +10,10 @@
 //!       [offset_hz=0] [mode=usb] [bandwidth_hz=mode default] [volume=1.0] [block=sr/200]
 //!
 //! `offset_hz` is the tuned (dial) frequency minus the file's center frequency.
+//! `COND=nb,nr,anr` (any of them; `anr=OMLSA`, `anr=NR2`, `anr=DFN3` for
+//! the other audio NRs) puts the channel front end's noise
+//! blanker, IF noise reduction (spec 72.7) and audio NR (RNNoise, 72.9) on,
+//! to hear them against the same file without.
 //! `block` is the IQ block size per `process` call; it defaults to SDR++'s
 //! source block (sample rate / 200), which matters because the AGC's
 //! anti-clip look-ahead only scans to the end of the current block.
@@ -114,9 +118,31 @@ fn main() {
     );
 
     let mut chain = VfoChain::new(sr, offset, mode, bw, AmAgcMode::Audio);
+    let cond = std::env::var("COND").unwrap_or_default();
+    let mut c = shellsdr::vfo::types::Settings::new();
+    let mut anr = None;
+    for k in cond.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+        // `anr` is RNNoise, `anr=OMLSA`, `anr=NR2`, `anr=DFN3` the others
+        if let Some(kind) = k.strip_prefix("anr") {
+            let kind = kind.strip_prefix('=').unwrap_or("RNNoise");
+            let kind = shellsdr::dsp::audio_nr::Kind::parse(kind).expect("an audio NR");
+            anr = shellsdr::dsp::audio_nr::AudioNr::new(kind);
+            assert!(anr.is_some(), "{kind:?} is not in this build");
+        } else {
+            c.insert(k.into(), true.into());
+        }
+    }
+    chain.set_conditioning(&shellsdr::vfo::front::Conditioning::from_settings(&c));
+    if !cond.is_empty() {
+        eprintln!("conditioning: {cond}");
+    }
     let mut audio: Vec<f32> = Vec::new();
     for b in iq.chunks(block) {
-        audio.extend(chain.process(b));
+        let mut a = chain.process(b);
+        if let Some(nr) = &mut anr {
+            nr.process(&mut a);
+        }
+        audio.extend(a);
     }
 
     let over = audio.iter().filter(|v| v.abs() > 1.0).count();

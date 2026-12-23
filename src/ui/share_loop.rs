@@ -112,6 +112,12 @@ impl ShareLoop {
                     );
                     self.viewer = Some(v);
                 }
+                ShareEvent::AudioNow(audio) => {
+                    if let Some(v) = &mut self.viewer {
+                        v.audio = audio;
+                        state.source.share.viewer = Some(v.describe());
+                    }
+                }
                 ShareEvent::Audio(audio) => {
                     if let Some(v) = &mut self.viewer {
                         v.audio = audio;
@@ -290,8 +296,10 @@ pub fn modal_open(s: &AppState) -> bool {
         || s.file_browser.is_some()
         || s.bm_editor.is_some()
         || s.sched_editor.is_some()
+        || s.sched_group_editor.is_some()
         || s.fax_ui.menu.is_some()
         || s.digital_ui.menu.is_some()
         || s.rtty_ui.menu.is_some()
         || s.ale_ui.menu.is_some()
+        || s.plugin_menu_open()
 }

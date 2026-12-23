@@ -4,6 +4,7 @@
 //! from a VFO (`vfo::types::navtex`); this module knows nothing of the UI.
 
 pub mod frame;
+pub mod held;
 pub mod identify;
 pub mod positions;
 pub mod record;

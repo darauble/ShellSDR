@@ -1,0 +1,15 @@
+{
+  "name": "Iron",
+  "text": "#FFE9D6",
+  "background": "#000000",
+  "opacity": 100,
+  "other": "#A07CB0",
+  "types": {
+    "amateur": "#F04A1C",
+    "aviation": "#FFE040",
+    "broadcast": "#C0186E",
+    "marine": "#9A30D0",
+    "military": "#FF9A00",
+    "satellite": "#FFB8A0"
+  }
+}

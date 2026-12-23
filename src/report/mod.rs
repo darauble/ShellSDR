@@ -43,6 +43,8 @@ pub struct ReportConfig {
     pub hook_navtex: bool,
     /// A watched ALE address heard (0.6.0).
     pub hook_ale: bool,
+    /// A watched WSJT call heard, a followed balloon's fix (0.6.24-b).
+    pub hook_wsjt: bool,
     pub hook_health: bool,
     /// The phone status page (spec 49.10): served by a child process
     /// while on, at `status_listen`, for `status_token` (empty: made when
@@ -67,6 +69,7 @@ impl Default for ReportConfig {
             hook_hfdl: true,
             hook_navtex: true,
             hook_ale: true,
+            hook_wsjt: true,
             hook_health: true,
             status_page: false,
             status_listen: crate::status::DEFAULT_LISTEN.to_string(),
@@ -84,6 +87,7 @@ impl ReportConfig {
             hfdl: self.hook_hfdl,
             navtex: self.hook_navtex,
             ale: self.hook_ale,
+            wsjt: self.hook_wsjt,
             health: self.hook_health,
         }
     }
@@ -399,6 +403,8 @@ impl Report {
                 SeenKind::Navtex => keys::NAVTEX_STATIONS,
                 SeenKind::AleStation => keys::ALE_STATIONS,
                 SeenKind::AleChannel => keys::ALE_CHANNELS,
+                SeenKind::WsjtStation => keys::WSJT_STATIONS,
+                SeenKind::WsjtBalloon => keys::WSJT_BALLOONS,
             };
             let (day, month) = (
                 self.seen.day_count(kind, &at.day),
@@ -407,6 +413,32 @@ impl Report {
             self.doc.maximum_apart(&at, key, day, month);
             self.dirty = true;
         }
+    }
+
+    /// `day`'s newcomers and the regulars gone quiet by then, by kind (ALE
+    /// channels left out), the kinds with any. A day of another month than
+    /// the one in memory reads the files (the midnight report at a month's
+    /// end); the Today page asks for the month in memory only.
+    pub fn news(&self, day: &str) -> Vec<(SeenKind, seen::News)> {
+        let other;
+        let s = if day.starts_with(self.seen.month()) {
+            &self.seen
+        } else {
+            other = Seen::open(&self.files, day.get(..7).unwrap_or(""));
+            &other
+        };
+        SeenKind::ALL
+            .into_iter()
+            .filter(|&k| k != SeenKind::AleChannel)
+            .map(|k| (k, s.news(k, day)))
+            .filter(|(_, n)| !n.new.is_empty() || !n.gone.is_empty())
+            .collect()
+    }
+
+    /// Whether `day` is of the month the seen things are kept for (its
+    /// news is cheap).
+    pub fn news_in_memory(&self, day: &str) -> bool {
+        !self.seen.month().is_empty() && day.starts_with(self.seen.month())
     }
 
     /// Everything counted: the months summed, with the distinct things
@@ -419,6 +451,8 @@ impl Report {
             (keys::NAVTEX_STATIONS, SeenKind::Navtex),
             (keys::ALE_STATIONS, SeenKind::AleStation),
             (keys::ALE_CHANNELS, SeenKind::AleChannel),
+            (keys::WSJT_STATIONS, SeenKind::WsjtStation),
+            (keys::WSJT_BALLOONS, SeenKind::WsjtBalloon),
         ] {
             let n = self.seen.lifetime_count(kind);
             if n > 0 {
@@ -489,7 +523,15 @@ impl Report {
         let Some(p) = self.doc.day(day) else {
             return;
         };
-        let md = markdown::day_report(&self.files.profile, day, p, events, &self.clock(offset_min));
+        let news = self.news(day);
+        let md = markdown::day_report(
+            &self.files.profile,
+            day,
+            p,
+            events,
+            &news,
+            &self.clock(offset_min),
+        );
         let path = self.files.markdown_path(day);
         let _ = crate::bookmarks::model::atomic_write(&path, &md);
     }

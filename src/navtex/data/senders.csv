@@ -1,0 +1,24 @@
+# How a NAVTEX text names the station that sends it (DSQrust 0.5.20,
+# ShellSDR 0.6.38-b). Looked for in a text's first six lines; a named sender
+# wins over the letter (a letter misread, or a receiver that heard another
+# frequency than its label says).
+#
+# pattern: words as written, {name} for a word of a station's name in the
+#   station table (one letter off allowed, two in a name of seven letters
+#   or more; the other words one letter off in a word of four or more).
+# station: for a pattern without {name}, the station (its name in the
+#   table) it names.
+#
+# Only the sender's own forms: an issuer's (ESTONIAN NAV WARN, PETERSBURG
+# NAV WARN, BALTIC SEA NAV WARN) is broadcast by other stations too, and
+# tells only where the warning is about (regions.csv).
+#
+# Your own forms go in <message dir>/stations/navtex_senders.csv, read
+# before these.
+pattern,station
+{name} RADIO,
+{name} TURK RADIO,
+ORP {name} RADIO,
+STATHMOS {name},
+COASTAL WARNING {name},
+UKRAINE COASTAL WARNING,Odessa

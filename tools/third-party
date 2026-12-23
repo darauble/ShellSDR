@@ -1,0 +1,86 @@
+#!/bin/bash
+# Writes assets/licenses/THIRD-PARTY.md: every Rust crate compiled into the project's programs and
+# libraries (Cargo.lock's normal dependencies for any target with the features given; not the
+# build scripts' or proc macros', which do not end up in the files), each with its version,
+# licence, source and the licence files from its crate (identical texts once, the later ones
+# pointing to the first). The packages carry it with their other licences. The same file in
+# ShellSDR and its external plugins (DBL-DAB); the project's own path crates are left out.
+#
+#   tools/third-party [--features <list>]           write it (the features of the release build)
+#   tools/third-party --check [--features <list>]   fail when it differs from Cargo.lock's (workflow)
+#
+# Needs cargo, python3 and the crates' sources (cargo fetches them).
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+OUT=$HERE/assets/licenses/THIRD-PARTY.md
+CHECK=; FEATURES=
+while [ $# -gt 0 ]; do
+    case $1 in
+        --check) CHECK=1 ;;
+        --features) FEATURES=$2; shift ;;
+        *) sed -n '2,13p' "$0"; exit 2 ;;
+    esac
+    shift
+done
+FEAT=(); [ -n "$FEATURES" ] && FEAT=(--features "$FEATURES")
+cd "$HERE"
+cargo fetch --locked -q
+TREE=$(cargo tree --locked -e normal,no-proc-macro --target all "${FEAT[@]}" -f '{p}' --prefix none |
+    sed 's/ (\*)$//' | sort -u)
+META=$(cargo metadata --locked --format-version 1)
+NEW=$(TREE=$TREE FEATURES=$FEATURES python3 -I -c '
+import json, os, sys, hashlib, re
+meta = json.loads(sys.stdin.read())
+pkgs = {(p["name"], p["version"]): p for p in meta["packages"]}
+want = []
+for line in os.environ["TREE"].splitlines():
+    m = re.match(r"(\S+) v(\S+)", line)
+    if m and (m.group(1), m.group(2)) in pkgs:
+        want.append(pkgs[(m.group(1), m.group(2))])
+root = next(p for p in meta["packages"] if p["id"] == meta["resolve"]["root"])
+own = sorted({p["name"] for p in want if p["source"] is None})
+feat = os.environ["FEATURES"]
+lic_re = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE)", re.I)
+seen = {}
+out = ["# Third-party Rust crates in %s" % root["name"], "",
+       "Written by `tools/third-party` from `Cargo.lock`: the crates compiled into %s%s, besides" % (
+           root["name"], " (features: %s)" % feat if feat else ""),
+       "its own (%s: %s). Where a crate offers a choice of licences, it is used" % (
+           ", ".join("`%s`" % n for n in own), root.get("license") or "?"),
+       "under the one compatible with the GPL v3 (MIT, Apache-2.0, Zlib, BSD, ISC, 0BSD, Unlicense,",
+       "MPL-2.0 and the like all are).", ""]
+for p in sorted(want, key=lambda p: (p["name"].lower(), p["version"])):
+    if p["source"] is None:
+        continue
+    src = p.get("repository") or "https://crates.io/crates/" + p["name"]
+    out += ["## %s %s" % (p["name"], p["version"]), "",
+            "Licence: %s. Source: <%s>." % (p.get("license") or p.get("license_file") or "?", src)]
+    auth = [re.sub(r"\s*<[^>]*>", "", a) for a in p.get("authors") or []]
+    if auth:
+        out.append("Authors: %s." % ", ".join(auth))
+    out.append("")
+    d = os.path.dirname(p["manifest_path"])
+    files = sorted(f for f in os.listdir(d) if lic_re.match(f) and os.path.isfile(os.path.join(d, f)))
+    if not files:
+        out += ["(The crate has no licence file; its licence is the one named above.)", ""]
+    for f in files:
+        text = open(os.path.join(d, f), encoding="utf-8", errors="replace").read().strip("\n")
+        h = hashlib.sha256(re.sub(r"\s+", " ", text).encode()).hexdigest()
+        if h in seen:
+            out += ["`%s`: the same text as %s." % (f, seen[h]), ""]
+            continue
+        seen[h] = "%s %s'"'"'s `%s`" % (p["name"], p["version"], f)
+        out += ["`%s`:" % f, "", "```text", text, "```", ""]
+print("\n".join(out).rstrip("\n"))
+' <<< "$META")
+if [ -n "$CHECK" ]; then
+    if [ "$NEW" != "$(cat "$OUT" 2> /dev/null)" ]; then
+        echo "assets/licenses/THIRD-PARTY.md is out of date: run tools/third-party${FEATURES:+ --features $FEATURES}" >&2
+        exit 1
+    fi
+    echo "assets/licenses/THIRD-PARTY.md is up to date"
+else
+    mkdir -p "$(dirname "$OUT")"
+    printf '%s\n' "$NEW" > "$OUT"
+    echo "wrote $OUT ($(grep -c '^## ' "$OUT") crates)"
+fi

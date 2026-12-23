@@ -12,6 +12,7 @@ use super::{
     VfoType,
 };
 use crate::dsp::chain::VfoChain;
+use crate::vfo::front::{self, Conditioning};
 use crate::vfo::model::{AmAgcMode, Mode};
 
 /// The audio frequency of the fax carrier (black 1500, white 2300 Hz).
@@ -81,7 +82,7 @@ impl VfoType for FaxType {
     }
 
     fn schema(&self, _: &Settings) -> Schema {
-        serde_json::from_value(json!({
+        let mut schema = json!({
             "vfo_type": FAX,
             "fields": [
                 {"key": LPM, "label": "LPM", "kind": "choice", "default": 120, "bookmark": true,
@@ -93,8 +94,10 @@ impl VfoType for FaxType {
                 {"key": CLOCK_PPM, "label": "Clock", "kind": "number", "default": 0.0,
                  "min": -MAX_PPM, "max": MAX_PPM, "step": 0.1, "unit": "ppm"}
             ]
-        }))
-        .expect("fax schema is valid")
+        });
+        schema["fields"] =
+            front::with_fields(schema["fields"].as_array().cloned().unwrap_or_default());
+        serde_json::from_value(schema).expect("fax schema is valid")
     }
 
     fn normalize(&self, settings: &mut Settings, _: Option<&str>) {
@@ -122,10 +125,11 @@ impl VfoType for FaxType {
         true
     }
 
-    /// Nothing in the settings changes the audio chain: the decoder lives in
-    /// the UI's service, so a ppm step never interrupts the stream.
-    fn dsp_settings(&self, _: &Settings) -> Settings {
-        Settings::new()
+    /// Only the conditioning reaches the chain (taken live, 72.11): the
+    /// decoder lives in the UI's service, so a ppm step never interrupts
+    /// the stream.
+    fn dsp_settings(&self, settings: &Settings) -> Settings {
+        front::keys_of(settings)
     }
 
     fn native_token(&self) -> &'static str {
@@ -155,11 +159,14 @@ impl VfoType for FaxType {
 
     fn build_processor(
         &self,
-        _: &Settings,
+        settings: &Settings,
         source_rate_hz: f64,
         offset_hz: f64,
     ) -> Box<dyn VfoProcessor> {
-        Box::new(FaxProcessor::new(source_rate_hz, offset_hz))
+        let mut p = FaxProcessor::new(source_rate_hz, offset_hz);
+        p.chain
+            .set_conditioning(&Conditioning::for_decoder(settings));
+        Box::new(p)
     }
 }
 
@@ -203,12 +210,20 @@ impl VfoProcessor for FaxProcessor {
         (self.chain.last_channel(), self.chain.if_rate())
     }
 
+    /// The noise blanker is taken live (72.11).
+    fn update_settings(&mut self, settings: &Settings) -> bool {
+        self.chain
+            .set_conditioning(&Conditioning::for_decoder(settings));
+        true
+    }
+
     fn channel_center_offset(&self) -> f64 {
         self.chain.channel_center_offset() - CARRIER_HZ
     }
 
     fn meters(&self) -> ProcessorMeters {
         ProcessorMeters {
+            pilot: None,
             level_db: self.chain.level_db(),
             agc_gain_db: self.chain.agc_gain_db(),
             decoder: None,
@@ -258,10 +273,8 @@ mod tests {
         assert_eq!(s["future"], 1, "unknown keys are kept");
         s.insert(IOC.into(), json!(288));
         assert_eq!(FaxSettings::from_settings(&s).width(), 904);
-        assert!(
-            t.dsp_settings(&s).is_empty(),
-            "no setting rebuilds the chain"
-        );
+        let d: Vec<String> = t.dsp_settings(&s).keys().cloned().collect();
+        assert_eq!(d, [front::NB, front::NB_LEVEL], "only the blanker's keys");
     }
 
     #[test]

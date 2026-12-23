@@ -47,7 +47,7 @@ Version 0.2.0 (2026-11-21, DONE, CONFIRMED 2026-12-07): VFO types, the Work Area
 
 ## 3. Technology choices
 
-- Language: Rust (edition 2024). Toolchain present on dev machine: cargo 1.99.
+- Language: Rust (edition 2024). Toolchain present on dev machine: cargo 1.100; the build images pin Rust 1.100.1.
 - TUI: `ratatui` + `crossterm` with mouse capture enabled.
 - Theming: a `Theme` maps semantic UI roles (idle/selected/editing field states, border/border-focused, text/dim/accent, OFF note) and a waterfall gradient (RGB color stops) + spectrum line color to concrete colors. Themes are selectable and persisted. Built-ins: Default, and "Retro terminal" (black / dark-green #005000 / bright-green #00FF00 / yellow #FFFF00), whose waterfall gradient reuses SDR++'s Zalias colormap stops. The renderer references theme roles, never hardcoded colors. Field states: idle = gray/dark-green, selected = white/bright-green, editing = yellow background + black text; the highlighted frequency digit is black-on-white.
 - Inter-thread messaging: `crossbeam-channel`.
@@ -117,7 +117,7 @@ Every action has a visible, focusable, and mouse-clickable control. Keyboard sho
 - Collapse: the focused module responds to `+`/`-` and a clickable `[+]`/`[-]` glyph in its header, collapsing to header-only or expanding. Applies to Source, each VFO, Bookmarks. Collapsed state persists. Since 0.4.16 a folded module is one line, its title on a rule with no frame below: `─[+] Bookmarks [General]────` (37.3, 38).
 
 ### 6.3 Global controls
-- Start/Stop: start/stop the source stream and all DSP. (`Space` accelerator.)
+- Start/Stop: start/stop the source stream and all DSP. (`Space` accelerator.) Stopping asks first ("Stop reception?" / "Stop playback?", `[Cancel]` selected) while the Source module's checkbox `[x] Ask to stop` is on (the default, below the kind's rows, saved as `ask_to_stop`). It applies to Space and the Start/Stop controls; stops the program makes itself (a file's end, a schedule) do not ask.
 - Global volume: a master gain applied on top of each VFO's own volume.
 - `[x] Mute` (right after `Vol[...]`, its own cursor stop; ENTER, Left/Right or a click toggles it; `m` accelerator): the engine gets volume 0 while muted, the volume level itself is kept. Persisted (`muted` in the TOML).
 - `Panel:[◂ 32 ▸]` (second line, after Theme): the left panel width in columns (section 5). A stepper like Volume: Left/Right or the wheel change it while it is selected, a click on `◂` / `▸` narrows / widens it by one step, and `Ctrl+Shift+Left` / `Ctrl+Shift+Right` are its accelerators from any region (focus does not move). Persisted.
@@ -157,7 +157,7 @@ Two source types, selectable; the module's UI changes to match. Default: SoapySD
 ### 7.2 Baseband file source
 - Select a WAV baseband (IQ) file: ENTER (or a click) on the `File:` row opens a modal file dialog (`ui::file_browser`) in the current file's folder (cursor on it), else the recordings folder. It lists `../`, folders, then `*.wav` files with their size (dot entries hidden), shows the selected file's rate, center and length (or why it is not playable), and has the buttons `[Open] [Up] [Home] [Path…] [WAV only]/[All files] [Cancel]`. Keys: Up/Down/PgUp/PgDn/Home/End move, Enter or Right opens a folder, Enter chooses a file, Left/Backspace goes up, a letter jumps to the next name starting with it, `~` goes home, Tab switches between the list and the buttons, Esc closes. Mouse: a click selects a row, a click on the selected row opens it, the wheel scrolls, a click outside closes. [Path…] opens a typed-path prompt (`~` = home); a folder typed there reopens the dialog in it. An unplayable file keeps the dialog open with the error. Plays I/Q stereo 16-bit PCM (SDR++'s default, read as `/32768` like SDR++) and 32-bit float (SDR++ "Float32 mode"); mono or other formats are rejected with the reason shown in the module.
 - Rows: `Kind`, `File: <name>`, an info line (`250 kHz  13.264000 MHz`, or the load error), the position `m:ss.t / m:ss.t` with a progress bar, `[Start]`/`[Stop] [Rewind]`, `Back: [5s] [10s] [30s] [1m] [5m]`, `Fwd:  [5s] [10s] [30s] [1m] [5m]` (0.5.9-b added [5m]; in a panel too narrow for the spaced row the buttons are drawn without spaces, `[5s][10s][30s][1m][5m]`). Each button is a click target; on a button row Left/Right selects the button and ENTER presses it. [Start]/[Stop] is the same switch as the global Start/Stop; Rewind goes to the beginning; the skip rows are the backward and forward directions. Skips while stopped move the start position; while playing they seek at once.
-- On load: read the center frequency from the RIFF `ICMT` (`center_freq`), else from the file name like SDR++'s file source (the first `[0-9]+Hz`, e.g. `20261104T100029_baseband_13264000Hz.wav`), and tune the center to it (VFOs keep their offsets). While the File source is selected the center is locked to the file's (as SDR++ locks its waterfall center); the VFOs tune freely within the span. The span is the file's sample rate (Source decimation still applies).
+- On load: read the center frequency from the RIFF `ICMT` (`center_freq`), else from SDR#'s `auxi` chunk, else from the file name like SDR++'s file source (the first `digits[.digits]` + `Hz` / `kHz` / `MHz` that is not the sample rate, e.g. `20261104T100029_baseband_13264000Hz.wav`; 66), and tune the center to it (VFOs keep their offsets). While the File source is selected the center is locked to the file's (as SDR++ locks its waterfall center); the VFOs tune freely within the span. The span is the file's sample rate (Source decimation still applies).
 - Playback runs in real time in SDR++'s block size (sample rate / 200, 5 ms), feeding the same decimator, spectrum and VFO chain as a device.
 - At end-of-file: stop and rewind (DEFAULT; looping may be added later as a visible toggle). A user Stop keeps the position (pause).
 - Persisted: `source_kind` and `file_path`; a file that is gone at startup keeps its path and shows the error.
@@ -653,7 +653,7 @@ User request: decode a recorded baseband as soon as possible (weather fax, DSC, 
 ## 18. Version 0.2.7: Digital picture names (DONE, CONFIRMED 2026-12-07)
 User request: two Digital recordings at the same time could write over each other's pictures, as both used fldigi's time-only names (`pic_2026-11-18_190031z.png`).
 
-- A picture is named `pic_` + the VFO's recording template expanded at the time the picture was complete (the same fields as the Markdown file: `$t` = `digital`, `$f` the VFO frequency, `$n`, `$r`...), e.g. `pic_20261122-225707_digital_3955000Hz.png`, still in the `pictures/` subfolder and still `_2`... if taken. [Save] (F2) names the pictures it writes the same way.
+- A picture is named `pic_` + the VFO's recording template expanded at the time the picture was complete (the same fields as the Markdown file: `$t` = `digital`, `$f` the VFO frequency, `$n`, `$r`...), e.g. `pic_20261122-225707_digital_3955kHz.png`, still in the `pictures/` subfolder and still `_2`... if taken. [Save] (F2) names the pictures it writes the same way.
 - Code: `digital::service::RecNaming::{name, picture_stem}`; `write_picture` and `DigitalService::save` take the naming; `AppState::digital_naming` (`digital_app.rs`) builds it for both [Record] and [Save]; fldigi's `mfsk::markdown::picture_stem` is gone.
 
 ## 19. Version 0.3.0: Work Area pages and simpler side modules (DONE, REVIEWED)
@@ -667,7 +667,7 @@ User request (2026-11-24): the Work Area should serve any side module, not only 
 
 ### 19.2 Opening a page
 - Each module with a page shows a button on its first row: Bookmarks `[Manager]`, Schedule `[Manager]`, Report `[Report]`. ENTER or a click opens the page in the Work Area and moves focus to it; when the page is already open, it only moves focus there.
-- Accelerator `o` ("open"): with a module focused, opens its page (6.1: the button is the visible control).
+- Accelerator `o` ("open"): with a module focused, opens its page (6.1: the button is the visible control). Since 0.6.11-b also on a VFO block: the active VFO's view in the Work Area (its tab, `[Master: Voice]`, is the visible control), focused when the view takes keys (`AppState::open_vfo_view`).
 - Opening a page also shows it: in Tabs the second tab switches to it; in Split it takes the half where the VFO view was. The Spectrum tab or half is unchanged.
 - The Work Area joins the Tab cycle after the last module, as the DSC view does now (14.6). The page's frame title names the owner, so it is always clear what is shown.
 - The Work Area follows the focus (0.5.11-b, user request 2026-12-09): a VFO block taking the focus (a click, `v`, Tab) shows that VFO's view in place of a page; the page stays open, and focusing its module again (Bookmarks, Schedule, Report, Stations) shows it again. A page is closed only with Esc; a closed page does not come back. A module without a page (Source, Bandplan, Global) or whose page is closed leaves the Work Area as it is. The tab (Tabs layout) is not changed and the focus stays where it went (`AppState::follow_focus`, after every key and click).
@@ -1156,8 +1156,9 @@ Bandplans as in SDR++: the bands of a plan drawn at the bottom of the spectrum, 
 - Saved in the config: `[bandplan] on, plan, colors` (`colors` absent is System).
 
 ### 29.4 Split themes
+- A UI theme may set `background`: `#RRGGBB`, or `default` / `none` / `transparent` for the terminal's own background (transparent when the terminal is). Absent is the terminal's own. The color is painted into every cell that sets none (empty space, cleared popups), and cells without a text color take `text`.
 - Three kinds of file in the theme directories, by their name: `*.waterfall.json` waterfall colors (`name`, `waterfall` stops), `*.bandplan.json` bandplan colors (`name`, `text`, `background`, `opacity` 0..255 default 100, `other`, `types` by band type), any other `*.json` a UI theme (the roles as before, no waterfall).
-- Shipped and built in: UI Default, Retro terminal, Candy; waterfall Default, Retro terminal, Candy, Iron; bandplan Default, Retro terminal, Candy. Candy's bandplan colors are SDR++'s defaults (amateur red, aviation green, broadcast blue, marine cyan, military yellow, other white, opacity 100); Default's are softer, with satellite magenta; Retro's are greens, yellow and amber.
+- Shipped and built in: UI Default, Retro terminal, Candy, Iron, Light Blue; waterfall Default, Retro terminal, Candy, Iron, Light Blue; bandplan Default, Retro terminal, Candy, Iron, Light Blue. Light Blue is white throughout (`background` #FFFFFF), its waterfall runs from white through light blue to deep blue, and its accent and focused frames are magenta. Iron is a full theme: its UI roles and bandplan colors are drawn from the Iron waterfall's palette (indigo, purple, magenta, orange, yellow). Candy's bandplan colors are SDR++'s defaults (amateur red, aviation green, broadcast blue, marine cyan, military yellow, other white, opacity 100); Default's are softer, with satellite magenta; Retro's are greens, yellow and amber.
 - The waterfall and the bandplan colors are each "System" or a name. System takes the part named as the UI theme; without one, the waterfall of an old theme file, else the first waterfall, and the bandplan colors Default.
 - The UI theme stays `Theme:[...]` in the Global bar and `t`. The waterfall colors are chosen in the Waterfall frame's title, `Colors:[System]`: a click or `T` steps them. The bandplan colors in the Bandplan module. Saved: `theme`, `waterfall_theme` (absent is System), `[bandplan] colors`.
 - A UI theme file of 0.4.8 or older (with `spectrum` and `waterfall`) still loads: its waterfall is also offered as waterfall colors of its name, and System uses it. `spectrum` was not used (the trace takes the top waterfall stop) and is dropped.
@@ -1176,7 +1177,7 @@ Digital Radio Mondiale broadcasts in a VFO, live or from a baseband recording. S
 ### 30.2 The VFO type
 - Id `DRM`, mode label `DRM`, bandwidth 10 kHz (the channel shown), snap 1 kHz, minimum baseband rate 24 kHz, native output Audio (recorded as WAV, token `drm`).
 - Settings: `Service` (1 to 4, kept in bookmarks) and `Passes` (MLC iterations, 1 to 3). A Service change is taken by the running processor (`VfoProcessor::update_settings`, new in 0.4.10: the engine skips the rebuild when the type is unchanged and the processor accepts); a Passes change, a retune or another center rebuilds it (a new receiver, acquiring again in a few seconds).
-- The processor: the channel mixed to DC, decimated by twos, resampled to exactly 24 kHz (I and Q alike), pushed to the receiver. The audio is taken paced to the input (as many samples at 48 kHz as the input lasted), mono (L+R)/2, silence while none is decoded; more than 0.6 s decoded and not yet played is cut to 0.3 s. When the receiver has more than 2 s of input queued (a file played at Max), the DSP thread waits for it, at most 0.5 s per block.
+- The processor: the channel mixed to DC, decimated by twos, resampled to exactly 24 kHz (I and Q alike), pushed to the receiver. The audio is taken paced to the input (as many samples at 48 kHz as the input lasted), mono (L+R)/2 (stereo since 0.6.12-b, 30.4), silence while none is decoded; more than 0.6 s decoded and not yet played is cut to 0.3 s. When the receiver has more than 2 s of input queued (a file played at Max), the DSP thread waits for it, at most 0.5 s per block.
 - Status (`DataItem::DrmStatus`, wire tag 5 with a JSON body so either end may know more fields) every 0.5 s of signal. Without the library the type is unavailable; if the receiver cannot start, one status says why and the audio is silence.
 
 ### 30.3 The DRM view
@@ -1184,6 +1185,12 @@ Digital Radio Mondiale broadcasts in a VFO, live or from a baseband recording. S
 - Lines: the sync lights IO, Time, Frame, FAC, SDC, Audio (`●` ok, `×` CRC error, `◐` data error, `○` none), SNR and MER; mode, bandwidth, interleaving, SDC and MSC QAM, delay and Doppler; the services as buttons `[1 label]` (`(data)` for data services; a click selects it, the chosen one highlighted); the decoded service's label, codec, bit rate, mono/stereo, country/language and the broadcast's clock, with a hint when the codec cannot be decoded (`install libfdk-aac2` for xHE-AAC); the decoded counts (audio, FAC, SDC, with the audio percentage); a stopped decoder's reason.
 - Text messages heard, newest first, with the time (UTC), at most 50; a new frequency starts the list afresh. Then this session's recordings.
 - Not done: data services (Journaline, slideshow) are listed but not shown; the constellation is in the API but not drawn.
+
+### 30.4 Stereo (0.6.12-b)
+User request (2026-12-11), after WFM stereo (65.1): DRM in stereo too.
+- A service whose audio mode is stereo or parametric stereo (HE-AAC v2, the usual kind on short wave; the library's `is_stereo` counts only true stereo, so the status's `audio_mode` 1 or 2 is read too) plays as L, R; a mono one is sent as mono (L+R)/2, so the network uses the doubled Opus rate only for a stereo service (65.1). The processor's `stereo()` is asked after every block (it says how that block is laid out); the status line shows `stereo` / `mono` as before.
+- The native recording is a 2-channel WAV (`native_channels` 2), as for WFM: a recording never changes its format, a mono service is written with L = R.
+- xHE-AAC is not decoded by the library's faad2 (it needs the system's libfdk-aac), so it is not concerned. Checked with the KiwiSDR samples (mono services stay mono, the audio is paced as before); no stereo DRM recording was at hand.
 
 ## 31. Version 0.4.11: the scheduler's "Then" and the tuning in effect (DONE, CONFIRMED 2026-12-07)
 User request (2026-11-28): a scheduler entry may set the next entry: after a recording, go back to the previous Tune only entry or to a chosen one; mark the Tune only entry in effect, and mark what "Then" set.
@@ -1726,9 +1733,9 @@ User request (2026-12-03): in `--gui` the bookmarks' dotted lines down the spect
 - The window paints its own spectrum over the cells (`Overlay::Spectrum`), so the terminal's `┊` lines were covered. The overlay now carries `bookmarks` (Hz, the strip's, as `SpectrumView::bookmarks`; omitted when empty, so an older viewer reads it as before), and `gui::paint` draws a dotted line in the terminal's grey (0x606060) at each one in span, under the DC line, the channels and the VFO markers. The VFO's own zoomed spectrum has none, as in the terminal. A window on an older server gets no lines.
 - Tested: `ui::render` (`the_spectrum_draws_a_dotted_line_at_each_strip_bookmark` checks the overlay too), `remote::wire` (`several_vfos_need_a_peer_that_knows_them` round-trips it).
 
-## 47. VFO types as loadable plugins (SPECIFIED 2026-12-10; to be scheduled after 0.6.0)
+## 47. VFO types as loadable plugins (SPECIFIED 2026-12-10; IN PROGRESS for 0.7.0: step 1 DONE in 0.6.1-b, step 2 in 0.6.2-b, step 3 in 0.6.3-b, step 4 in 0.6.4-b)
 
-User idea (2026-12-03): put a `.so` (a `.dll` on Windows) into a ShellSDR folder, and ShellSDR finds it, loads it and offers it as a VFO type. Specified on 2026-12-10 at the user's request ("specification only"); the work is scheduled after 0.6.0. The user's first plugin is a private decoder kept outside this repository: this section describes only what ShellSDR offers to any plugin.
+User idea (2026-12-03): put a `.so` (a `.dll` on Windows) into a ShellSDR folder, and ShellSDR finds it, loads it and offers it as a VFO type. Specified on 2026-12-10 at the user's request ("specification only"); scheduled on 2026-12-10 as the feature of 0.7.0, built in betas `0.6.x-b` (each tagged `dev/v0.6.x-b`). The user's first plugin is a private decoder kept outside this repository (`../XMPP-HF`, its own specification): this section describes only what ShellSDR offers to any plugin. A demo plugin (`examples/plugins/tone`, and `beacon` in step 2) shows the interface to others. The SDK's licence (decided 2026-12-10): GPL-3.0-or-later, as ShellSDR.
 
 ### 47.1 What is ready
 
@@ -1922,15 +1929,17 @@ The service's `svc_view(rev, viewport)` returns the model when its revision is n
 - Plugin-defined module pages (a page in the Work Area as Bookmarks' Manager), panel rows of its own, a plugin type in the Bookmarks quick filters.
 - A Windows build (spec 50) brings the `.dll` loader into use.
 
-### 47.15 C interface (ABI 1.0, draft)
+### 47.15 C interface (ABI 1.0, draft; 1.1 in 47.21)
 
 ```c
-/* shellsdr_plugin.h, plugin ABI 1.0 (draft, 2026-12-10) */
+/* shellsdr_plugin.h, plugin ABI 1.0 (as built in 0.6.1-b; the file in
+   plugin-sdk/include/ is the source of truth and has the comments) */
 #include <stddef.h>
 #include <stdint.h>
 
 #define SSDR_ABI_MAJOR 1
 #define SSDR_ABI_MINOR 0
+#define SSDR_ERROR ((size_t)-1)   /* proc_process's failure (0.6.1-b) */
 
 typedef struct { float re, im; } ssdr_cf32;
 
@@ -2012,6 +2021,7 @@ typedef struct {
     void  (*svc_destroy)(ssdr_svc *);
 
     void  (*free_str)(char *);
+    char *(*last_error)(void);  /* the calling thread's last failure, or NULL (0.6.1-b) */
 } ssdr_plugin;
 
 /* the one exported symbol */
@@ -2020,10 +2030,80 @@ const ssdr_plugin *shellsdr_plugin_v1(void);
 
 ### 47.16 Steps (each a beta `0.6.x-b` for the user's review, after 0.6.0)
 
-1. [ ] The interface and the loader: `shellsdr_plugin.h`, `vfo::types::plugin` (the `VfoType` and `VfoProcessor` wrappers), the folders, the ABI check, the registry merge, Help's `Plugins` and `--plugins`; the plan and the grant with ShellSDR's channelizers (47.6), the blocks with `t0` and `SSDR_GAP`; audio, meters; the SDK crate with `export_plugin!`; `examples/plugins/tone`; `plugin-run`. Tests: a plugin built in the test run is found, loaded, refused for a wrong ABI, survives a panic.
-2. [ ] The service and the view model: `plugin_app`, `ui::plugin_view` (tabs, status, banner, detail, F-keys, menus, letters, Help rows), `records` tabs with the day files, follow, search, filters, other days; commands and effects; the host services; the Report section; `examples/plugins/beacon`.
-3. [ ] `table` and `text` tabs (virtualized), the channels box, plots (`channel`, `audio`, `plugin`) with markers, pictures; the status page.
-4. [ ] The `.dll` loader and the Windows folders (with spec 50), the README's plugin chapter, VERSION_HISTORY, LESSONS.
+1. [x] The interface and the loader: `shellsdr_plugin.h`, `vfo::types::plugin` (the `VfoType` and `VfoProcessor` wrappers), the folders, the ABI check, the registry merge, Help's `Plugins` and `--plugins`; the plan and the grant with ShellSDR's channelizers (47.6), the blocks with `t0` and `SSDR_GAP`; audio, meters; the SDK crate with `export_plugin!`; `examples/plugins/tone`; `plugin-run`. Tests: a plugin built in the test run is found, loaded, refused for a wrong ABI, survives a panic. **Done in 0.6.1-b (47.17).**
+2. [x] The service and the view model: `plugin_app`, `ui::plugin_view` (tabs, status, banner, detail, F-keys, menus, letters, Help rows), `records` tabs with the day files, follow, search, filters, other days; commands and effects; the host services; the Report section; `examples/plugins/beacon`. **Done in 0.6.2-b (47.18).**
+3. [x] `table` and `text` tabs (virtualized), the channels box, plots (`channel`, `audio`, `plugin`) with markers, pictures; the status page. **Done in 0.6.3-b (47.19).**
+4. [x] The `.dll` loader and the Windows folders (with spec 50), the README's plugin chapter, VERSION_HISTORY, LESSONS. **Done in 0.6.4-b (47.20).**
+
+### 47.17 Step 1 as built (0.6.1-b, 2026-12-10)
+
+- **The ABI** (`plugin-sdk/include/shellsdr_plugin.h`, mirrored in `shellsdr_plugin::ffi`) is 47.15 with two additions: `last_error` (the calling thread's reason for the last failure, freed with `free_str`; the reason in `Plugin X failed: proc_process: panic: index out of bounds at src/lib.rs:84`) and `SSDR_ERROR`, what `proc_process` returns on a failure. `proc_update`, `proc_take`, `free_frames` and all `svc_*` may be NULL (a demodulator has no service). A test compiles a C plugin from the header and compares the sizes and offsets C sees with the Rust mirror.
+- **The SDK** (`plugin-sdk/`, crate `shellsdr-plugin` 1.0.0, a workspace of its own): the types of 47.6 to 47.7 with serde (`Describe`, `Facts`, `Tuning`, `Plan`, `ChannelWant`, `Grant`, `Block`, `Meters`, `Frame`), the traits `Plugin` (type functions without `self`) and `Proc`, and `export_plugin!`, which writes `shellsdr_plugin_v1` and wraps every entry point in a panic guard; the plugin's own panic hook keeps the message instead of printing it over the screen. `export_plugin!` refuses to compile with `panic = "abort"`. The `Service` trait comes in step 2 (the table's `svc_*` are NULL until then).
+- **The examples** are a workspace of their own (`examples/plugins/`), because ShellSDR's release profile aborts on a panic and a plugin must unwind: `tone` (a CW receiver: one exact 12 kHz channel at the VFO, a 127-tap filter, the carrier moved to the pitch, a simple AGC, 48 kHz audio) and `faulty` (a test plugin failing where its `fail` setting says: `create`, `process`, `plan`).
+- **Loading** (`vfo::types::plugin::loader`): the folders of 47.5 (`plugins/` in `$SHELLSDR_LIB_DIR`, `<exe>/../lib/shellsdr`, `~/.local/lib/shellsdr`, `/usr/local/lib/shellsdr`, `/usr/lib/shellsdr`), files with the platform's library extension in name order, read once at the registry's first use. Refused with the reason: a file that cannot be loaded, another ABI major or a newer minor (the id is not read then: the table's layout may differ), an invalid description or schema, a missing required function, an id of a built-in type or of an earlier plugin. Unit tests of the crate see no plugins; `plugin::load_from` loads a given folder (the integration tests).
+- **The type** (`PluginType`, leaked for the run): the schema from the description, `normalize` through the plugin after the schema's defaults, the facts cached per settings (the UI asks every frame), `native` `audio` plays (or `plays_audio`). A failure anywhere sets the type `Unavailable` (`plugin TONE failed: ...`) for the run; its VFOs build a silent processor.
+- **The grant** (`plugin::grant`): channels inside 90 % of the band, at most 64; the rate is the halving `source / 2^k` inside the accepted range nearest the wish, or the wish itself through a rational resampler (two real `dsp::resampler::Resampler`s) from the lowest halving above it when `exact` or when no halving lands in the range. Each channel has its own oscillator and halving channelizer (`dsp::channelizer`). The band channelizer (`dsp::band`) is not used yet: its fixed ±1.35 kHz filter suits HFDL and ALE, not a general channel; the switch for many channels comes with a measurement (step 3).
+- **The processor** (`PluginProcessor`): one `proc_process` per engine block with a block per channel (or the whole band, key `wideband`), audio returned only when the plan asked for it, the first channel's IQ for the zoomed view. `proc_take` is called and the frames dropped until step 2 routes them.
+- **The engine** gives every processor two new calls (default no-ops for the built-ins): `mark(utc, gap)` before each block (UTC of its first sample: the file's base time from its name or time stamp plus the position in playback, the wall clock less the block's length live; `gap` after an overflow or a seek), and `retune(vfo, center)` when the VFO or the band's center moves: a plugin whose new grant has the same keys and rates moves its oscillators and keeps its proc; any other processor is flushed and rebuilt as before.
+- **`--plugins`** prints each file (id, version, author, state, name, path), or the folders searched when there is none. **`shellsdr plugin-run <file> --iq <wav> --vfo <Hz> [--center <Hz>] [--settings <json>] [--audio <wav>]`** loads the one file, plays the recording through it at full speed on the recording's clock and prints the settings, the grant, the seconds, audio samples, frames, level and CPU per second of signal; exit status 1 when the plugin failed. **Help** ends with a `Plugins` section (id, version and state; name; file).
+- **The view** of a plugin VFO is a note with the plugin's name, version and file until the view model (step 2).
+- Not yet (step 2): the Report event and the status bar notice when a plugin fails (the VFO's view says it now).
+- Tests: `tests/plugins.rs` builds the examples (`target/plugins`) and the C plugin, loads them from `target/plugins/test-run/plugins`, and checks the states and reasons, the registry order, a carrier heard at the pitch, a retune that keeps the proc, `t0` and `SSDR_GAP` reaching a C plugin, the failures, and `plugin-run`; `plugin::grant` has the rate and span rules, `engine` the retune-or-rebuild rule. `tone` measures 4 % of a PC core per VFO in a debug ShellSDR at 96 kHz.
+
+### 47.18 Step 2 as built (0.6.2-b, 2026-12-10)
+
+- **The ABI** stays 1.0. One rule is added to the header: after a service call that returns nothing (`svc_input`, `svc_tick`) or may return NULL without failing (`svc_view` unchanged, `svc_command` without effects), a `last_error` that is not NULL is a failure; so every call clears the calling thread's error first (the SDK's guard does). The picture functions of the host table are NULL until step 3.
+- **The SDK** adds `view` (the model of 47.8 with serde: `View`, `Banner` with `Level` `info` / `alert`, `Tab` with `TabKind` `records` / `table` / `text` / `channels` / `picture` / `plot`, `Detail`, `Menu`, `MenuItem` with an on/off state, `Viewport`, `Command`, `Effect`), `host` (`Host`, a wrapper of the table: `log`, `report`, `count`, `notify`, `bell`, `append_line`, `emit_record`, `clock`, `location`, `dirs`; `Waker`, the one handle for the plugin's own threads; `Dirs`, `VfoInfo`), the trait `Service` (`input`, `tick`, `view`, `command`) with `Plugin::Service` and `create_service`, `NoService` for a demodulator (its `svc_*` stay NULL), and `Describe::records`: `RecordLayout` (columns with field, title, width, right alignment; the detail's fields with labels; the fields to filter on). The SDK keeps the view's revision: it serializes the view and gives NULL when it is the same as the last one ShellSDR has.
+- **Differences from 47.8 / 47.10:** the type's Help rows are in its description (`help`), not in the model; a command carries the selected record itself (the whole JSON line), not a record id, and no `row` or `x` yet (tables and plots come with step 3); the effects `choose`, `file` and `bookmark` answer `effect X is not supported yet` as a notice; `append_line` and `emit_record` write on the UI thread (small appends; a writer thread if a plugin needs one).
+- **The host side** (`vfo::types::plugin::service`): `PluginService` owns the host table and its context (the clock, the location, the folders, and what the plugin asked: Report lines, counts, notifications, the bell, records written, write errors), calls `svc_*`, parses the view (kept when unchanged) and the effects. `emit_record` writes `{"v":1,"mode":"<id lowercase>","utc":"YYYY-MM-DDTHH:MM:SSZ",...the record's fields}`; `utc` is the record's (seconds or the same text form) or the clock's; the day file is the local date's. `append_line` takes a plain file name in the messages folder only.
+- **Frames** (`DataItem::PluginFrame {plugin, kind, id, data, t}`): data frames all, status frames the newest per block (also kept per type and VFO in `Plugins::status` for the channels box of step 3), plot frames dropped until step 3. They travel through the engine as the built-in decoders' data, over the remote too (tag 10), and reach `plugin_receive` for the sending VFO (`VfoInfo {index, name, hz}`).
+- **The app** (`plugin_app`): `Plugins` holds a `PluginSvc` per type (the service, a `Book` of one day's records read from the day file and followed by offset, the view state `PluginUi`). `sync_plugins` (every UI pass, `tick` once a second) starts a type's service while one of its VFOs is active or enabled, stops it when none is, keeps the folders, location and clock (the recording's in playback) in step, rolls today's book over at midnight, and carries out what the plugin asked: Report events (category `PLUGIN`, the text starting with the id), counts (`plugin.<id>.records` for each record, `plugin.<id>.<counter>` for `count`; `file.` prefixed in playback), desktop notifications, the bell (also once for each new alert banner text). A failed plugin is reported once (an Error event and the status bar notice) and its service dropped.
+- **Folders:** messages and pictures the type's recordings folder (`Dir:`) as it is (until 0.6.33-b `<recordings folder>/<token>` when the type had no folder of its own), data `~/ShellSDR/plugins/<ID>`, preferences `<profile folder>/plugins/<ID>.json`.
+- **The view** (`ui::plugin_view`): the layout of HFDL's without the channels box: the menu bar (the plugin's menus, then ShellSDR's `Filter` with `All` and up to 12 values per declared field from the day's records; a notice, the search, the filter and another day shown on its right), the status line (the failure in red after one), the tabs (a records tab with its row count), the banner (an alert one black on yellow), the list or the tab's content, the detail (the plugin's `detail`, else the record's declared fields, else all its fields; `utc` shown as local time), the F-key bar (the plugin's, else Help, View, Detail, Search, Follow, Menu; `Follow` reads `Hold` when held). A `text` tab draws its lines' tail; the other kinds say they come with 0.6.3-b. A record with `"watched": true` is drawn yellow and bold. The model is asked in `reconcile_plugin` before drawing, so only while the view is on screen.
+- **Commands ShellSDR keeps:** `help`, `menu`, `next_tab`, `tab:<id>`, `detail`, `follow`, `search`, `clear` (the search and the filter), `filter:<field>=<value>`, `day`, `today`, `copy` (the record's JSON line); every other goes to the plugin with the tab and the selected record. Enter sends `enter` and opens the detail when the plugin answers nothing; Esc clears the search and filter, then closes the detail, then leaves the view; `/` and `f` search and follow unless the plugin's letters take them. Prompts: `PluginSearch`, `PluginDay` (a date), `PluginEffect` (its answer goes back as `{cmd, text}`). The mouse: tabs, rows (a second click opens the detail), the banner (the plugin's `ack`), the menus, the wheel on the list and the detail.
+- **The Report:** the Today and Month pages and the markdown list each `plugin.*` counter as `<ID> <counter>` (live and from files). An hourly line per type comes with the status page (step 3).
+- **Help:** under Plugins, each loaded type's `help` rows after its file.
+- **`beacon`** (`examples/plugins/beacon`): one 8 kHz channel at the VFO (6 to 16 kHz accepted), a 63-tap low-pass of the set bandwidth, the power over 10 ms windows against a floor that falls at once and rises slowly; a burst starts after 3 windows over the threshold and ends after 3 below it (3 dB of hysteresis), shorter ones than `Shortest` are dropped, a gap drops a burst in progress; its frequency offset from the phase step. The service writes a record per burst (`khz`, `vfo`, `dur_s`, `snr`, `level_db`, `offset_hz`, `watched`), counts `bursts`, keeps a watch list in its preferences file (`w` the selected burst's frequency, a prompt for any, clear), and for a watched one raises an alert banner (`a` or a click acknowledges), the bell, a desktop notification and a Report line; `t` tunes to the burst.
+- Tests: `tests/plugins.rs` builds `beacon` too and runs a burst through the processor, the frames into the app, the record into the day file and the book, the drawn view (tab, status, row, F-keys), the watch (letter, preferences file), the alert banner and bell, a plugin's prompt answered, ShellSDR's search, Esc and Filter menu, the tune effect, and the service stopping with the type. Unit tests: the record line, file names, the book's follow (a half line, a replaced file), field texts, the remote's round trip of a frame.
+
+### 47.19 Step 3 as built (0.6.3-b, 2026-12-10)
+
+- **The SDK** (still ABI 1.0, crate 1.0.0): `TabKind::Table {columns, rows}` typed: the columns are `Column`s (`field` is the cell's id, `title`, `width`, `right`; `right` stands for 47.8's `"align": "right"`), `Rows {total, first, items}` of `Row {key, cells}`; `ChannelState {key, label, hz, state, level_db, snr_db}` and `Frame::channels`, which writes the status frame `{"channels": [...]}`; `Describe::plots`: `PlotDecl {id, title, source, span, db}` with `PlotSource` `channel` / `audio` / `plugin` (47.9's `channel` key and `markers` flag are left out: the first granted channel is the one drawn, and markers come with the view); `View::markers` (plot id to `Marker {id, x, width, label, drag}`; `x` in the plot's unit: Hz from the VFO for `channel`, audio Hz for `audio`, the plugin's own for `plugin`); `Command` gains `x`, `plot` and `marker`; `Host::picture_begin(id, width, PictureFormat::Gray8 | Rgb24, title)`, `picture_rows(id, bytes)`, `picture_end(id)`. A plot frame's data is native-endian `f32` dB values (`Frame::plot`).
+- **Tables:** the viewport ShellSDR sends is the table's (`first` = the list's top row, `count` = the rows on screen); rows the model does not carry show `…`. The cursor is a row index kept on its key: after an update the row with the key under the cursor is found again in the rows sent; a key or the wheel moves the index and takes the new row's key. Commands carry `row`, the key under the cursor. Enter sends `enter` (the detail opens when the plugin answers nothing); a click sends `select`, a second click on the same row `activate`.
+- **Text:** the model's lines, the tail shown; Up, PgUp, Home hold a top line (the title says `held: End follows`), going down to the last page follows again.
+- **Channels:** a tab of every VFO of the type: VFO, the channel's label (or key), kHz (the channel's `hz`, else the VFO's), state (`data` bold, `idle` dim), level and SNR, from each VFO's newest status frame (`Plugins::status`). It is a tab, not a box over the list as HFDL's: a plugin chooses where its channels go.
+- **Plots:** `channel` draws ShellSDR's zoomed channel view (`vfo_view::render_channel`, the Voice view's, from the first granted channel's IQ the engine already analyses), its clicks the `ZoomPlot` ones; `audio` the audio waterfall (0 to 4 kHz); `plugin` the newest row as a spectrum line (`SpectrumView`, without the DC and VFO lines) over a waterfall of the last 256 rows per (type, VFO, plot) (`Plugins::plots`; plot frames are ShellSDR's and do not reach the service). The dB range is the declared `db` or follows the rows. Markers are drawn along the plot's top row: `▼` with the label, a `─` span for a width, a picked one inverted. A click on a plot (`HitTarget::PluginPlot`, or `ZoomPlot` in a plugin view) is turned into the plot's unit: when a marker was picked it sends `marker_moved` with `marker` and `x` and drops the pick; else a draggable marker within a column (or its half width) is picked (a notice says to click where it goes; Esc drops it); else `plot_click` with `plot` and `x`. Mouse drag is not used (the mouse layer has no drag events): one click picks, the next places, as the Voice notches.
+- **Pictures:** the host table's picture functions collect the steps (`PicEvent`) in the service's context; the app applies them to the type's pictures (`PluginSvc::pictures`; a new `picture_begin` of an id replaces it; rows only in whole rows; past 64 MiB rows are dropped and the title says so; at most 8192 pixels wide). `picture_end` saves `<YYYY-MM-DD>_<HH-MM-SS>_<id>.png` (local time of the clock: a recording's in playback) in the pictures folder, logs `<ID>: picture <title> saved` with the file (category `PLUGIN`), counts `plugin.<id>.pictures` and notices the path. The tab draws it as half blocks (`▀`, two pixel rows a cell, the top one the foreground) scaled down by a whole factor to fit the width, the newest rows when taller; the title gives its size and the saved file, or `(receiving)`. In the graphical window (`--gui`, and a remote window that takes pictures) the tab records a picture overlay (slot `SLOT_PLUGIN` = 3, fitted, as FAX's and MFSK's): the newest rows that fill the box at its pixel aspect (`Picture::tail_pixels`, from the window's cell size), every `n`th pixel when more than `MAX_PIXELS`; the key is the type, the picture, its size in bytes and the box, so a frame without new rows makes nothing anew; the half blocks show under it until the texture comes.
+- **The Report and the status page:** `plugin.<id>.records` is kept by hour (`model::is_hourly`) and drawn in Activity by hour under the type's id; the work lines (the Today side view and the phone page's Today) list each `plugin.*` counter seen live; the phone page's VFO rows give a plugin VFO its type's mode label.
+- **Not done here:** the band channelizer for many channels (47.17): no plugin asks for more than a few channels yet; it waits for a plugin that does, with a measurement.
+- **`beacon`** gains a `spec` plot of its own (a 64-point DFT of the raw channel, a row every 0.1 s), its channels' state through `Frame::channels`, and in the service a table of the frequencies heard (bursts, best SNR, last; the busiest first; Enter or a second click tunes), a log tab, the `chan` plot with a draggable `mark` (`marker_moved` sets it) and the watched frequencies as markers (`plot_click` answers with the offset), and `m`: a `Map` picture, 288 five-minute slots of the day across, 0 to 60 dB SNR up, brighter where more bursts.
+- Tests: `tests/plugins.rs` goes on through the table (its row and key, Enter tuning), the log's tail, the channels, the plugin's plot rows, picking and placing the mark, a plot click, the map picture drawn and saved; `plugin_tabs` unit tests cover the pictures' rows, ends and PNG, file names, plot rows and channel parsing; `report_view` the counters' work lines and hours.
+
+### 47.20 Step 4 as built (0.6.4-b, 2026-12-10)
+
+- **The loader on Windows:** `loader::plugin_dirs_windows(env, exe, appdata)`: `%SHELLSDR_LIB_DIR%\plugins`, `<exe folder>\plugins` (not `..\lib`: Windows programs keep their DLLs beside the `.exe`, as the client's `opus.dll`), `%APPDATA%\ShellSDR\plugins`; `default_plugin_dirs` picks it with `cfg!(windows)`. Files are taken by `std::env::consts::DLL_EXTENSION` (`dll`), so a plugin is `<name>.dll` (Rust's `cdylib` name on Windows, no `lib` prefix); `libloading` opens it and the rest of the loader (the entry symbol, ABI and id checks) is the same.
+- **Built, not run:** the full ShellSDR does not run on Windows (section 50; only the client, section 56), so a Windows plugin is not loaded anywhere yet. Checked: the SDK and `examples/plugins` build for `x86_64-pc-windows-gnu` in the client's container (`shellsdr-build:win64`): `tone.dll`, `beacon.dll`, `faulty.dll` export `shellsdr_plugin_v1` and import only Windows' own DLLs (`KERNEL32`, `msvcrt`, `ntdll`, `USERENV`, `WS2_32`, `bcryptprimitives`, `api-ms-win-core-synch`); ShellSDR's library (`--no-default-features`) checks for Windows with the loader in it. Unit test `on_windows_the_folders_are_env_beside_the_exe_then_appdata`.
+- **Docs:** the README's chapter "VFO type plugins" (the folders, `--plugins`, `plugin-run`, what a plugin can do, writing one in C or with the SDK, the three examples, the licence); LESSONS' entry for the plugins; VERSION_HISTORY.
+- **For 0.7.0:** the four steps are done; 0.7.0 merges the 0.6.x-b betas as 0.6.0 did. The first real plugin (the user's private decoder, outside this repository) is built against ABI 1.0; what it lacks is added before the release, by adding fields (47.3), not a new ABI.
+
+### 47.21 ABI 1.1: stereo and effects from the service (0.6.13-b, 2026-12-11)
+
+Asked by the first published plugin (DBL-DAB, DAB / DAB+ radio, outside this repository): its audio is stereo, and its Band III scan has to tune without a key press. Both are added as 47.3 allows, by fields at the end, so the ABI is 1.1 and a 1.0 plugin loads unchanged.
+
+- **Stereo audio:** `Plan.stereo` (with `audio`) asks for interleaved L, R at 48 kHz; the grant's `stereo` says whether it was given (a 1.0 ShellSDR gives mono and its grant has no such field, so false). The processor then says `stereo()` (asked after every block, 30.4), so the audio path, the network and the remote treat it as WFM's stereo. `Describe.stereo` makes the type's native recordings 2-channel WAVs.
+- **Effects from the service:** the host table's last field `post_effects(ctx, effects_json)` takes a JSON list of effects (`Notice`, `Tune`, `Prompt`, `Copy`, `Redraw`) at any time the service is called (`tick`, `input`), not only as a command's answer; they are carried out after the call, as a command's are. A `Tune` is carried out only when the active VFO is of the plugin's type (a scan does not move another VFO). Returns -1 for JSON that is not a list of effects. In the SDK: `Host::post_effects(&[Effect])`, which refuses on a 1.0 ShellSDR (`Host::abi_minor()`).
+- Tests: `tests/plugins.rs` (a future ABI is refused by its numbers), the grant's `stereo` only with audio.
+
+### 47.22 External plugins in ShellSDR's release (2026-12-23)
+
+The user's own plugins live in their own repositories (DBL-DAB first), but a user downloads everything from ShellSDR's release page. Adding a plugin is one line; nothing else changes.
+
+- **`plugins.list`** (top of the repository): one GitHub repository per line, `owner/name`; its project is `../<name>` beside the checkout. `#` starts a comment.
+- **What every plugin has** (the convention, DBL-DAB's files are the model): ShellSDR's `tools/dev` with `build release <x64|arm64>` -> `dist/<package>-<version>-<arch>.tar.gz` (`lib/shellsdr/plugins/lib<name>.so`, its tools in `bin/`, its licences in `share/doc/<package>/`: a `NOTICE` of what is in it and where the source is, the licence texts, the Rust crates' notices) and `deb <x64|arm64>` -> `dist/<package>_<version>-1_<amd64|arm64>.deb` (the same tree under `/usr`, by ShellSDR's `tools/mkdeb`, `Recommends: shellsdr`); the SDK from `$SDK_DIR` (default `../ShellSDR/plugin-sdk`); a `.github/workflows/build.yml` that names no plugin (name and version from `Cargo.toml`), takes the SDK from `darauble/ShellSDR` at `master`, installs the amd64 `.deb` on Ubuntu 24.04, 26.04 and Debian 13 and on a `release/vX.Y.Z` tag makes the GitHub release (also the win64 DLL zip, not taken by ShellSDR yet).
+- **ShellSDR's workflow:** the job `plugins` downloads the `.tar.gz` and `.deb` files of each listed plugin's latest GitHub release (the source archives are not release files, so they are left out); a plugin without a release fails a release tag and is only a warning on a branch push. `install-test` installs them with ShellSDR's `.deb` and `shellsdr --plugins` must say `loaded` for as many plugins as there are packages (an ABI ShellSDR no longer takes fails the release); the arm64 ones go through apt's resolver with ShellSDR's. The release attaches them and its notes list the plugin versions included.
+- **Locally:** `tools/dev plugins [x64|arm64|all]` runs each `../<name>/tools/dev build release` and `deb` with this checkout's `plugin-sdk/` and copies the packages into `dist/`.
+- **Licences of the Rust crates** (ShellSDR's packages too): `tools/third-party` (the same file in ShellSDR and the plugins) writes `assets/licenses/THIRD-PARTY.md` from `Cargo.lock`: every crate compiled in (normal dependencies for any target with the release build's features, `--features gui` for ShellSDR; not build scripts' or proc macros'), its version, licence, source, authors and its own licence files, identical texts once. The packages carry it (Linux `share/doc/shellsdr/` with `GPL-3` and the window font's `DejaVu-LICENSE`; the Windows client's `licenses\` with MinGW-w64's runtime notices); the workflow fails while it is out of date (`--check`) and the install tests look for the files. `mfsk-core` is GPL-3.0-only, so the programs as built go out under GPL version 3.
+- **Order of a first publication:** the public ShellSDR must contain `plugin-sdk/` before a plugin's workflow can build (push ShellSDR's master first), then the plugin's release tag, then ShellSDR's release tag.
 
 ## 48. Version 0.4.42-b: bookmarks by list in the scheduler, browsing for folders (DONE, CONFIRMED 2026-12-07)
 
@@ -2189,7 +2269,7 @@ User request (2026-12-03): build the page of 49 so that it can be browsed. The r
 - `tests/status_page.rs` with the real binary: served, `kill -9` brings a new child that gets the events again, a stopped (`SIGSTOP`) child does not make 200 sends wait, Off closes the port.
 - Tried here: ShellSDR `--test` with the File source and the switch on in a scratch profile, the page read with curl and in a headless Firefox at 412x900 (Now with the live file's waterfall); a child fed sample data for Activity, Schedule and Log; the child at nice 10, `oom_score_adj` 1000, gone with ShellSDR's quit. Not tried: a real phone, the Pi.
 
-## 52. Version 0.4.44-b: which station sent a NAVTEX message or an RTTY entry (DONE, CONFIRMED 2026-12-07)
+## 52. Version 0.4.44-b: which station sent a NAVTEX message or an RTTY entry (DONE, CONFIRMED 2026-12-07; the sender named, 0.6.38-b, 52.7; saving the live text, 52.8; what is shown is saved, 52.9)
 
 User request (2026-12-04): the day file of 2026-12-04 had Baltic and Estonian warnings under Horta (Azores), Arkhangelsk's coastal warnings under Pinneberg. Choose the station by the user's location and the regions the text names, without a language model (the target is a Raspberry Pi); the same in DSQrust (0.4.3) and for RTTY.
 
@@ -2238,6 +2318,41 @@ The log of 2026-12-04 again: the 22 F messages are unknown, about the Central an
 - `navtex::stations`: the ITU table (Tallinn U 250 NM, Pinneberg S, Arkhangelsk L), the slots, the cases of the 2026-12-04 log (FA65 unknown about the Central Baltic, ELA4 Arkhangelsk by `text`, LA10 Arkhangelsk sure, J Varna by name and Gislovshammar without a text), the memory, generic words, the user's F for Tallinn.
 - `rtty::stations`: the WMO heading, call, frequency, origin, far waters, the call heard before. `ui::rtty_view`: the station in the rule.
 - All six days of the user's NAVTEX folder were read again with the new rules (an example run, not committed).
+
+### 52.7 Version 0.6.38-b: the sender the text names (DONE)
+
+User request (2026-12-22): MONDOLFO RADIO under EA65 on 518 kHz taken as Niton (and *about* Porto in Portugal for BOCCHE DI PORTO); SPLIT RADIO FA13 and FA23 on 490 kHz, SWEDISH, PETERSBURG, LITHUANIAN, LATVIAN and ESTONIAN NAV WARN F on 518 unknown; BALTIC SEA NAV WARN taken as Antalya. The rules are to be data files, the same in ShellSDR and DSQrust (0.5.20). The user's archive (24 days, 693 messages, read by the ignored test `stations::tests::navtex_corpus` with `NAVTEX_DIR`) had 263 unknown.
+
+- The table: Tallinn F on 518 kHz (current lists; the ITU list of 2017 says U, kept), Split F on 490 kHz, Croatian (Plovput's national service at 00:50 and 04:50).
+- `src/navtex/data/senders.csv` (`pattern,station`, `#` notes): `{name} RADIO`, `{name} TURK RADIO`, `ORP {name} RADIO`, `STATHMOS {name}`, `COASTAL WARNING {name}`, `UKRAINE COASTAL WARNING,Odessa`. `{name}` is a word of a station's name (`name_keys`), a letter off, two in a name of seven letters or more, the word at least four long; the other words a letter off from four letters. The user's `stations/navtex_senders.csv` is read first. Only a sender's own forms: an issuer (ESTONIAN NAV WARN) is broadcast by other stations and stays a place in `regions.csv`.
+- `Stations::sender(text)`: the first form found in the first six lines that are not empty: the words as received and the station's name.
+- `Stations::identify`: a candidate of that name gets 8 points (*named as the sender (MONDOLFO RADIO)*). When no station of that name has the letter on the frequency, `by_name` takes its row with the letter read on another medium wave frequency, else on the frequency, else any, with `How::Name` (`"how": "name"`; an older reader takes it as `letter`); the why says *it sends E on 490 kHz, heard on 518 kHz* or *its letter here is L, read K*. It is remembered only when frequency and letter are its own.
+- `identify::Scored::far`: what the text is about (the median distance of its positions, else of its places) more than 2.5 of a station's ranges from it, the station neither named nor remembered: it is not a candidate.
+- `regions.csv`: PET NAV WARN, BOCCHE DI PORTO, CHIOGGIA, MALAMOCCO, LAGUNA DI VENEZIA.
+- The detail: `Station : Mondolfo IAR, Italy (named in the text as the sender)`.
+- The archive again: 54 unknown (4209.5 kHz texts whose `RADIO` is lost), 208 F messages Tallinn's, 18 Split's, 13 La Maddalena's on 4209.5 kHz, both Mondolfo texts, one Limnos instead of Kerkyra. Tests: senders however misread, a named sender over letter and frequency, Split and Tallinn in the F slot, a far station refused; the 2026-12-04 FA65 is Tallinn's now, and unknown without Tallinn's F.
+
+### 52.8 Version 0.6.38-b: saving the live text (DONE)
+
+User request (2026-12-22): Olympia Radio's NW PRESS was in the live text but not in the list; after Stop and Quit it was not in the day file either. What is open is to be saved when the VFO is moved or turned off, when reception stops (Space), when the program ends however, and on a menu command that ends the live text there, puts it in the list like `NNNN` and goes on receiving. Same in DSQrust 0.5.20.
+
+- `navtex::frame::Framer::cut`: closes the open unit as it is (a free text, a message without `NNNN`, incomplete) and clears the live text; `peek`: what closing would give, the framer untouched.
+- NAVTEX (`NavtexService`): `save_live` (F9 *View*, "Save live text to the list", `NavtexCmd::SaveLive`) cuts every VFO's framer; `keep_vfos` (each `sync_navtex`) flushes a VFO's framer when the VFO is off, gone, no longer NAVTEX or on another frequency; `close_open` when the engine stops (`AppState::close_open_texts`, also RTTY's `Log::flush`).
+- RTTY (`rtty::messages::Log`): `save_live` (F9 *Text*, `RttyCmd::SaveLive`) cuts every VFO's framer, the session's live text cleared; a VFO off or retuned already closed what it had open.
+- Against a crash: `navtex::held::Held` keeps the open units as day file lines in `.shellsdr_navtex_open` and `.shellsdr_rtty_open` in the message folders (DSQrust's are `.dsqrust_…`: both may write to one folder), written at most every 5 s while they change (not a recording's), removed when they are closed as usual; the next start (or folder) takes them in once, unless the day has an entry of the same start.
+- `signals`: SIGTERM, SIGINT and SIGHUP end the run loop as `q` would (the engine stopped, every log flushed); a second signal ends the program at once. `main` flushes NAVTEX and RTTY again after the loop, whatever ended it (`AppState::flush_texts`).
+- Tests: cut and peek, saved and taken in once (NAVTEX, RTTY), a VFO off or moved, the held file, a signal.
+
+### 52.9 Version 0.6.40-b: what the live text shows is saved (DONE)
+
+User report (2026-12-23): the Live box showed a text; "Save live text to the list" said "nothing open to save", emptied the box and added nothing. The message had already been closed by the silence (30 s, a free text 60 s) and written; the live text is only the last 4 000 characters received and stays after a close, so nothing told the user the text was saved. (It turned out to be the previous day's text.)
+
+- Every close says where it went, as a line of its own in the live text: `-- in the list: EA66 --`, `-- in the list: EA66, incomplete, copy 2 (listed once; Every copy lists each) --`, `-- in the list: free text (a filter hides it) --`, `-- in the day file 2026-12-22 --` (`NavtexService::note_of`, `Framer::mark`, the combined live text of several VFOs too). `accept_frames` returns these lines (DSQrust may show them).
+- `Framer::cut` with nothing open saves the live text not yet in the list (after the last kept close or mark) as a free text, however short (`Framer::unsaved`; its start the first visible character's time). With nothing new the live text is left as it is (it was cleared): "nothing new to save: the live text is in the list already".
+- RTTY's Save live keeps the screen when nothing was saved.
+- Tests: `navtex::frame` (after a close only the new text, a short run dropped by the silence saved by hand, a mark), `navtex::service` (a timed-out copy says where it went, Save live keeps the live text, a short text saved).
+
+Also found that day (no change): "Hunting" on SVO 8424 kHz with a strong signal was the station sending only reversals, 200 Hz shift, 20 ms each, for the whole 3 min baseband recording: no SITOR-B to decode.
 
 ## 53. Version 0.4.46-b: bookmarks on and off (DONE, CONFIRMED 2026-12-07)
 
@@ -2561,7 +2676,7 @@ A `Regulars` tab in the DSC view and in the HFDL view (F3 cycles it with the oth
 - A summary per service and day: `<dir>/regulars/YYYY-MM-DD.<service>.json` beside the day files (one per service since 0.5.8-b, as NAVTEX and RTTY may share a folder; 0.5.6-b and 0.5.7-b wrote `YYYY-MM-DD.json`, now unused), each identity with its count, first and last time, channels, an hour mask, its last position and the few fields the detail needs (DSC: counterparts and categories; HFDL: flights, ground stations). Made from the day file, so messages another program wrote (a second ShellSDR, DSQrust) count too.
 - Today's summary is kept in memory as messages come and written at midnight; a past day with no summary (or one older than its day file) is made from the day file once, on a worker, the tab showing `counting 12 of 30 days...` meanwhile. So the tab reads small files only, which matters on the Pi.
 - A shared module `regulars` (the summary, the merge over days, the sorts and filters, the day bars), generic over an identity: each service gives the key and the fields from its records. It has no service of its own and is tested on its own.
-- The Report may later list the day's newcomers and the regulars gone; not in the first step.
+- The Report lists the day's newcomers and the regulars gone quiet (0.6.39-b, 71.21), from its own seen files (spec 27), so for the kinds those count: HFDL aircraft and ground stations, NAVTEX stations, ALE addresses, WSJT calls and WSPR balloons (not DSC or RTTY, which the seen files do not keep).
 
 ### 61.3 Steps (betas `0.5.x-b`)
 1. [x] `regulars`: the summary file, making it from a day file, the merge, sorts, filters, the bars; tests. As built (0.5.6-b): `src/regulars.rs` (`Sighting`, `DaySummary` with `src_len` the day file's length when counted, `summary_of_day`, `merge`, `Regular`, `Sort`, `Show`, `day_bar`, `hour_bar`, `RegularsBook`: the count on a worker thread, `keep_fresh` every 30 s while the view is open, the selection kept by identity); today is counted from its file at each look and not saved (its file still grows), a past day's summary is saved and made again when its day file's length changes. `src/ui/regulars_view.rs` the list and the detail for any service.
@@ -2577,9 +2692,777 @@ User report (2026-12-08): `c` in a decoder view did not clear. Letters with a gl
 ## 63. Version 0.5.14-b: the last messages of each decoder (DONE, CONFIRMED 2026-12-10)
 
 Asked 2026-12-10: "last few calls would be nice. Same for all other decoders, like last 5 ships, last 5 aircraft, last 5 NAVTEX messages and RTTY too", in the Report and on the phone page.
-- `AppState::recent()` (`src/recent_app.rs`): for DSC, HFDL, NAVTEX, RTTY and ALE with something in their lists, the newest 5 (`RECENT`), newest first: the time, the kHz (DSC: none, its line ends with its source label) and one line. DSC: category, from → to, subject, km. HFDL: flight, subject. NAVTEX: the id (`UD05`), the station, B2's subject, the title or the first line. RTTY: the heading and the line after it. ALE: kind, from, (network), → to, the AMD text. Read from the decoders' own lists (the day in view, filters not applied), so nothing is kept twice; a view showing an earlier day shows that day's last messages.
+- `AppState::recent()` (`src/recent_app.rs`): for DSC, HFDL, NAVTEX, RTTY, ALE and WSJT (0.6.39-b: mode, the message, SNR, km) with something in their lists, the newest 5 (`RECENT`), newest first: the time, the kHz (DSC: none, its line ends with its source label) and one line. DSC: category, from → to, subject, km. HFDL: flight, subject. NAVTEX: the id (`UD05`), the station, B2's subject, the title or the first line. RTTY: the heading and the line after it. ALE: kind, from, (network), → to, the AMD text. Read from the decoders' own lists (the day in view, filters not applied), so nothing is kept twice; a view showing an earlier day shows that day's last messages.
 - Report, Today page: `Last heard` after the work table, only when the page shows today; a line per message, the decoder's name on its first.
 - Phone page (49.6, Now): a `Last DSC` / `Last HFDL` ... box per decoder after the schedule; the snapshot's `recent` (`[{"cat", "items": [{"time", "khz", "text"}]}]`).
 - With them (60.6): the ALE VFO block's `Span: 1000 kHz (5 channels)` and `Networks: [HFGCS,HFLink,+2]` (ENTER or a click: the ALE view's Networks tab); no `Soundings` row.
 - Several VFOs of one type (the user's report, 2026-12-10: with two NAVTEX VFOs, switching between them left the same Live text, so which one decoded was unclear). Checked per type: FAX, Digital, RTTY's session and DRM park their state with the VFO (`VfoSlots`), so their screens follow it; DSC, HFDL, NAVTEX and ALE share one service and one list (by design: one day file, one list). Fixed: NAVTEX's Live text and IN PHASE / AFC come from the active VFO (`live_of`, `receiving_of`, `status_of`), the Live box named `Live: <VFO> <kHz>`; HFDL's channels carry their VFO (`ChannelInfo::vfo`, `channels_of`), the box `Channels: <VFO>` and the status line count the active VFO's. ALE already had a VFO column, DSC a status row per VFO.
 - Tests: `two_navtex_vfos_each_show_their_own_live_text_and_state`, `each_vfo_has_its_own_live_text_and_state`, `two_vfos_each_have_their_own_channels`, `the_last_ale_calls_reach_the_report_and_the_status_page`, `the_ale_networks_fit_with_the_count_of_the_rest`, the ALE view test (the block rows).
+
+## 64. Version 0.6.5-b: groups of scheduled jobs (DONE, to be confirmed by the user)
+
+User request (2026-12-11): jobs that run several VFOs over the same time (e.g. three NAVTEX frequencies at once) are tiresome to keep as separate jobs. A group holds the time; its jobs only say what to do.
+
+### 64.1 Decisions (asked and answered 2026-12-11)
+- A group has a name (required, typed when it is made, unique in its list), a start, an optional end, days, Once / Weekly, its own On/Off switch and a "Then". It belongs to one schedule list. No groups inside groups. An empty group is allowed and does nothing.
+- The end is required when one of its jobs is a Record job; with only Tune only and Turn VFO off jobs it may be empty. A group mixes any jobs: Record, Tune only, Turn VFO off.
+- A job in a group has no start, end, days, repeat or Then of its own: the group's apply. It keeps its own On/Off switch (one job of the group can be switched off).
+- Moving a job into a group drops its times and Then. Moving it out gives it the group's start, end, days and repeat, and a Record job the group's Then.
+- Then: the group's Then runs when the group ends (its Record jobs end). The choices are as a job's: stay, the previous Tune (the last Tune only job on that VFO before the start; when that job is in a group, the whole group is applied again), or a chosen job or group. A group as a Then target applies its jobs' tunings again in its order (Record jobs only tune; Turn VFO off jobs are left out; a VFO that records is not retuned).
+- Order: the jobs of a group run in the group's order, top first, also across VFOs (e.g. the first sets the center, the next ones keep it). Ungrouped jobs are ordered by time as before; a group sits among them by its start.
+- Deleting a group asks: Ungroup (the default: its jobs stay, with the group's times) or Delete the group and its jobs.
+- Once: a Once group switches the group off when its occurrence is over, not each job.
+- Display: the group row has ▶ (folded) / ▼ (open), its time, days, the kinds of its jobs, its name; its jobs are indented under it. Folding is saved in the file. Panel and Manager page both.
+
+### 64.2 The file
+- `ScheduleList::groups` (`id`, `name`, `enabled`, `window`, `has_end`, `repeat`, `after`, `folded`); `Job::group` (the group's id; absent: no group).
+- Jobs and groups share one id space, so a Then naming a group is `{"Job": <group id>}`: an older build reads it as a job that is gone (it stays).
+- A job in a group keeps a copy of the group's window and repeat in the file (refreshed whenever the group changes), so the planner and older builds see its times. A file with a group carries `min_version` 0.6.5: an older build opens it read-only.
+
+### 64.3 Keys and controls
+- Manager page: `F7 Group` makes a new group (its editor). On a group row: ENTER folds / unfolds, F3 edits the group, F5 switches it on/off, F6 moves it (with its jobs) to another list, F8 asks Ungroup / Delete with its jobs. F2 on a group row adds a job to that group. `Alt+↑` / `Alt+↓` on a job of a group moves it up / down in the group. A click on ▶ / ▼ folds; a click on a selected row edits it.
+- Panel: ENTER on a group row folds / unfolds; a click on ▶ / ▼ folds; a second click opens the Manager page on it.
+- Job editor: a `Group` row (◂ none ▸ / the list's groups, ENTER a picker). With a group, Start, End, Days, Repeat and Then show the group's and are not used. Leaving the group fills them with the group's.
+- Group editor: Name, Start, End (empty: none), Days, Repeat, Then, the jobs in order (each with `[▲] [▼] [Out]`), `[Add job…]` (an ungrouped job of the list) and `[Create job…]` (saves the group and opens the job editor with the group chosen; the group editor comes back after it), Apply / Cancel.
+
+### 64.4 As built (0.6.5-b, 2026-12-11)
+- `schedule::group`: `Group` (`fire_window`, `time_label`, `mirror`: a job gets its window and repeat and loses its own Then; `release`: out with them, a Record job with its Then; `kinds`), `fires`, `after_of`, `normalize` (on load), `blocks` / `sort_jobs` (a list's order: by the shown start, then end, a group's jobs together in their order; groups with no job by their own time).
+- Planner: `Scheduler::groups`, `fires` (a job's switch, type and group's switch) everywhere a job's `can_fire` was used; `after_of`; `then_targets` (one job, or a group's jobs in order without the ending job, Turn off jobs and unusable types; Previous Tune finding a job of another group gives that group), duplicates dropped when a group's Record jobs end together, a target on a VFO that records (or a job's own VFO) skipped; the VFOs walked in the list order of the jobs due on them; `track_once_groups`; a grouped job's `finish` leaves Once to the group; `next_id` counts groups.
+- Module: `SchedRow` (`Group(id)`, `Job(idx, in_group)`), `rows()`; the cursor is a row and the selection is kept by identity (`Sel`) across sorting and folding; `selected_row`, `selected_index`, `selected_group`, `members`, `group`, `fires`; requests `AddGroup`, `EditGroup`, `AddTo`, `RemoveGroup`, `MoveGroup`; `save_group` (members in their order; a job taken out keeps the times it had), `remove_group(id, with_jobs)`, `move_group` (fresh ids), `toggle_fold`, `move_in_group`; `save_job` mirrors a job's group and puts a newcomer last; `move_job` releases a job from its group first.
+- Job editor: `SchedEditorField::Group` (after `[Fit] [Bookmark]`), `group` / `groups`, `set_group` (out: the form takes the group's times, repeat and Then), `group_note` (the group's values on the disabled rows), `PickGroup`; `build` refuses a Record job in a group without an end.
+- `[Convert to group]` (added at the user's request): on the Group row of a job in no group (`HitTarget::SchedEdToGroup`) and as the Group picker's last item; `can_convert`, `convert` → `SchedEditorOutcome::ToGroup` → `AppState::sched_convert_to_group`: the job is checked and saved as by Apply, then a group of it alone is made with its window, repeat and Then (an end only for a Record job), named after the job (`NAVTEX 2` when taken), and the group's editor opens. Tests: glue `convert_to_group_makes_a_group_of_the_job_with_its_times`, mouse `convert_to_group_clicks_in_the_job_editor`.
+- `schedule::group_editor::GroupEditor` (Name, Start, End, Days, Repeat, Then, the jobs with `[▲] [▼] [Out]`, `[Add job…] [Create job…]`, Apply / Cancel); `AppState::sched_group_editor`, `sched_group_pick`, `sched_return_group` (the job editor from `[Create job…]` returns to the group's editor); popups `ScheduleGroup`, `ConfirmRemoveGroup`, `MoveGroup`, `GroupThen`, `GroupAddJob`; a group's name unique in its list.
+- Screens: the panel's and the page's group rows (`SchedFold` on the triangle), indented jobs without times (the page keeps its columns: the blank days or end column gives the indent back), the group's details (`render_group_details`), the timeline with all of a selected group's jobs, `group_editor_height` sized to its jobs. `sched_group_status`, `sched_group_then_label`; a job's state `Off: its group is switched off`. Phone page: `group` per job, `enabled` as it fires.
+- Keys: `F7 Group`; `Alt+↑` / `Alt+↓` (`AppState::schedule_page_order`, before Alt+arrows become plain arrows) on the page and in the group editor; Help rows.
+- Tests: `group::tests` (4), `group_editor::tests` (3), planner `a_groups_jobs_start_together_in_its_order_across_vfos`, `a_switched_off_group_fires_none_of_its_jobs`, `a_once_group_switches_itself_off_when_it_is_over_not_its_jobs`, `the_groups_then_runs_once_for_its_record_jobs_and_spares_recording_vfos`, `previous_tune_in_a_group_applies_the_whole_group`; module `a_group_sits_by_its_start_with_its_jobs_under_it_and_folds`, `a_jobs_place_in_its_group_moves_and_the_selection_follows`, `a_job_joins_and_leaves_a_group_in_its_editor`, `a_group_is_saved_with_its_jobs_ungrouped_or_deleted`, `a_group_moves_to_another_list_with_its_jobs_and_ids_stay_unique`; editor `a_job_in_a_group_takes_its_times_and_leaving_fills_them`; store `a_schedule_with_a_group_needs_0_6_5_and_reads_back`; glue `a_group_is_made_filled_from_its_editor_and_removed_by_choice`, `a_groups_record_job_tunes_back_to_a_watch_group_when_the_group_ends`; mouse `groups_show_folded_and_open_in_the_panel_and_the_page_and_fold_by_click`.
+- Not tested live yet (no radio here): the user's review on the RSPduo.
+
+## 65. Versions 0.6.6-b / 0.6.7-b: WFM stereo, RDS, stereo recording and stereo network audio (DONE, CONFIRMED 2026-12-11: stereo, RDS, the band scan, the stereo rate and the Client's keys; FM Regulars and the RDS buttons not yet)
+
+User request (2026-12-11): the Voice WFM mode is mono (SDR++'s `BroadcastFM` without its stereo and RDS parts). Add stereo, RDS, stereo native WAV recordings and stereo Opus for remote listening (most deployments are remote), and keep what RDS says.
+
+### 65.1 Decisions (asked and answered 2026-12-11)
+- WFM settings (shown in WFM only): `Stereo` (on by default), `RDS` (on by default), `De-emphasis` (50 µs default / 75 µs / Off), `RDS memory` (1..5 MB, step 1 MB, default 1 MB). Stereo, RDS and De-emphasis are bookmark fields; RDS memory is not, and changing it does not rebuild the processor (the log is trimmed).
+- Stereo follows a pilot lock: without lock the audio is mono (L = R).
+- The audio path carries stereo: a processor may say it gives 2 channels (WFM with Stereo; later DRM); every other type stays mono and is copied to both sides. Output devices get L / R on their first two channels; a mono device gets (L + R) / 2. The plugin ABI 1.0 is unchanged (plugins stay mono; ABI 1.1 in 0.6.13-b lets a plugin give stereo, 47.21).
+- Native recording of Voice in WFM is a 2-channel 48 kHz WAV, also while the pilot drops out (L = R), so a file never changes format. The file source refuses a WAV whose ICMT says `rec_type=audio` (a stereo recording is not I/Q).
+- Network audio: every Opus choice is a pair, `16/32`, `24/48`, `32/64` (default), `48/96`, `64/128`, `96/192` kb/s; PCM likewise 1 or 2 channels. The first rate is used for mono streams (Voice, FAX, WFM without stereo); the doubled one, in stereo, only while the active VFO gives stereo. A pilot dropout does not switch the stream. Viewers always decode as stereo; an older viewer that does not announce stereo gets mono. The saved bit rate stays the first number (old configs keep working).
+- RDS: PI, PS, PTY, PTYN, TP / TA, RadioText, RadioText Plus (artist / title), CT (clock), AF list; block error rate as reception quality.
+- The RDS log sticks to the frequency: each frequency of a WFM VFO keeps its own log; tuning away and back (by hand, bookmark, scheduled job) shows its earlier text again. A PI change on the same frequency is marked, never cleared. The logs share the VFO's RDS memory: when full, the frequency left longest ago goes first; within one frequency the oldest change lines go first (header and Repeating section kept, a `… earlier changes dropped (limit N MB) …` line marks the cut). Memory only: not kept across restarts.
+- Repeats: while logging, each field keeps a hash of every value seen; a new value gets a timestamped line, a known one only counts (first / last seen) in the `## Repeating` section at the end. A value is taken only when complete and received the same twice. A scrolling PS (8-character pieces of a sentence) is detected and joined into one line.
+- Native recording writes beside the WAV an `.md` of the same name (one per recording, across WAV parts; not size-limited), the same Markdown as the window.
+- Alarm (PTY 31): a notice, a Report counter, and a 🔴 line written to `rds-alerts/YYYY-MM-DD.md` in the recordings folder (local date) even when not recording (station, PI, frequency, RadioText).
+- Also in this version: PS names on the spectrum (like bookmark labels) for frequencies with RDS seen; AF list clickable in the window (retune; a key makes a bookmark), an AF marked ✓ when the same PI is received there; a new WFM bookmark is named after the PS and keeps the PI; recording name variables `$ps` and `$pi`; `/` searches all frequencies' logs (Enter goes there); `C` copies "Artist — Title" of the selected song; the phone page shows PS and the song of a WFM VFO; the RDS clock's difference from the system clock.
+- Later (after this foundation): an FM band scan (station table), PI codes in Regulars (spec 61); possibly TA / PTY triggers in the scheduler and EON.
+
+### 65.2 The Markdown (Obsidian: `==…==` is a highlight)
+Every time is written twice: UTC, then local with its offset (the time zone the day files use).
+```
+# LRT RADIJAS
+
+## 102.6 MHz
+PI 5201 · News · TP · Stereo · first heard 2026-12-11T12:30:02Z / 2026-12-11 14:30:02+02:00
+Alternative frequencies: 99.1 ✓, 100.6, 103.8 ✓, 105.2
+
+2026-12-11T12:30:15Z / 2026-12-11 14:30:15+02:00 LRT Radijas – žinios kas valandą
+2026-12-11T12:31:40Z / 2026-12-11 14:31:40+02:00 PTY: News → Pop Music
+
+## 2026-12-11T12:34:02Z / 2026-12-11 14:34:02+02:00 Artist — Title
+2026-12-11T12:34:10Z / 2026-12-11 14:34:10+02:00 Dabar groja: Artist — Title
+
+==🟡 2026-12-11T12:41:07Z / 2026-12-11 14:41:07+02:00 PI changed: 5201 → 6203 (another station heard)==
+# RADIO XYZ
+PI 6203 · Pop Music
+
+==🟡 2026-12-11T12:52:30Z / 2026-12-11 14:52:30+02:00 PI changed: 6203 → 5201==
+# LRT RADIJAS
+
+==🔴 2026-12-11T12:55:00Z / 2026-12-11 14:55:00+02:00 ALARM (PTY 31): <RadioText>==
+
+## Repeating
+| Field | Text | Count | First | Last |
+|---|---|---|---|---|
+| RadioText | www.lrt.lt | 214 | 2026-12-11T12:30:20Z / … | 2026-12-11T14:02:11Z / … |
+```
+- `#` the station (PS; repeated after every PI change, both ways), `##` the frequency with its header and AF list, `##` a song (RadioText Plus) with its time, plain timestamped lines for other changes, `==🟡 …==` a PI change, `==🔴 …==` an alarm.
+
+### 65.3 The FM Work Area window
+- In the WFM Voice view: a stereo indicator (pilot level, lock), the RDS lines (PI, PS, PTY, RadioText, song, quality, clock difference) and a scrollable window of the current frequency's log in the Markdown above (🟡 lines yellow, 🔴 red). Scroll back / forth; `F2` saves it (recordings folder, suggested name, as NAVTEX / RTTY saves); `/` search; `C` copy song; AF entries clickable.
+
+### 65.4 Build plan
+1. `dsp::stereo`: pilot band-pass + PLL with lock detector, composite delay, L−R from the doubled pilot, 15 kHz low-pass of both, matrix, two resamplers, de-emphasis per channel; settings in `VoiceSettings`.
+2. Engine: stereo frames through `mix`, the queues, `Outputs`, the cpal callback, the tee; `VfoProcessor` channel count; audio spectrum and silence on (L + R) / 2.
+3. Recording: native channel count from the type (`VfoType` method, Voice WFM = 2), ICMT `channels`, PI / PS once known; file source guard.
+4. `rds`: 57 kHz to DC, filter, decimate, Costas loop, symbol timing (1187.5 baud), differential decoding, block sync by syndrome with offset words, one-bit correction; groups 0A/0B, 1A (ECC), 2A/2B, 4A, 10A, RT+ (ODA via 3A); `DataItem::Rds`, about twice a second (also over the network).
+5. RDS log per frequency with hashes, memory budget, Markdown writer (window, `.md` beside recordings, alarm day file).
+6. Network: stereo Opus / PCM, the paired bit-rate list, stereo announced in the hello.
+7. UI: the WFM view and window, spectrum PS labels, bookmarks and `$ps` / `$pi`, phone page, Report counter, Help.
+- Tests: synthetic MPX (left-only tone ≥ 30 dB separation, no pilot → L = R), synthetic RDS groups decoded exactly (PS, RT, RT+, PI change, PTY 31), scrolling PS joined, repeats counted, memory trim keeps header and Repeating, stereo WAV written and refused by the file source, Opus stereo round trip and mono fallback for an old viewer. A real FM-band I/Q recording from the user when available.
+
+### 65.5 As built: stereo (steps 1–3 and 6, 2026-12-11; RDS waits for the user's remote test)
+- The RDS and RDS memory settings come with the RDS step; this step adds `stereo` (on) and `deemphasis` (`Us50` / `Us75` / `Off`, `vfo::model::DeemphMode`) to `VoiceSettings` (shown in WFM only, bookmark fields). The VFO keeps them with Voice's other keys in its stash (`Vfo::voice` reads them there).
+- `dsp::stereo::StereoDecoder`: a 19 kHz resonator (Q 15, no phase shift at its centre) into a 2nd-order PLL (12 Hz loop, ±40 Hz pull, error normalized by the pilot level); lock when the in-phase level is above 0.03 (off below 0.018) with a small quadrature, held 0.15 s; the difference signal `2·m·sin 2θ` fades in and out over 50 ms. `VfoChain::with_wfm(stereo, deemph)`: the difference gets its own 15 kHz low-pass, L = sum + diff, R = sum − diff, each its own resampler and de-emphasis; interleaved. `VfoChain::pilot`.
+- Engine: `AudioFrame = [f32; 2]`, `AudioBlock { stereo, frames }`; `VfoProcessor::stereo` (interleaved output), `frames_of` / `mono_of`; frames through `mix`, the extras' queues, `Outputs`, the tap and the tee; `Shared::stereo` (a stereo processor is heard). Audio output: L, R to the first two channels, (L + R) / 2 to a mono device and further channels. `ProcessorMeters::pilot`, `VfoViewFrame::pilot` (sent at the end of a view frame; an older peer stops before it); the meters line ends `Stereo ● pilot −21 dB` / `Stereo ○ no pilot: mono`.
+- Recording: `VfoType::native_channels` (Voice WFM: 2), `RecSink::push_frames` (mono files get (L + R) / 2), ICMT `channels`; the file source refuses a WAV with a `rec_type` other than `baseband`.
+- Network: `StartReq::stereo`, `Msg::Window::stereo` (an older peer: false, mono); frame kind 10 `Frame::AudioStereo`; `opus::Packer::for_peer` / `pack_block` (mono at the rate, stereo Opus at twice it, PCM L, R; a layout change drops < 20 ms); the decoder is always stereo; `LinkAudio` labels `Opus 64 kb/s stereo` while stereo comes. The bit-rate list reads `Opus 32/64 kb/s` (the saved number is the mono rate).
+- Tests: `stereo::tests` (lock, no false lock, difference in phase and size), `chain::tests::wfm_stereo_keeps_left_and_right_apart` (≥ 30 dB both ways, no pilot → L = R), `wfm_without_stereo_stays_mono_and_75us_cuts_more_treble`, `opus::tests::stereo_keeps_its_sides_at_twice_the_rate_and_mono_stays_mono`, `remote::tests::a_wfm_station_comes_through_the_server_in_stereo` (served file → client: left ≫ right, `Opus 64 kb/s stereo`; the server tests take turns: two SoapySDR enumerations at once kill the process), wire round trips, the file guard, the output's channel mapping.
+- The user's recordings (250 kHz, 106.6 and 107.1 MHz, `examples/wfm_stereo_wav`): the pilot locks in the first second at −20.6 dB and holds 99–100% of the time; side / mid −5..−26 dB (real stereo); about 4.5× real time on one core.
+- Not done: DRM stereo (its decoder gives L, R; still mixed to mono), the GUI client's own label of the doubled rate (it shows what `Viewer::audio` says).
+
+### 65.6 As built: RDS (0.6.7-b, steps 4, 5 and 7, 2026-12-11)
+- `rds::demod`: the multiplex (at the WFM IF rate, before the audio low-pass) mixed from 57 kHz with a rotating phasor, a box-car sum to about 50 kHz, the rational resampler to 19 kHz (16 samples a bit), a 2.4 kHz low-pass, a Costas loop (15 Hz, ±60 Hz pull), a biphase matched filter (first half minus second half of a bit), the sampling phase of the 16 with the most energy (averaged over ~500 bits, changed only for one 15% better), differential decoding.
+- `rds::blocks`: syndrome with the five offset words; before sync any bit position, two good blocks 26·k bits apart in the right order give sync; in sync a one-bit error is mended; sync lost at 20 bad blocks of the last 50. `BlockStats` give the quality: good / expected blocks over ~4 s.
+- `rds::decoder`: a PI needs two groups in a row; PTY and TA likewise; PS, RT and PTYN only complete and the same twice; RT A/B flag starts a new text; RT ends at CR; RT+ found through 3A (AID 4BD7), tags 1 (title) and 4 (artist); 4A clock; 1A ECC; AF method A codes, told when the list has not grown for 10 s. `rds::charset`: the IEC 62106 basic table.
+- `VfoChain::with_rds`; the Voice processor sends `DataItem::Rds(RdsReport)` every 0.5 s of signal when something changed (`info`, `events` with UTC times, `stereo`). Wire data tag 11 (JSON); the server sends it only to clients of 0.6.7 or later (`wire::rds_data`).
+- `rds::log`: `RdsStore` per VFO (a VFO slot), `FreqLog` per 50 kHz key; entries Station / Line / Song / Alarm; counted values by (field, hash), with the line dropped from the memory a value seen once goes too; a returning PI takes its earlier name and AF list; a song heading is put above the RadioText that named it; the station clock is a line when its difference from ours changes by over 90 s; a PS run (changes under 6 s apart, ended by a pause or a piece coming round) is joined by overlap. The heading name is the most frequent PS of the section.
+- App (`rds_app`): `RDS memory` read from the settings on each report (not a processor setting); alarms to `rds-alerts/<local date>.md` in the active VFO's recordings folder, a notice, Report event (category `RDS`) and `rds.alarms`; `rds.songs` counted. The recording's `.md` (`RdsStore::unlimited`, seeded from what the station says at the start) is rewritten every 5 s when changed and at the end.
+- UI: the Voice view in WFM with RDS: plots smaller, the 3 RDS lines (AFs clickable: `HitTarget::RdsAf`), the log window (wheel scrolls), Help section. PS names in the spectrum's bottom plot row (active VFO's logs; the graphical viewer does not draw them yet). `$ps` / `$pi` (`noPS` / `noPI` when unknown). Bookmarks: name from the PS, `rds_pi` (hex) in the settings. Phone page: `ps`, `song` per VFO.
+- Real recordings (M-1 106.6 MHz, Radiocentras 107.1 MHz): PI, PS (scrolling on M-1), PTY, ECC E2, AF lists, RadioText and RT+ songs decoded; 89–100% good blocks per 10 s on the 200 s file. Radiocentras sends its clock with UTC an hour late (local time right), which the clock line shows.
+- Tests: block code and sync, character set, decoder (RT twice, RT+), receiver on synthetic multiplex (clean and noisy at 240 kHz), the log (format, scrolling PS, alarm, limit and the stick to frequency, song order), app (`.md` beside a recording, alarm day file, keys, search, AF), `$ps`/`$pi`, RDS through the server to a client.
+- After the commit: the station names reach the graphical viewer (`Overlay::Spectrum.names`, where the terminal put them; older viewers draw none); AF code 250 (an LF/MF frequency follows) no longer adds a false FM frequency.
+- Not done yet: AF method B pairs told apart (they are taken as one list now), EON, the FM band scan and PI codes in Regulars (65.1, later).
+
+
+### 65.7 FM band scan (0.6.8-b, DONE, CONFIRMED 2026-12-11)
+User request: scan the FM band for stations and their RDS; the band is a setting, since some countries have FM from 64 MHz (OIRT, 65.8–74 MHz) or 76 MHz (Japan).
+- WFM settings (not bookmark fields): `Scan band`: Europe 87.5–108 MHz (100 kHz grid, default), Americas 87.9–107.9 (200 kHz), Japan 76–95 (100 kHz), OIRT 65.8–74 (10 kHz), Wide 64–108 (10 kHz below 76 MHz, 100 kHz above), Custom (`Scan from` / `Scan to` MHz, `Scan step` kHz, shown for Custom only); `Scan dwell` 2–20 s (default 6); `Scan threshold` 6–30 dB over the noise (default 12).
+- How: the band is cut into pieces the span covers (0.8 of it; a channel within 40 kHz of the center is looked at from another piece, the DC spike being no station); for each piece the source center moves there, ~2 s to settle, then the spectrum gives the channel power (±50 kHz) at every grid point; a station is a grid point at least the threshold over the frame's median and the strongest within ±150 kHz. Then the VFO dwells on each: done when the station's name (PS) is in (at least 2 s), or no RDS blocks after 3 s, or the dwell is over. From a file the center cannot move: the scan covers the file's span. At the end the VFO and the center go back where they were.
+- RDS reports carry the frequency they were decoded at (`_vfo_hz`), so a report still on its way after a retune goes to its own frequency's log. The RDS logs' frequency grid is 10 kHz (OIRT channels are 30 kHz apart).
+- The Voice view in WFM: `s` starts / stops a scan (progress in the RDS window's title), `t` shows the station table or the log. The table: MHz, station (PS), PI, type, RDS quality, level over the noise, stereo, RadioText; Up / Down select, Enter tunes, `b` bookmarks it (named after the station), `F2` saves the table as Markdown. Each scanned frequency keeps its RDS log as usual. Memory only (like the logs).
+- PI codes in Regulars: 65.8.
+
+### 65.8 FM Regulars (0.6.9-b, built 2026-12-11)
+The user's choices (2026-12-11): every station heard counts (listening, recording, scanning); a row per station code and frequency; a third view of the RDS window.
+- Day file `<recordings>/rds/YYYY-MM-DD.ndjson` (local date): `{"v":1,"mode":"rds","utc","off" (s),"khz","pi","ps","pty","ecc","q","how":"listen"|"scan"}`, written when a report has a PI and a name and the decoder is in sync, at most once per station and frequency in 10 minutes (`rds::day::AGAIN_S`) and whenever its name changes. Summaries `rds/regulars/YYYY-MM-DD.rds.json` as the other services (spec 61.2).
+- Key `PI/MHz` (`5201/102.6`); tags `name:`, `type:`, `ecc:`, `how:`. `t` cycles the RDS window: log → the scan's table (when there is one) → Regulars. Keys there: ↑↓ PgUp/PgDn Home/End, Enter (or a second click) tunes to it, `o` sort (`s` stays the scan), `n` new / gone, `p` the period. The detail below the list (with room): heard, first / last, 14 days, hours, channel, names, types, ECC, heard by (listen / scan).
+- Not done: the country from PI and ECC (no table yet).
+
+### 65.9 The RDS window's buttons (0.6.10-b; the function-key bar 0.6.11-b; 2026-12-11; CONFIRMED 2026-12-11: the stereo rate and the Client's keys)
+User report: the scan had only keys, against 6.1 (every action a visible, clickable control). A first try put a row of buttons above the log; the user found the view cluttered (meters, RDS lines, the log's title, buttons and the log one after another) and asked for the decoder views' function-key bar and rules between the parts. As built:
+- The WFM Voice view with RDS, top to bottom: the plots, the meters line, `RDS` (a rule, then the station, RadioText, song and AFs), `RDS log <MHz>` / `FM stations <band>` / the Regulars list (a rule with the view's title; the scan's progress and notices replace it), `Recordings (this session)`, and at the bottom the function keys: `1Help 2Save 3View 4Scan 5Copy 6NextAF 7Search` in the log; `5Tune 6Bookm` in the station table; in Regulars `5Tune 6Sort 7Show 8Period` (no 2Save). `4Scan` reads `4Stop` while a scan runs. F-keys act whenever the view is on screen (as the decoder views', 14.6); the letters stay as accelerators (`t` view, `s` scan, `c`, `a`, `/`, `b`, `o`, `n`, `p`). Clickable: the keys, the station table's rows (a second click tunes), the Regulars rows, the AFs. `AppState::rds_fkeys`, `rds_fkey`, `rds_button`; `HitTarget::RdsButton`, `RdsScanRow`.
+- Fixed with it (user report): a shared window's status line (`Shared: viewer <ip>, Opus 96 kb/s`) kept the rate it started with while the viewer's own line showed the doubled stereo rate. The share loop now relabels when its packets turn stereo or mono (`ShareEvent::AudioNow`, no Report line, as a weak pilot comes and goes).
+- Fixed with it (user report): the ShellSDR Client's window keys are now those of a terminal's window (`viewer_loop`): F12 or Ctrl+] disconnect, Alt+M mute, Alt+C the next audio compression, Ctrl+Up / Ctrl+Down the volume; the server never gets them (`gui::client::bar_key_of`, `is_window_key`). The bar shows `Disconnect  F12` and `Mute  Alt+M`, the list and the slider name their keys on hover.
+
+## 66. Version 0.6.14-b: the center of a recording, `$f` with its unit (DONE, to be confirmed by the user)
+
+User request (2026-12-12): a recording whose RIFF metadata does not give its center should take it from its name (`…Hz`, `…kHz`, `…MHz`); `$f` in the recording template should carry a unit, the largest that keeps the number whole.
+
+- **The center of a file** (`source::file::describe`), in this order: ICMT `center_freq` (ShellSDR's own); SDR#'s `auxi` chunk (two SYSTEMTIMEs, then the center as u32 Hz at byte 32; `WavInfo::auxi_center_hz`), which DAB recordings from SDR# carry with no frequency in the name; the file name (`center_from_name_except`): the first `digits[.digits]` + `Hz` / `kHz` / `MHz` that is not the file's sample rate (`bayern_2048000Hz_222064000Hz.wav` is centered on 222.064 MHz); when the rate is the only one, it is taken.
+- **`$f`** (`record::naming::freq_label`): MHz when the frequency is a whole number of MHz (`7MHz`, `100MHz`), else kHz when whole kHz (`13264kHz`, `225648kHz`), else Hz (`13264500Hz`); rounded to the Hz first. SDR++ writes `%.0fHz`, and its file source reads only the regex `[0-9]+Hz` (`file_source/src/main.cpp` `getFrequency`): it finds no center in `13264kHz` or `7MHz` and opens such a file at 0 Hz (it does not read the ICMT either). ShellSDR reads all three. Pictures and Markdown files named by the template follow.
+- Tests: `the_frequency_takes_the_largest_whole_unit_and_reads_back`, `the_sample_rate_in_a_name_is_passed_over`, `the_center_comes_from_sdrsharps_auxi_chunk`; the name tests in `app.rs` follow the new `$f`.
+
+## 67. Version 0.6.15-b: help in the file name prompt, a recording's RDS `.md` (DONE, to be confirmed by the user)
+
+User request (2026-12-12): the file name prompt lists the placeholders without saying what they are; `?` should show them. A scheduled WFM recording's `.md` said only `(no RDS received yet)` although RDS was decoded all the time (the window's log, saved by hand, had it).
+
+- **`?` in the file name prompt** (`ui::prompt`: `TextPrompt::with_help`, `toggle_help`): the hint row reads `ENTER = OK, Esc = Cancel, ? = Help` and `?` opens a frame under the prompt (the two centered as one) with every placeholder (`record::naming::TOKEN_HELP`): `$t`, `$f` with its units and rounding (66), `$r`, `$n`, `$h $m $s`, `$d $M $y`, `$ps`, `$pi`, and the rules (text kept as written, `_n` / `_b` without `$t`, `_2` for a name taken, `/` and `\` become `_`). `?` or Esc closes it (Esc then cancels); `?` is not typed (a file name cannot hold it). Other prompts have no help and take `?` as a letter.
+- **The recording's `.md`** (`rds_app::RdsRec`): every write, the last one at the stop included, took the log of the VFO's frequency at that moment. A job's end moves the VFO (its Then, or the tuning before it) before the recording is closed, so the last write found no log there and wrote `(no RDS received yet)` over the hour's text. The `.md` now writes every frequency its own log heard (`RdsStore::markdown_all`, in the order they began), whatever the VFO is tuned to; a late report of a frequency it heard goes in too. It still holds only what was heard from the start of the recording to its end (beginning with what the station said at the start); the window's log, saved with F2, keeps everything, as before.
+- Tests: `question_mark_opens_a_help_frame`, `question_mark_in_the_file_name_prompt_shows_the_placeholders`, `a_recording_md_keeps_its_own_time_after_the_vfo_moves`.
+
+## 68. Version 0.6.16-b: Ctrl+number in the left panel, Run Now in the scheduler (DONE, CONFIRMED 2026-12-13)
+
+User requests (2026-12-13).
+
+### 68.1 Ctrl+number
+- **Ctrl+1…9** focuses the place that many from the top of the left panel, in the user's order (spec 55), folded or not (`ui::panel::panel_slots`, `AppState::jump_to_module`): each module is one place, **each VFO block of the Radio module one of its own** (it becomes the active VFO, as a click on it). While arranging the Radio module is one line, so one place there. Help, popups, dialogs and text fields keep the keys. Ctrl+0 is untouched (the terminal's or the window's zoom).
+- **Holding Ctrl** shows each place's number instead of its `[-]` / `[+]` (`[5] Schedule`, `[3] 2 VFO 2`; `AppState::module_numbers`, per screen in `ScreenLocal`). A terminal reports Ctrl alone only with the kitty keyboard protocol: ShellSDR asks for it at start where the terminal has it (`DISAMBIGUATE_ESCAPE_CODES | REPORT_ALL_KEYS_AS_ESCAPE_CODES | REPORT_ALTERNATE_KEYS | REPORT_EVENT_TYPES`, `ui::run::enhance_keys`) and gives it back on exit. With it: a held key's repeats count as presses, releases are ignored, Caps Lock turns a letter's case (`normalize_key`), the Lithuanian number row (`ą č ę ė į š ų ū`) counts as 1…8. Any key or click without Ctrl clears the numbers. The ShellSDR windows (`--gui`, the Client) send Ctrl's press and release themselves; a terminal window into another ShellSDR forwards them.
+- **Terminals without the protocol** (xterm, tmux, VTE: GNOME Terminal, Terminator): Ctrl+4…7 arrive as such, Ctrl+2 as NUL (Ctrl+Space, taken as 2 there instead of Start/Stop), but Ctrl+1 and Ctrl+9 as plain digits, Ctrl+3 as Esc and Ctrl+8 as Backspace. **Alt+1…9** does the same in every terminal (confirmed by the user as the backup). No numbers while Ctrl is held there.
+- In a window into another ShellSDR, Ctrl+5 leaves it only without the protocol (where it is Ctrl+]); the Client leaves on Ctrl+] and F12, no longer on Ctrl+5.
+- Tests: `ctrl_or_alt_and_a_digit_jumps_to_that_module`, `ctrl_held_numbers_the_modules_and_a_held_key_repeats`, `caps_lock_turns_the_case_of_a_kitty_protocol_letter`.
+
+### 68.2 Run Now (F9)
+User request: start a selected job or group by hand, for testing (complex groups) or a temporary retune; before, only switching the scheduler off and on brought back the current job. The user's choice: a Record job records now for its length.
+- **F9** on the Schedule page (the bar's `9RunNow`) or in the Schedule module (`AppState::schedule_run_now`): the selected job, or the selected group's jobs that are switched on, in the group's order (`Scheduler::run_now`). The scheduler must be On and the list the active one (else a notice).
+- A **Record job** records from now for the length of its window (an occurrence starting now; a job without a length is passed over), then its Then applies as at a window's end. A **Tune only** job tunes and a **Turn off** job switches its VFO off at the next tick (at once: the press ticks the scheduler).
+- Such a run goes before the scheduled ones of its VFO: a job running there is stopped and its occurrence skipped. It starts the source whatever Auto start/stop says (and stops it after, as for its own jobs). It runs a switched-off job or group member's job only when selected itself (a group runs its members that are on); a Once job stays on after it. A recording the user started by hand is never interrupted (the job waits); the center rule holds as for scheduled jobs; stopping the recording skips it. Switching the scheduler off ends it.
+- Tests: `run_now_records_for_the_jobs_length_and_leaves_a_once_job_on`, `run_now_takes_the_vfo_from_a_running_job_and_a_stop_skips_it`, `run_now_tunes_a_groups_jobs_in_order_once`, `f9_runs_the_selected_job_now_for_its_length`.
+
+## 69. Version 0.6.18-b: DSC coast stations from the ITU (DONE, to be confirmed by the user)
+
+User request (2026-12-14): aprs.fi has no position for most coast stations (they send no AIS), although they do not move. The positions should come from the ITU's official list, and an update should write them into the stations folder of the DSC messages. The user's choices: look up only the coast stations heard, cache them for good, join the names of stations sharing an MMSI, mark the positions with their own source `itu`, and let them win over the position cache.
+
+- **The source.** The ITU sells List IV (coast stations) only as a publication with its own viewer. Its free online database, MARS (`https://mmsapp.itu.int/mmsapp`), answers a search by MMSI (a POST to `CoastStation/list` with `viewCommand=Search` and `Search.MaritimeMobileServiceIdentity`) with the stations sharing it, and each station's page (`coaststation/one/<id>`, a GET) with its position as degrees, minutes, seconds and hemisphere. Its Azure firewall refused (HTTP 403) after 3 to 5 POSTs within a minute or two and let them through again after about two minutes; GETs were not refused.
+- **Tools > Update stations from ITU** (`DscCmd::ItuUpdate`, `DscService::start_itu_update`) runs on a worker (`dsc-itu`). It reads every `*.ndjson` in the message folder for the coast MMSIs (`00` + 7 digits) that called with a good ECC, takes the ones not yet in `<message_dir>/stations/itu_stations.csv`, and looks each up (`dsc::itu::update_with`). Each answer is appended to that file at once (the position cache's columns: `mmsi,name,callsign,country,type,lat,lon,pos_source,pos_time`, type `coast`, source `itu`, time the update's), so a stopped update keeps what it had. An MMSI MARS does not have is cached too, without a name or position, and never asked again.
+- **One MMSI** (`dsc::itu::look_up`): the names of all the stations it lists, once each, joined with ` / ` (`CORUNA RADIO / FINISTERRE RADIO / MACHICHACO RADIO / MADRID RADIO / RCC CORUNA`). The position is the first found on the stations' pages, those with `DSC-WATCH` among their services first; some stations are registered without one.
+- **Spacing** (`dsc::itu::Web`): searches at least 20 s apart, station pages 2 s apart; on a 403 it waits 2 minutes and asks again, three times in all, then the update stops and says why. The status line reports `ITU update: N coast stations to look up (about M min)`, then `n/N` after each, then `N looked up, F in MARS, P with a position` (with `; stopped: why` when it stopped early). A second start while it runs only says it runs. Quitting stops it between requests.
+- **Precedence.** `itu_stations.csv` is loaded last of the station files, after `positions_cache.csv`, so its positions win. `PosSource::Itu` (`itu`, read by `PosSource::from_name` in the station CSVs, the day files and the test runner) counts as fresh, like a user CSV, so no online lookup asks for it. A position a station sends in a call is still appended to the position cache, but in memory the ITU position is kept. The detail shows it as `[itu …]`. When the update is done the stations are reloaded.
+- **DSQrust 0.5.1** has the same update (*Open > Update coast stations from the ITU*) and reads and writes the same `stations/itu_stations.csv`, so a station either program looked up in a shared message folder is not asked again by the other.
+- The first run on the user's folder (112 coast stations heard, 2026-11-14 to 2026-12-14) takes about 45 minutes; later runs ask only for the newly heard ones.
+- Tests: `an_itu_position_wins_over_the_cache_and_later_observations`, `a_search_answer_lists_every_station_sharing_the_mmsi`, `a_search_without_records_is_empty_and_another_page_an_error`, `a_station_page_gives_its_position_in_degrees`, `a_shared_mmsi_joins_the_names_and_takes_the_first_dsc_watch_position`, `the_update_looks_up_heard_coast_stations_once_and_caches_them_for_good`, `a_refused_update_keeps_what_it_had_and_says_why`, `the_itu_update_runs_on_a_worker_and_its_stations_are_used_at_once`, `tools_update_stations_from_itu_starts_the_update`; on the network (ignored by default) `mars_on_the_network_has_coruna_radio`. The saved MARS pages are trimmed in `src/dsc/itu/testdata/`.
+
+## 70. Roadmap (2026-12-18): weak-signal modes, noise reduction for every VFO, DSD, DVB-T (PLANNED)
+
+User request (2026-12-18). Four items, in this order; each has its own section:
+
+1. **The WSJT VFO type** (section 71): FT8, FT4 and WSPR first, with WSPR's balloon telemetry as the focus, then the other WSJT-family modes. Built in ShellSDR as the other decoders are. This is the work that starts now: first the type's name (71.1), then the decoder (71.9), then a bookmark set for the type (71.8).
+2. **Noise reduction for every VFO type** (section 72): adaptive NR from SDR++Brown (IF logMMSE, audio OMLSA-MCRA) and the neural ones, run in a new layer between the source's IQ and the type's processor, so a decoder VFO can use it as well as Voice.
+3. **DSD, digital voice, as an external plugin** (section 73): DMR, P25, NXDN, dPMR, D-STAR, YSF through the plugin interface (section 47), built and shipped outside this repository.
+4. **DVB-T (and later DVB-T2) as an external plugin** (section 74): too heavy for a Pi, meant for a PC with the window (`--gui`); needs ABI additions (a byte-stream output) and is the case for out-of-process plugins (47.14).
+5. **The Detector VFO type** (section 75, added 2026-12-23): finding and naming signals across a span, our modes and others (STANAG, MIL-STD-188-110, PACTOR…): measurements and rules first, a model later.
+
+Sources looked at (2026-12-18): `../SDRPlusPlusBrown` (`decoder_modules/ft8_decoder`: MSHV-derived C++ FT8/FT4/… decoders, GPL; `misc_modules/noise_reduction_logmmse`: `if_nr.h` logMMSE on complex IQ, `af_nr.h` OMLSA-MCRA on audio), `../sdroxide` (GPL-3.0; `sdroxide-digi` decodes FT8/FT4/FST4/WSPR/JT9/JT65/Q65/MSK144 with the crate `mfsk-core`; `sdroxide-dsp` has five audio NR engines: spectral, NR2 (WDSP EMNR port), spectral bleach (libspecbleach port), RNNoise (`nnnoiseless`), DeepFilterNet3 (`deep_filter` through tract)), and `https://github.com/e04/HamNoise` (MIT code; see 72.4).
+
+## 71. The WSJT VFO type: FT8, FT4, WSPR and balloon telemetry (PLANNED; name and licence decided 2026-12-18; step 1 DONE 2026-12-18, 71.12; step 2 DONE in 0.6.20-b, 71.13; extended telemetry DONE in 0.6.35-b, 71.19; the later modes DONE in 0.6.36-b, 71.20; the rest in 0.6.39-b, 71.21)
+
+### 71.1 The type's name (decided 2026-12-18: `WSJT`)
+
+What the modes have in common: they come from the WSJT family (K1JT's WSJT and WSJT-X), they are MFSK with strong FEC, they decode far below the noise, and they are **slotted**: transmissions start on UTC boundaries (FT8 15 s, FT4 7.5 s, WSPR 2 min), so the decoder works on whole slots of audio, not as a stream. Every one of them is received as USB audio of a few kHz above a dial frequency.
+
+Candidates for the id:
+
+- **`WSJT`** (chosen by the user, 2026-12-18). The name hams know the whole family by ("WSJT modes"); it covers FT8 and WSPR alike, and every mode below. The VFO block and the spectrum show the mode as the mode label (`FT8`, `WSPR`, `FT8+FT4+WSPR`), so the id itself is rarely seen. The type list shows it as `WSJT (FT8, FT4, WSPR…)`.
+- `FTx`: names FT8/FT4 well but not WSPR, FST4W, JT9, Q65.
+- `Weak` / `WeakSignal`: descriptive, but vague (DRM and HFDL are weak-signal too).
+- `Slotted`: exact about how it works, unknown to users.
+- Not `MFSK` (the Digital type already decodes MFSK-16/32 and its pictures, section 16) and not `Beacon` (the id of the demo plugin, 47.13).
+
+### 71.2 The modes (first, then later)
+
+First, in the first beta: **FT8**, **FT4**, **WSPR** (WSPR-2, 2 min; types 1, 2 and 3 messages).
+
+Later, in the same type (one more choice in the `Modes` row each, the same machinery):
+
+- **FST4W** (120 / 300 / 900 / 1800 s): the LF/MF beacon mode, WSPR's successor on 2200 m and 630 m; some balloons and LF experimenters use it.
+- **FST4**: the QSO mode for LF/MF.
+- **Q65** (15 / 30 / 60 / 120 / 300 s): 6 m and up, EME, ionoscatter.
+- **JT9**, **JT65**: legacy, still heard on 160 m / 6 m and EME.
+- **MSK144**: meteor scatter on 6 m and 2 m (15 s periods, but decoded continuously within them).
+- Not in the type: **JS8** (built on FT8's modem but with its own message layer and directed traffic; its own type or plugin if wanted), **PI4** beacons (a different family, VHF beacons).
+
+### 71.3 The decoder
+
+- **`mfsk-core`** (crates.io, `https://github.com/jl1nie/mfsk-core`, version 0.18.0 on 2026-12-18; sdroxide uses 0.14.0): pure-Rust decoders for FT8, FT4, FST4, FST4W, WSPR, JT9, JT65, Q65, MSK144 behind one `Protocol` trait, rustfft for the FFT, optional rayon (`parallel`), no C. Each mode is a cargo feature: ShellSDR turned on `ft8 ft4 wspr` first, and since 0.6.36-b also `fst4 fst4w jt9 jt65 q65 msk144` (71.20). MSRV 1.93 (ShellSDR builds with 1.100). Its embedded target (ESP32-S3) decodes FT8 in about 1.2 s after the slot's end, so a Pi 3 core has room; measured in step 1 (71.9) with sdroxide's `examples/wspr_bench.rs` and `ft8_early_bench.rs` as the model.
+- **Licence: `GPL-3.0-only`.** ShellSDR is `GPL-3.0-or-later`. The two combine (version 3 is a version ShellSDR allows), but a binary that contains `mfsk-core` can then be passed on only under GPL-3.0; ShellSDR's own source stays "or later". Accepted by the user (2026-12-18): binaries with the WSJT type are GPL-3.0; no cargo feature needed to leave it out. The alternatives are no better: WSJT-X's `wsprd` and the MSHV code in SDR++Brown are GPL-3 as well, and `ft8_lib` (MIT, C) has FT8/FT4 only, no WSPR.
+- Use sdroxide's `sdroxide-digi` (`wspr/`, `wspr_controller.rs`, the FT8 controllers, `clock.rs`) as a reference for slotting, resampling to the decoder's 12 kHz and the WSPR worker; not as a dependency (its types are sdroxide's).
+
+### 71.4 Channels: one VFO, one or many dials
+
+As HFDL and ALE (spec 26, 60.3), a WSJT VFO decodes **channels** inside its span, each a dial frequency and a mode:
+
+- `Modes: [x] FT8 [x] FT4 [x] WSPR` (a set; later modes add boxes).
+- `Channels: At the VFO / In span`. *At the VFO*: one channel, the VFO's frequency as the dial, the first ticked mode (a bookmark on 14.074 MHz is one FT8 channel). *In span*: every known dial of the ticked modes inside the span (90 % of the band, as HFDL), e.g. a 2 MHz RSPduo span on 20 m gives FT8 14.074, FT4 14.080 and WSPR 14.0956 at once; on 160–40 m the same VFO hears all the dials of one band.
+- The dial table is built in (`wsjt::dials`): the IARU/WSJT-X defaults for 2200 m to 6 m (FT8 1.840, 3.573, 5.357, 7.074, 10.136, 14.074, 18.100, 21.074, 24.915, 28.074, 50.313 MHz; FT4 3.575, 7.0475, 10.140, 14.080, 18.104, 21.140, 24.919, 28.180, 50.318; WSPR 0.136, 0.4742, 1.8366, 3.5686, 5.2872, 7.0386, 10.1387, 14.0956, 18.1046, 21.0946, 24.9246, 28.1246, 50.293; checked against WSJT-X's table in step 1), and the user may add dials (as RTTY's user pairs, `rtty::pairs`, kept in the profile).
+- **Several modes at once.** The channels of one VFO need not share a mode: in *In span* every ticked mode's dials in the span are decoded side by side, each channel by its own mode's decoder, in the same slots. A channel's audio may also go to more than one decoder where their windows overlap (later: FST4W and WSPR on 2200 m and 630 m share the dial's passband).
+- Each channel: the band channelizer (`dsp::band`, as ALE) cuts out the dial's passband (FT8/FT4 200–3000 Hz, WSPR 1400–1600 Hz above the dial), shifted to a real 12 kHz audio stream (USB). Limit 64 channels per VFO, as ALE.
+- No audio output (the native output is the decodes), but the channel view shows the active channel's spectrum and waterfall (a tone grid with the slot boundaries marked), as the Voice zoom view.
+
+### 71.5 Slots, clock and the decode worker
+
+- The DSP half (on the VFO's thread) only collects: per channel a buffer of the current slot's 12 kHz audio (FT8 15 s = 180 k samples, WSPR 2 min = 1.44 M; 10 channels of WSPR about 60 MB, fine on a 1 GB Pi). At each slot boundary the buffer goes to the **decode worker**, and a new one starts.
+- The decode worker is one per type (not per VFO): a small pool (1 thread on a Pi 3, more on a desktop; `parallel` off on the Pi, so decodes do not starve the VFO threads), a queue of slots with their dial, mode and slot time, newest first; a slot older than its next one is dropped with a count, so a busy Pi falls behind visibly instead of without end. Its load is reported as the DSP load is (spec 44).
+- Slot times are UTC from ShellSDR's clock; in playback, from the recording's time (name or ICMT, spec 7.2), as every decoder stamps records. FT8 starts may also be decoded early (at 12.6 s, as WSJT-X and sdroxide's `ft8_early`) when the Pi has time.
+- **Clock check.** The decodes' DT (time offset) is the receiver's clock error plus propagation. The median DT over the last minutes is shown in the status line; above ±1 s a notice says the clock is off (a Pi without RTC or NTP), because FT8 stops decoding past about ±2.5 s.
+
+### 71.6 Records, stations and the view
+
+- **Records**: day files `<YYYY-MM-DD>.ndjson` in the type's messages folder, lines starting `"v"`, `"mode":"wsjt"`, `"utc"` (the slot), then `sub` (`FT8`, `FT4`, `WSPR`…), `dial_hz`, `af_hz`, `snr`, `dt`, `drift` (WSPR), `text` (the message as WSJT-X prints it), and what it parses to: `call`, `to`, `grid`, `report`, `dbm` (WSPR), `km` (from the user's location, as DSC and HFDL), `tele` (71.7). Decoding is the native recording (always on, as RTTY and ALE).
+- **The view** (the decoder views' shape, 47.1), tabs:
+  - **Decodes**: band activity as WSJT-X's, newest at the bottom, a slot separator line, CQs and watched calls coloured; filters by mode and dial.
+  - **Stations**: each call heard: first and last heard, count, best SNR, grid, distance, the dials and modes; F4 Watch (bell, notification, Report event when heard).
+  - **Balloons**: 71.7.
+  - **Channels**: the channels box (dial, mode, slot state: collecting, decoding n, last count), as HFDL's and ALE's.
+- **Report**: counters per mode (decodes, stations), balloons heard, slots dropped; the `WSJT` log category; Regulars (spec 61) for calls.
+- **Nothing online.** Spot upload (WSPRnet, PSK Reporter) and fetching others' spots (`wspr.live`) were dropped (the user's decision, 2026-12-23).
+
+### 71.7 WSPR balloon telemetry (the focus)
+
+Pico balloons (U4B, Traquito, Zachtek, WB8ELK and others) send WSPR in pairs or groups of slots: a normal message with the real callsign and a 4-character locator, then telemetry messages whose callsign, locator and power fields carry the data. The schemes (checked in step 1: 71.12 has the exact formulas):
+
+- **U4B / Traquito basic telemetry**: the second message of the pair, in the slot after the regular one. Its callsign starts with `0`, `1` or `Q` and has a digit third; together these two characters and the transmit minute and frequency lane in the 200 Hz WSPR window are the **channel** (0–599). The rest of the callsign, the locator and the power encode the 5th and 6th locator characters (a 6-character position), altitude (20 m steps), temperature, battery or solar voltage, speed and a GPS-valid bit (the exact packing in 71.12).
+- **Traquito extended telemetry**: more slots of the same 10-minute cycle carrying user-defined fields (described by the flight's own definition).
+- **Zachtek**: a type 1 message and a type 3 message (the hashed callsign with a 6-character locator), the altitude in the power field.
+- Other trackers' schemes are added as decoders of their own (`wsjt::tele::Scheme`), each tried on messages that fit its shape.
+
+What ShellSDR does with them:
+
+- **Tracked balloons**: a list in the type's preferences (callsign, scheme, channel; or a scheme's own id), edited from the Balloons tab (F4 Add, F8 Remove), kept in the profile. A telemetry message is joined to its regular message by the channel's minute and lane and the slot before it; the pair gives one **fix**: time, 6-character position, altitude, temperature, voltage, speed, the SNR and dial it came on.
+- **Unknown balloons**: telemetry-shaped messages with no tracked owner are still listed (`?` and the channel), so a flight can be added after it is heard.
+- **The Balloons tab**: one row per balloon (last fix time, position, altitude, distance, voltage, how many fixes today); the detail is the last fix's fields. No track and no export here: the track, its map and the GPX/KML/CSV export are DSQrust's (71.11), from the same day files. A tracked balloon heard alerts as a watched call does.
+- **Records**: a fix is a record with `tele` (scheme, channel, fields as numbers with units) next to the two decodes it came from, so DSQrust and other programs can read the same day files.
+
+### 71.8 Bookmarks
+
+A built-in bookmark set for the type (the user asked for it as the third step): a `WSJT` list with the dials of 71.4 by band (FT8, FT4, WSPR on each), with `Channels: In span` on the WSPR ones so a VFO on 20 m picks up the band's other dials too; and the balloon-heavy WSPR dials (20 m, 15 m, 10 m) first. Made after the decoder works.
+
+As delivered (2026-12-18, user decision): **not built in**. ShellSDR does not write lists into the user's `bookmarks.json`; the set is a file the user pastes (`claude-scratch/wsjt-bookmarks/`: `wsjt-list.json`, a whole `wsjt-bookmarks.json`, and `wsjt-bookmarks.md` describing the frequencies), made with ShellSDR's own serializer. 15 bookmarks, one per band from 2200 m to 2 m: FT8, FT4 and WSPR ticked, `Channels: In span`, the span just wide enough for the band's dials of all regions, the VFO between the dials (clear of every dial's audio and the 200 Hz guard, so `Center` tuning puts none on the band's center); 20 m, 10 m and 15 m first. A test (then removed with the code) checked that each decodes every dial of its band in each region with the SDR centred on the VFO.
+
+### 71.9 Steps (each a beta `0.6.x-b` for the user's review)
+
+1. DONE 2026-12-18 (71.12). **The name** (71.1) and the facts: the dial table against WSJT-X's, the telemetry schemes against the U4B and Traquito documentation, `mfsk-core`'s API and licence, a Pi 3 benchmark of one FT8 and one WSPR slot (`examples/wsjt_bench.rs`).
+2. DONE in 0.6.20-b (71.13). **`wsjt::` core** (test-first): dials, slots and the slot clock, the channel buffers, the decode worker, parsing of decodes into records; tests on synthesized slots (`mfsk-core` synthesises every mode) and on real recordings the user provides.
+3. DONE: part a in 0.6.21-b (71.14), part b in 0.6.22-b (71.15). **`vfo::types::wsjt`** (settings schema: Modes, Channels, user dials), the processor on the band channelizer, wire tag, `wsjt::service` (day files, stations), `wsjt_app`, `ui::wsjt_view` with Decodes, Stations, Channels; the clock check.
+4. DONE in 0.6.23-b (71.16). **Telemetry**: `wsjt::tele` (U4B / Traquito basic, Zachtek), tracked balloons, the Balloons tab.
+5. DONE in 0.6.24-b (71.17). **Around it**: the Report, Regulars, the scheduler, the status page, README, VERSION_HISTORY, LESSONS; the bookmark set (71.8, delivered as files).
+6. **Later modes** (FST4W, Q65, FST4, JT9, JT65, MSK144) and Traquito extended telemetry, each when wanted. Extended telemetry DONE in 0.6.35-b (71.19); the later modes DONE in 0.6.36-b (71.20).
+
+### 71.10 Decisions (user, 2026-12-18)
+
+- The id is `WSJT`.
+- `mfsk-core`'s GPL-3.0-only is accepted.
+- ShellSDR decodes and records everything to the day files, always; the balloon tracks, the map and the exports are in DSQrust.
+
+### 71.11 DSQrust: a WSJT tab
+
+As NAVTEX, RTTY and ALE there (DSQrust `PLAN.md` section 12): the `wsjt` module shared with ShellSDR (dials, slots, the decode worker, records, `tele`), a WSJT tab that decodes from an audio source (a live input or monitor, or a WAV; the dial typed in or from the file name; USB audio, the modes chosen), follows the day files ShellSDR writes in its WSJT folder (`"mode":"wsjt"`) and opens older days. Views: Decodes, Stations, Balloons with each balloon's track (the day's or the flight's fixes, altitude and voltage over time), the map (stations heard with their lines to HOME, the balloons' tracks), and the export of a track as GPX, KML and CSV. Built after ShellSDR's step 4, so the records and `tele` are settled first.
+
+### 71.12 Step 1 as researched (2026-12-18)
+
+**Dials.** Checked against WSJT-X's built-in list (`models/FrequencyList.cpp`, `default_frequency_list`, master read 2026-12-18) and sdroxide's `band_segments.rs` (the same for HF). The built-in table (Hz; `R1` = IARU Region 1 only):
+
+- FT8: 1 840 000, 3 573 000, 7 074 000, 10 136 000, 14 074 000, 18 100 000, 21 074 000, 24 915 000, 28 074 000, 50 313 000, 50 323 000, 70 154 000 (R1), 144 174 000.
+- FT4: 3 575 000, 7 047 500, 10 140 000, 14 080 000, 18 104 000, 21 140 000, 24 919 000, 28 180 000, 50 318 000, 144 170 000.
+- WSPR: 136 000, 474 200, 1 836 600, 3 568 600, 7 038 600, 10 138 700, 14 095 600, 18 104 600, 21 094 600, 24 924 600, 28 124 600, 50 293 000 (R2, R3), 70 091 000 (R1), 144 489 000.
+- 60 m: WSJT-X lists nothing (the channels differ by country); FT8 5 357 000 and WSPR 5 287 200 are the common ones and go in as built-in, marked as such.
+- The later modes (71.2), from the same table since 0.6.36-b (71.20; this line was the plan): FST4 / FST4W 136 000, 474 200, 1 839 000 / 1 836 800; Q65 50 211 000, 50 275 000, 144 116 000; JT9 and JT65 on every HF band; MSK144 50 380 000 (R1), 50 260 000 (R2, R3), 144 360 000 (R1).
+- 71.4's list was wrong on 2200 m (WSJT-X's WSPR dial is 136.000 kHz, not 137.4); corrected here.
+
+**A channel may not straddle the center.** `mfsk-core`'s front end refuses a channel whose 0–6 kHz audio window contains the IQ's DC (`IqError::TooCloseToDc`): the WSPR dial 14.0956 MHz with the center at 14.100 MHz is refused. The VFO block says so for such a dial (`not decoded: on the center`), as for a channel outside the span.
+
+**`mfsk-core` 0.18.0 does more than decode** (read 2026-12-18): `iq::IqReceiver` takes wideband IQ at any integer rate, has a channel per dial and mode (`add_channel(dial_hz, mode)`), cuts slots on UTC from the sample count (`set_time`), follows a drifting clock without losing slots, pauses channels a retune moves out of the band (`retune`), drops the open slots over a gap (`gap`), and hands each finished slot over as `CompletedSlot` (12 kHz audio, the dial, the slot's UTC), `Send`, to decode on any thread with an `AnyDecoder` per channel. Two channelizers: `Direct` (one per channel) and `Pfb` (a shared polyphase bank). So 71.4 and 71.5 use it as it is instead of ShellSDR's band channelizer and slot buffers: the processor owns an `IqReceiver`, the decode worker owns the decoders.
+
+**Balloon telemetry** (the facts, from Traquito's `WsprEncoded` source, `src/WsprChannelMap.h`, `WsprMessageTelemetryBasic.h`, `WsprMessageTelemetryExtendedCommon.h`, and QRP Labs' S4 and U4B pages; `WsprEncoded` is AGPL-3.0, so ShellSDR writes its own code from these facts and does not copy it):
+
+- **Channel** 0–599 = `id1Offset + 20·id3 + 5·lane + minute`, with `id1` `0` / `1` / `Q` (offsets 0, 200, 400), `id3` 0–9, `lane` 0–3, `minute` 0–4. The telemetry callsign's characters 1 and 3 are `id1` and `id3`.
+- **Lanes**: the WSPR window is dial + 1400 … 1600 Hz in five 40 Hz bands, the middle one unused: the lanes are centred at dial + 1420, 1460, 1540, 1580 Hz (20 m: 14 097 020, 060, 140, 180 Hz). A receiver's calibration error can put a signal in the wrong lane; the lane is the decoded frequency's nearest centre, and a decode more than ±20 Hz from every centre gets no lane.
+- **Start minute** within the 10-minute cycle: the list `{8, 0, 2, 4, 6}` rotated right by `{4, 2, 0, 3, 1}[band % 5]`, where `band` is the band's index in Traquito's list (2190 m, 630 m, 160 m, 80 m, 60 m, 40 m, 30 m, 20 m, 17 m, 15 m, 12 m, 10m, …); `minute` indexes the rotated list. 20 m (index 7, no rotation): 8, 0, 2, 4, 6; 10 m (index 11, rotated by 2): 4, 6, 8, 0, 2.
+- **Pairing**: the regular message (type 1, the real call, grid4, power) at the start minute, the basic telemetry 2 minutes later in the same lane; extended telemetry in any of the five slots (start, +2, +4, +6, +8), which may replace either.
+- **Callsign → position and altitude**: `v = ((c2·26 + c4)·26 + c5)·26 + c6` with `c2` base 36 (0–9, A–Z) and `c4…c6` base 26 (A–Z); `alt_m = (v % 1068)·20`, `grid6 = (v / 1068) % 24`, `grid5 = (v / 1068 / 24) % 24` (A = 0); the 6-character locator is the regular message's grid4 plus these.
+- **Grid4 and power → the rest**: `v = (((g1·18 + g2)·10 + g3)·10 + g4)·19 + p`, `g1`, `g2` the letters (A = 0), `g3`, `g4` the digits, `p` the power's index in `0 3 7 10 13 17 20 23 27 30 33 37 40 43 47 50 53 57 60` dBm. Then, least significant first: `type = v % 2` (1 basic, 0 extended), `gps = (v/2) % 2`, `speed_kn = ((v/4) % 42)·2`, `volt = 3.00 + (((v/168) % 40 + 20) % 40)·0.05` V, `temp_c = (v/6720) % 90 − 50`. (QRP Labs' older S4 page puts a satellites bit where the type bit is now and reads the voltage index without the 20-step offset; Traquito's code and U4B's firmware are followed.)
+- **Extended telemetry**: `type` 0; then `HdrRESERVED` (2 bits, must be 0, else ignored), `HdrType` (4 bits: 0 user-defined, 1 tracker, 2 GPS, both drafts, 15 vendor), `HdrSlot` (0–4), then the fields. A user-defined message needs its flight's field list (name, low, high, step) to be read; ShellSDR keeps the raw value and the header until such a list is given (71.7, later).
+- **Zachtek WSPR-TX Pico**: altitude in the power field, `dBm = altitude_m / 300` rounded to the nearest power level (11 500 m → 37 dBm), position as the grid; the rest of its scheme (its type 3 message) still to be read from Zachtek's schema PDF.
+- **Not yet known**: the frequency tolerance Traquito's site uses to match a regular message to its telemetry (its pairing code is not public). ShellSDR pairs by the channel's minute and lane, the call's registered channel and the same receiver, so the tolerance is the lane's ±20 Hz.
+
+**The Pi 3 benchmark** (`tools/wsjt-bench`, a standalone crate on `mfsk-core` 0.18.0 without `parallel`; cross-built on the PC, run on the user's Pi 3 (`uoga3`, Debian 13, glibc 2.41) with `taskset -c 0`, 2026-12-18). Synthesized slots in white noise: FT8 25 signals at −21 … 0 dB, FT8 quiet 5 signals at −18 … −5 dB, FT4 15 signals at −16 … 0 dB, WSPR 12 signals at −28 … −8 dB; also noise alone. Milliseconds a slot, one core (the PC, an i7, for comparison):
+
+| | Pi 3 | % of the slot | PC | decoded |
+|---|---|---|---|---|
+| FT8 busy, Fast | 3 133 | 21 % | 131 | 24 of 25 |
+| FT8 busy, Normal | 12 754 | 85 % | 426 | 25 of 25 |
+| FT8 busy, Deep | 17 214 | 115 % | 862 | 25 of 25 |
+| FT8 quiet, Normal | 3 793 | 25 % | 151 | 5 of 5 |
+| FT8 noise only, Normal | 795 | 5 % | 51 | — |
+| FT4 busy, Fast | 256 | 3 % | 27 | 15 of 15 |
+| FT4 busy, Normal | 1 693 | 23 % | 163 | 15 of 15 |
+| WSPR, Normal | 2 190 | 1.8 % | 215 | 12 of 12 |
+| WSPR, Deep | 7 176 | 6 % | 935 | 12 of 12 |
+| WSPR noise only | 434 | 0.4 % | 20 | — |
+
+No false decodes anywhere. A static musl build gave the same figures within 2 %. The Pi 3 is about 30 times slower than the PC here, where 8 to 10 times is usual; the cause is not known (the decoder's working set against the Cortex-A53's small caches is a guess).
+
+`mfsk-core`'s IQ front end at 2 MS/s (the RSPduo's 2 MHz), one core: `Direct` 19.5 % of the Pi 3 per channel (PC 2.9 %), `Pfb` 71 % for the bank plus about 3 % per channel (12 channels 104 %). ShellSDR's own band channelizer costs 0.58 % per channel on the Pi 3 (ALE, 60.9-5).
+
+**What this changes in 71.4 and 71.5:**
+
+- **ShellSDR cuts the channels.** `dsp::band` (as ALE) gives each dial's channel IQ at a low rate; `mfsk-core`'s front end and `IqReceiver` then work at that rate (the USB-to-audio shift, the slot cutting on UTC, the retune and gap handling). Measured in step 2 (`wsjt-bench chan`, `chancheck`): each channel is cut around audio 1600 Hz with a cut-off of ±1600 Hz (audio 0 to 3200 Hz at −6 dB) at 15 625 Hz from 2 MS/s, mixed up by 2600 Hz so that its DC lies 1000 Hz below the dial (`mfsk-core`'s front end refuses DC inside the dial's 0–6 kHz window), and given to an `IqReceiver` of its own at the rate `iq::plannable_rate` makes of 15 625 Hz (with its ppm offset). Ten FT8 signals put into 2 MS/s IQ on 14.074 MHz came out decoded, all ten, on the PC and on the Pi 3 alike. Cost on the Pi 3, one core, at 2 MS/s: 47 % with one channel, 49 % with three (FT8, FT4 and WSPR of one band), 54 % with six, 70 % with twelve: the band's forward FFT is most of it (HFDL at 2 MHz costs the same, spec 59.9), each channel about 2 %. The PC: 3 to 5 % with up to six channels, 12 % with twelve. Every VFO type pays its front end at the source's rate; on a Pi 3 at 2 MS/s a WSJT VFO is one more VFO of that kind, plus its decoding (below).
+- **FT8 depth by machine.** On a Pi 3 one busy FT8 channel at `Normal` takes 85 % of a core, too much beside the VFOs: the default there is `Fast` (24 of 25, 21 %), and a quiet band at `Normal` fits. The setting `Depth: Auto / Fast / Normal / Deep` is the user's; `Auto` (the default) chooses `Fast` on a Pi 3 class machine and `Normal` elsewhere. A slot still decoding when the next of its channel arrives is dropped and counted (71.5), so a too-deep setting shows as dropped slots, not as lag.
+- **WSPR and FT4 are cheap**: WSPR at `Normal` is 2 % of a core per channel even on the Pi 3, so every WSPR dial in the span can be decoded; FT4 at `Fast` 3 %.
+- **The decode worker**: one thread on a Pi 3 (the VFO threads need the other cores), two on a Pi 4 or 5, more on a desktop; FT8's slots go first (they are due every 15 s), WSPR's after.
+- **Building for the Pi**: glibc 2.43 gave `log10f` a new symbol version; a binary built on the PC needs a `log10f` of its own, or the release builds' Docker image (Debian 13's glibc), in which ShellSDR's packages are already built.
+
+### 71.13 Step 2 as built (0.6.20-b, 2026-12-18)
+
+The core, with nothing on screen yet (the type, the service and the view are step 3). `mfsk-core` 0.18.0 is a dependency (`std`, `fft-rustfft`, `ft8`, `ft4`, `wspr`; no `parallel`); the dev profile builds it and `rustfft` at `opt-level = 3`, since the tests decode real slots.
+
+- **`wsjt::dials`**: `Sub` (FT8, FT4, WSPR: the decoder's mode, the slot), `Region` (IARU 1 to 3), `Dial` (Hz and mode; `FT8 14074` in the profile, `Dial::parse`), `builtin(region)` (71.12's table), `all(region, user)` (the user's dials joined once, by frequency), `pick` (the dials of the ticked modes whose audio, the dial to 3200 Hz above it, lies inside the span and 90 % of the band; those with the band's center inside their audio or within 200 Hz of it go to `on_center`; past `MAX_CHANNELS` (64) the nearest to the VFO), `at_vfo` (one channel: the VFO's frequency, the first ticked mode). The DC rule of 71.12 is ShellSDR's own here: `rx` moves each channel's DC away, so `mfsk-core` never sees the band's center, but a zero-IF device's DC spike would still fall in that audio.
+- **`dsp::band::Channelizer::with(fs, offsets, cutoff_hz, min_rate)`**: `new` is `with(.., 1350, 9000)` as before (HFDL, ALE unchanged).
+- **`wsjt::rx::Receiver`**: 71.12's chain. `set_utc0` (the UTC of band sample 0): each channel's `IqReceiver` is told the time of its own next sample (`utc0 + k / rate − delay`, the channelizer's delay an eighth of its FFT), so slots fall on the UTC grid; without it they run from sample 0. `gap(lost)` drops the open slots. `gap_at(utc)` (0.6.37-b, what the processor's `mark` calls when the engine reports a gap: a driver overflow or a seek): the hole is the reading less the time the band samples counted since the last reading give; one of up to `FILL_MAX_S` (1 s) is filled with silence through the channelizer and the open slots kept, a longer one, a reading more than 1 s behind (a seek back) or no reading drops them as `gap` does. Before it every overflow dropped every open slot, so a 2 min WSPR slot never finished on a source that overflowed more often than every 2 min while FT8 and FT4 did; the wall-clock reading jitters by the driver's buffering, which only moves the grid by that much (the decoders' DT search covers it). `levels()` gives each channel's power. Out come `Slot { dial, slot }`, the slot `mfsk-core`'s `CompletedSlot` (12 kHz audio at a fixed RMS, its period index, its UTC).
+- **`wsjt::worker::Worker`**: `new(threads)` (0: only `step()`, for tests), `submit(Job { vfo, slot })`, `take()` (`Done`: VFO, dial, period, UTC, the decodes, the milliseconds), `dropped()`, `waiting()`, `set_depth(sub, depth)` (Normal by default). A decoder per channel (VFO, dial, mode), kept between slots for its call-sign table; WSPR through `Decoder<Wspr>` for the drift and the message's fields, FT8 and FT4 through `AnyDecoder`. A waiting slot of the same channel is replaced (`dropped` counts it); the shortest mode first, then the oldest; a channel being decoded is not taken twice. The threads stop when the worker is dropped.
+- **`wsjt::msg::parse`**: `CQ [DX|POTA|…] CALL [GRID]`, `TO FROM [GRID|REPORT]` (`-12`, `R+05`, `RRR`, `RR73`, `73`), `<…>` hashes (an unheard one leaves the call empty); anything else parses to nothing. **`wsjt::grid`**: `is_grid`, `to_lat_lon` (the middle of a 4 or 6 character square).
+- **`wsjt::record::Record`**: 71.6's line: `v`, `mode` `wsjt`, `utc` (the slot's start), `sub`, `dial_hz`, `af_hz`, `snr`, `dt`, `drift` (WSPR), `text`, then `call`, `to`, `cq`, `cq_to`, `grid`, `report`, `dbm` where they apply, `km` (from the user's location to the locator), `vfo`, `rx_lat` / `rx_lon`, `src` (`WSJT FT8 14074`), `file`, `time_source`. WSPR's fields come from the message (type 1, 2, 3; a type 3's call as the decoder resolved it), FT8's and FT4's from `msg::parse`. `from_line` reads it back.
+- Tests (25): the dials (print and parse, WSJT-X by region, the user's, the span and the band, the center, `at_vfo`, the limit), locators, parsing, records (FT8, WSPR types 1 and 3, the line's round trip and first keys), the receiver (slots per mode, a gap, the UTC grid), the worker (a slot's messages, WSPR's fields and drift, the drop, the order, threads), and end to end: FT8 and WSPR in one 48 kHz band through the receiver and the worker to records, both decoded on their slot with their tone and DT.
+
+### 71.14 Step 3a as built (0.6.21-b, 2026-12-18)
+
+The type works end to end: a WSJT VFO decodes, records the day file and shows the decodes. The tabs, stations and watch are step 3b.
+
+- **Decisions (user, 2026-12-18).** Slot time: live from the system clock, in playback from the recording's name or metadata, as every decoder. `Depth: Auto` has no machine detection: it is decided from the decoding time itself (below), which also suits a PC that is busy.
+- **The clock.** The engine already calls `VfoProcessor::mark(utc, gap)` on every processor before each block (the wall clock less the block live; the file's base time from its name or ICMT plus the read position in playback; `gap` after a seek or an overflow). `WsjtProcessor::mark` passes it to `Receiver::set_time` (a reading: the next band sample is at `utc`), after `gap(0)` when samples were lost. `mfsk-core`'s `IqReceiver::set_time` follows readings at a bounded rate (jitter moves the grid by milliseconds; it also tracks the sample clock's ppm) and steps when they jump, so ShellSDR does no smoothing of its own. `Receiver::gap(lost)` now advances the channel sample count with `mfsk-core`'s, so times after a gap stay right. Tested with readings every block with 20 ms jitter and a seek of 10 minutes: whole slots on 1 800 000 015 and, after the seek, on 1 800 000 645.
+- **Settings** (`vfo::types::wsjt`): `FT8`, `FT4`, `WSPR` (boxes, bookmarked), `Channels: At the VFO / In span` (bookmarked), `Span` (kHz, In span), `Region` (IARU 1 to 3, the built-in dials), `Own dials` (text, `FT8 14074, WSPR 10138.7`; in the VFO's settings, not the profile as 71.4 said: settings reach a remote server, which is where the decoding runs), `Depth: Auto / Fast / Normal / Deep`, `Messages`. The processor picks its dials itself (`picked`: `dials::pick` In span, `dials::at_vfo` At the VFO); no app-side channel writing as ALE's networks need. Only the modes, channels, span, region, own dials and depth reach the processor; a change of the depth alone is taken without a rebuild (`update_settings`). Snap 1 kHz In span, 100 Hz At the VFO (WSPR's dials). Summary `WSJT FT8+FT4+WSPR 1000 kHz`.
+- **The worker is the program's** (`worker::shared()`: a quarter of the cores, at least 1, at most 4; one on a Pi 3 or 4). Each processor has an owner id (`new_owner`), submits its slots under it with its depth (`Job { owner, slot, depth }`) and takes only its own results (`take_for`); its decoders are keyed by owner, dial and mode, and rebuilt when the depth differs. At its end a processor waits up to 3 s for its slots (`wait_for`: a file's last slot), and when dropped its waiting slots, results and decoders go (`forget`). The slots never cross the wire (a WSPR slot is about 6 MB): on a remote setup the server decodes and only the decodes travel.
+- **`Auto`** (`worker::AutoDepth`, per mode): Normal; Fast when one period's decodes together took more than 60 % of the period times the threads, or a slot of the mode was dropped; Normal again after 4 periods in a row under 12 % at Fast (Normal costs about four times Fast, 71.12). A result decoded at a depth no longer in use is not counted.
+- **`DataItem::WsjtDone(Done)`** (wire tag 12, JSON: owner, dial, period, UTC, decodes, depth, ms) and **`DataItem::WsjtStatus(Status)`** (tag 13, twice a second: channels and levels, dials on the center, dials past the limit, the VFO's pending slots, slots dropped, threads, each mode's depth now). `Decode.wspr` is ShellSDR's own `WsprFields { kind, call, grid, dbm }` (serialisable; a type 3's call as the decoder resolved it).
+- **`wsjt::service::WsjtService`** (`wsjt_app`: started with the first WSJT VFO, stopped with the last; the folder is `Messages`, else the recordings folder of WSJT (`Dir:`) as it is; until 0.6.33-b `wsjt` in it when WSJT had no folder of its own): each decode a day-file line with the VFO, the user's location and distance, and in playback the time source and file; today's decodes reloaded at start (the last 1000 kept for the view); counts per mode; the **clock check**: the median DT of the last 50 live FT8 and FT4 decodes (not WSPR's, not a recording's), at least 5.
+- **The view** (`ui::wsjt_view`, first form): the active VFO's status line (`2 channels: FT8 14074, WSPR 14095.6 · on the center: FT4 14080 · FT8 Fast WSPR Normal · decoding 1 · 3 slots dropped`), the clock line (`Clock DT +0.2 s`, or reversed `Clock off by +1.8 s: set it (NTP), FT8 stops near 2.5 s` past 1 s), a write error if any, then the latest decodes of every WSJT VFO, newest at the bottom, a line between slots, CQs bold: `time mode dial snr dt af text km`.
+- Tests: 39 in `wsjt` and the type (receiver readings and seek, owner and depth handling, `Auto` both ways and on a drop, the type's settings and repairs, the processor decoding an FT8 slot on the clock it is given, a dial on the center reported, the service's day file and reload, the clock check), the wire round trip of both items, and a render test from data to screen and day file.
+
+### 71.15 Step 3b as built (0.6.22-b, 2026-12-18)
+
+- **Tabs** (`wsjt::service::Tab`): **Decodes** (every WSJT VFO's latest 1000, newest at the bottom, a line between slots, CQs bold, watched calls in the accent, the selection reversed; columns time, mode, dial, SNR, DT, AF, message, km), **Stations** (each call heard today from today's day file and what follows: grid and distance of its last locator, times heard, best SNR, modes, last heard; the last heard first; `watched` marked), **Channels** (the active VFO's channels: level, slots, decodes, the last slot's count, time and decoding time; the dials on the center and past the limit explained; totals per mode since start).
+- **Filters**: modes (all, FT8, FT4, WSPR), CQs only, watched only; on both lists. The second line shows the clock check, then `held`, the filters, the watch list, `bell off`, and a write error.
+- **Watch**: a list of calls; a decode is watched when it is from or to a watched call; one heard rings the bell (`sound`, on by default). Kept in the first WSJT VFO's settings as `watch` (comma-separated) and `sound`, outside the schema and outside `dsp_settings`, so changing them never rebuilds the processor. F4 watches (or stops watching) the selected station, or the selected decode's caller (else whom it calls; never an unresolved `<...>`).
+- **Keys**: F1 help, F3 / `v` next tab, F4 watch, F7 / `m` modes, F8 / `f` follow or hold, `c` CQs only, `w` watched only, `b` bell; arrows, PgUp / PgDn (the list's height, kept at drawing), Home / End. Moving off the newest decode holds the list; reaching it again follows. Mouse: the tabs, the F-keys, a row selects it, the wheel scrolls. The help screen has a `WSJT view` section.
+- Report events and Regulars for watched calls stay for step 5.
+- Tests: the service's stations, watch and bell, filters and selection, the preferences' round trip through the settings, the list window keeping the selection on screen with slot separators, and the render test through every tab, F4 saving the watch in the settings, the bell, the CQ filter and holding.
+
+### 71.16 Step 4 as built (0.6.23-b, 2026-12-18)
+
+- **`wsjt::tele`** (ShellSDR's own code from 71.12's facts): `decode(call, grid, dbm)` reads a type 1 message shaped as U4B / Traquito telemetry (callsign `0`/`1`/`Q`, base 36, digit, three letters; a field-letter grid; a WSPR power) into `Basic` (5th and 6th locator characters, altitude, temperature, voltage, speed in knots, GPS bit), or `Extended` (type bit 0: read since 0.6.35-b, 71.19); `channel_of` gives the channel (0–599) from `id1`, `id3`, the band (`band_index`, Traquito's list), the lane (`lane`: 1420, 1460, 1540, 1580 Hz ± 20) and the start minute (`start_minutes`, rotated by band; the telemetry is 2 minutes after the start); `encode` is the inverse (the tests round-trip it). A hand-worked message (`0A1BCD AA00 10`: 5 420 m, `gv`, GPS, 4.00 V, −50 °C) is a test. Zachtek: altitude = dBm × 300 m.
+- **Following balloons**: `balloons` in the first WSJT VFO's settings, `LY2BOS U4B 347, SP9ABC Zachtek` (a U4B entry needs its channel; the call first; `CALL` left from the prompt is refused). F4 in the Balloons tab edits it in a prompt, with the selected unknown balloon's entry added to complete (`CALL U4B 347`); `e` edits the watch list.
+- **Pairing** (`WsjtService::attach_tele`, before the line is written): the regular type 1 messages (a real call and grid4) of the last 12 minutes are kept with their slot, dial and lane. A U4B basic message takes the call of the balloon followed on its channel (and that call's grid4 from the slot 2 minutes before, same dial and lane); else, untracked, the one regular message in that lane and slot (`call guessed`); else none (`?347`, the locator only its 5th and 6th characters, no position). A followed Zachtek call's own messages (type 1 or 3) are fixes too.
+- **Records**: the telemetry decode's line carries `tele`, written in its fields' order: `scheme`, `channel`, `call`, `grid`, `lat`, `lon`, `alt_m`, `temp_c`, `volt`, `speed_kn`, `gps`, `tracked`; `km` is then the distance to the balloon. A telemetry callsign is not a station. Today's file reloads the balloons.
+- **The Balloons tab** (between Stations and Channels): one row per balloon, followed first, then the last heard: key, last fix time, locator, altitude, distance, voltage, temperature, speed, fixes today, scheme and channel; the last row the selected one's detail (position, GPS, SNR and dial, followed / guessed / unpaired). A followed balloon heard rings the bell as a watched call does.
+- Traquito extended telemetry: 71.19 (0.6.35-b).
+
+### 71.17 Step 5 as built (0.6.24-b, 2026-12-18)
+
+- **Report** (71.6's counters): `wsjt.decodes` and of them `wsjt.ft8`, `wsjt.ft4`, `wsjt.wspr`, `wsjt.fixes` (telemetry made into a balloon's fix), counted as decoder output (`file.` from a playback); `wsjt.dropped` (slots the worker dropped: its count is the program's, so the service takes the first status as the base and counts the rises, once over every WSJT VFO). Distinct per day and month (spec 27, live only): `wsjt.stations` (calls heard, not telemetry callsigns) and `wsjt.balloons` (`SeenKind::WsjtStation`, `WsjtBalloon`). The `WSJT` log category: `WATCH hh:mm  CALL heard on FT8 14074 kHz: <text>` (a watched call, from it or to it, once in 10 minutes per call: `WATCH_MEMORY_S`) and `BALLOON hh:mm  LY2BOS KO24ab 12340 m, 54.06 N 24.04 E on WSPR 14095.6 kHz` (each followed balloon's fix), with the VFO tag. Both go to the hook by default (`hook_wsjt`, the Report's settings row `on WSJT watch`). The Today page, the Report panel, the day's Markdown and the activity by hour have WSJT rows. `WsjtService::take_reported` on each Report tick and when the last WSJT VFO goes.
+- **Regulars** (spec 61): `wsjt::regulars::sightings`: a day-file line as its caller's sighting (a hash not yet resolved, a line without a caller and telemetry left out); the dial (kHz) as the channel, the locator's position, tags `mode:`, `grid:`, `to:` (whom it worked), `cq`; hours in UTC (`RegularsBook::utc_hours`). The fifth tab `Regulars` (after Channels; F3 / `v` and the tab click), counted while shown: the shared list (`CALL`, who = locator and modes, days 7/30, count, last, 14 days, km), the selected call's detail below it (heard, first, last, hours, channels, position, modes, locators, worked, CQ count); `s` sort, `n` all / new / gone, `p` period; F4 watches the selected call. The WSPR pairing's own list of regular messages was renamed `wspr_regulars` beside it.
+- **Scheduler**: nothing of the type's own: WSJT always records its decodes (`native_always_on`), so a Record job without the baseband holds the tuning for its window and the day files get the decodes (a test with the 20 m bookmark of 71.8). 
+- **Status page**: WSJT joins the Activity feed (and its filter chips): the `WATCH` and `BALLOON` lines; info level, so they do not count as unseen alerts.
+- Enter from a regular to its decodes and the Report's newcomers and regulars gone: 71.21 (0.6.39-b).
+
+### 71.18 The service shared with DSQrust (0.6.25-b, 2026-12-18)
+
+DSQrust's WSJT tab (its PLAN 12) uses `wsjt::service` as it is, as its ALE tab uses `ale::service` (only the paths of `record`, `time`, `geo` and the `Settings` type differ). For that:
+- **The day file is followed**: the service shows the day in view from its file and takes in the whole lines appended to it each second (`tick`, a half-written line waits), so decodes another program writes into the same folder (DSQrust, a second ShellSDR) appear; its own lines come back by the file once. Only its own decodes go to the Report and ring.
+- **A day in view**: `show_day(Some(date))` shows another day (decoding goes on into today's file), `None` today; `day()`, `is_today()`. Following, the view goes to a decode's own day (a recording's); at local midnight a view of that day moves to the new one. The WSPR pairing's memory belongs to decoding and stays when the view changes.
+- `regular_who` and `regular_detail_fields` moved from `wsjt_app` to `service` (`wsjt_app` re-exports them).
+- ShellSDR's WSJT view stays on today and the recording played; picking another day there is not offered (yet).
+
+### 71.19 Step 6: Traquito extended telemetry (0.6.35-b, 2026-12-21)
+
+The user asked for it on 2026-12-21. The facts come from Traquito's pages (`/pro/telemetry/extended/`, `encoding/uniform`, `encoding/segmented`, `extended/TrackerTelemetry`, `extended/GpsTelemetry`, `code/userdefined`, `code/vendordefined`). No code was taken from the AGPL `WsprEncoded`.
+
+- **The number.** Callsign characters 1 and 3 are the channel's id (as in basic telemetry). The rest of the callsign, the locator and the power make one number, `C = v · 615 600 + w`. Here `v = ((c2·26 + c4)·26 + c5)·26 + c6` (c2 base 36, the letters 0–25) and `w = (((g1·18 + g2)·10 + g3)·10 + g4)·19 + p`: the two halves basic telemetry reads apart. The pages leave the order of the characters open. It was found by trying every order against their two worked examples (`036KVF PP73 30`, `006AAH KK13 30`), and only this one fits both.
+- **Its digits**, least significant first:
+  - the type bit (radix 2, 0 = extended);
+  - `HdrRESERVED` (4; not 0: the message is ignored, `Telemetry::Reserved`);
+  - `HdrType`, the kind (16: 0 user-defined, 1 Tracker, 2 GPS, 15 vendor);
+  - `HdrSlot` (5: the window's start minute + 2 · slot);
+  - then the kind's fields in the order of its list, each with the radix of its values.
+- **The fields.** A uniform field has `lowValue`, `highValue`, `stepSize` (values low, low+step … high). A segmented field has `valueSegmentList` `[[low, step, high], …]`, each segment starting where the one before ends, and a shared bound counted once. Writing a value clamps it and takes the nearest value, halfway up. A list holds at most 608 212 404 values (Traquito's limit). `tele::parse_fields` reads Traquito's JSON: an array, or the objects separated by commas as its pages write them. `read_fields` refuses a number with digits left over (the wrong list). `pack_fields` and `encode_extended` are the inverse (tests, a simulator).
+- **Built in** (Traquito's drafts):
+  - **GPS** (kind 2):
+    - Latitude row 0–126 and Longitude column 0–253, the cells 180/127° by 360/254°, the position the cell's middle;
+    - Altitude in feet in 8 segments up to 65 000 (kept in metres);
+    - Speed in mph in 4 segments up to 310 (kept in knots).
+  - **Tracker** (kind 1):
+    - Id13, Temp °F (−80…40 by 5, then 40…64 by 8; kept in °C), Voltage (2.7…6.06 in 3 segments), Window 1–6, GpsLockType 0–2 (>0 = GPS valid);
+    - SubLat and SubLng 0–33: the sub-cell of the same window's GPS cell (34 × 34; the middle of the sub-cell, ShellSDR's reading, since the pages give no formula).
+- **A flight's own lists.** User-defined (0) and vendor (15) messages are read with the flight's file in the profile folder: `wsjt-extended/<CALL>.json` (user-defined) or `<CALL>.vendor.json` (vendor). Each is Traquito's field list, keyed by the flight's call. They are read when the WSJT service starts and when the Balloons list changes (`WsjtService::load_ext_fields`). A file that cannot be read is named in the view's notice. Without a list, the message keeps its kind, slot and number (`raw`).
+- **The flight.** It is found as for basic telemetry, by the channel of the message's own slot (`tele::channel_of_slot`): the followed balloon on that channel, else the one regular message in slot 0 of the window, same dial and lane, else none. An extended message in slot 0 (replacing the regular one) has only the followed balloon.
+- **The fix.** The day file's `tele` gets `ext`: `kind`, `slot`, `fields` (`name`, `unit`, `value`), or `raw`.
+  - GPS gives the position (a 4-character locator, the cell's size), altitude and speed.
+  - Tracker gives temperature, voltage and the GPS bit, and with the window's GPS cell the finer position (6 characters).
+  - The others give their fields only, `alt_m` 0.
+  - The Balloons row keeps the balloon's last position, altitude and readings when an extended message carries none.
+  - The Balloons detail line starts with the last extended message (`Tracker slot 3: Temp 56 F, …`).
+  - The Report's `BALLOON` line of a followed balloon gives that text when the message has no position.
+- **Tests.**
+  - Both of Traquito's examples decode, and the user-defined one encodes back.
+  - The clock-drift segments (19 values), the Tracker product (605 928 960), GPS's cell example (40.742, −70.032 → row 92, column 77) and invalid lists.
+  - A channel by slot.
+  - A window with regular, GPS, Tracker and user-defined messages of a followed balloon: altitude, speed, the sub-cell, °C, the file's list, the balloon's merged row, the line round trip, the Report line, and a flight without a list keeping `raw`.
+
+### 71.20 Step 6: the later modes (0.6.36-b, 2026-12-21)
+
+The user asked for them on 2026-12-21. `mfsk-core`'s features `fst4 fst4w jt9 jt65 q65 msk144` are on; each mode is a `Sub` with its own mode box, all off by default (FT8, FT4 and WSPR stay on), so an existing VFO decodes what it did.
+
+- **The modes.** One T/R period each, the common one:
+  - `FST4-60` (Mode `FST4-60A`): the LF/MF QSO mode. Its decoder searches 200–2900 Hz, not WSJT-X's 600–1400 Hz default window.
+  - `FST4W-120`: WSPR's successor on 2200 m and 630 m. It shares the WSPR dials, so a channel's audio goes to both decoders there (71.4).
+  - `JT9` and `JT65` (60 s).
+  - `Q65-30A` on the terrestrial dials and `Q65-60A` on the EME dials (50.211, 144.116 MHz), as WSJT-X's users mostly run them. The other Q65 sub-modes, FST4 and FST4W periods go in as their own `Sub` when someone wants them (the receiver and the worker take any `mfsk-core` mode).
+  - `MSK144` (15 s). It is not one of `mfsk-core`'s slot modes. Its channel takes FT8's 15 s slots (`Sub::mode` is FT8 for the cutting), and the worker hands the slot's audio, scaled to 16-bit, to `msk144::decode::decode_slot` (centre 1500 Hz, ±100 Hz, the depth). Bursts anywhere in the 15 s are found.
+- **Names.** `Sub::name`: `FST4-60`, `FST4W-120`, `JT9`, `JT65`, `Q65-30A`, `Q65-60A`, `MSK144`. `Sub::parse` also takes `FST4`, `FST4W`, `FST4-60A` and `Q65` (30 A), as WSJT-X's list writes them, so `Own dials` can say `FST4W 474.2`. The day files carry the name. The mode keys: `fst4`, `fst4w`, `jt9`, `jt65`, `q65a30`, `q65a60`, `msk144`.
+- **Dials.** WSJT-X's `FrequencyList.cpp` up to 2 m, with its regions (listed in 71.12). 222 MHz and up are left out, as for the first modes.
+- **The clock check** (the view's second line) takes only FT8 and FT4 (`Sub::tells_clock`): the other modes' DT is coarser.
+- **The view.** The decode line's mode column is 9 wide (`FST4W-120`). The mode filter steps through FT8, FT4, WSPR and then each later mode heard on the day.
+- **The Report.** The later modes count in `wsjt.decodes`, and each in its own counter since 0.6.39-b (71.21).
+- **Tests.** Each later mode decodes a slot of its own synthesized message at 1500 Hz (the worker); 31 s of a 6 m band gives MSK144 two slots, Q65-30A one and JT9 none yet (the receiver); the dials, names, regions and parsing; the defaults tick only the first three modes; the 20 m pick now includes JT65 14 076, JT9 14 078 and FST4W 14 095.6.
+- **The Pi measurement: DONE** (closed by the user, 2026-12-23, without a run of its own; no figures were taken). The modes stay off by default. JT65 and Q65 are the heavy ones (`mfsk-core`'s own figures); `tools/wsjt-bench` measures them if a Pi 3 ever struggles. JT65 also returned two false texts beside a very strong (unrealistically clean, full-scale) test signal, none at normal levels or on noise.
+
+### 71.21 The rest of WSJT (0.6.39-b, 2026-12-23)
+Asked 2026-12-23 after the steps were done: sync DSQrust, drop the online features, Enter from a regular, the Report's per-mode counters and newcomers, and the last WSJT decodes on the phone page.
+- **Nothing online** (the user's decision): spot upload (WSPRnet, PSK Reporter) and `wspr.live` spots are dropped from the plan, not deferred.
+- **Enter on a regular** (Regulars tab): `WsjtService::open_regular` shows that call's decodes (sent by it or to it, `call_only`) in the Decodes tab, on the day it was last heard (`show_day`: that day's file in view when not today; decoding goes on into today's file). The status line says `<CALL> only (Esc: all)` and `day YYYY-MM-DD`; Esc (`close_call`) clears the call and goes back to today, following the newest. One day, as the other views' Enter.
+- **Each mode's counter**: `Reported::later` is a map by mode; the Report counts `wsjt.<key>` (`Sub::key`: `fst4`, `fst4w`, `jt9`, `jt65`, `q65a30`, `q65a60`, `msk144`) beside `wsjt.ft8`, `wsjt.ft4`, `wsjt.wspr`. The Today page and the midnight Markdown list FT8, FT4 and WSPR always and a later mode when it decoded any (`keys::wsjt_modes_text`).
+- **New and gone** (spec 61.2), for every kind the seen files count (`report::seen::Seen::news`): a newcomer is heard on the day for the first time ever (not in an earlier month's file, no earlier bit this month; nobody on the first day anything of the kind was heard); a regular gone quiet was heard on at least 5 of the 30 days before the last 7 and not in those 7 (`REGULAR_MIN_DAYS`, `REGULAR_WINDOW_DAYS`, `QUIET_DAYS`; the month before is kept in memory for the window). ALE channels are left out. The Today page shows `New and gone`, a line per kind and side with the count and 10 names (`some_of`), for days of the month in memory; the midnight Markdown has a `## New and gone` section with up to 50 names (a day of another month reads the files once).
+- **Last WSJT** on the phone page and the Report's `Last heard` (spec 63): the newest 5 decodes of the day in view, `FT8 CQ DL1ABC JO62 -10 dB 1234 km` with the dial in kHz.
+- **DSQrust** takes the shared `wsjt` modules (the receiver's hole filling of 0.6.37-b, `Reported::later` by mode, `call_only`, `open_regular`, `close_call`).
+- Tests: newcomers and regulars gone over two months and the first day; the midnight Markdown's section; each later mode's counter and the line; the last WSJT decodes in `recent()` and the snapshot; Enter on a regular heard yesterday and Esc back to today.
+
+## 72. Noise reduction for every VFO type: a channel front end (PLANNED; step 1 DONE in 0.6.26-b, 72.6; step 2 for Voice in 0.6.27-b, 72.7; RTTY, NAVTEX, DSC in 0.6.28-b, 72.8; audio NR (RNNoise) for Voice in 0.6.29-b, 72.9; OMLSA, NR2 and DFN3 in 0.6.30-b, 72.10; the blanker for FAX, Digital and DRM in 0.6.32-b, 72.11; for WSJT, HFDL and ALE on the whole band in 0.6.33-b, 72.12)
+
+### 72.1 Where things stand
+
+- Each type's processor gets the whole band (`VfoProcessor::process(wideband)`) and cuts its own channel: Voice's `VfoChain` mixes with its NCO, decimates (`dsp::channelizer`), runs the notches (spec 35) on the channel IQ, then the channel filter and the demodulator; DSC, FAX, Digital, NAVTEX, RTTY, DRM have their own; HFDL and ALE use the band channelizer. Plugins already get their channels cut out by ShellSDR (47.6).
+- The notches exist only in Voice. There is no noise blanker and no NR.
+
+### 72.2 The layer
+
+A **channel front end**, owned by the host, between the source and every type:
+
+```
+ band IQ ─▶ extraction (NCO + decimation, or the band channelizer)
+          ─▶ conditioning: noise blanker ─▶ notches ─▶ IF NR        (channel IQ, every type)
+          ─▶ the type's processor (demodulator / decoder)
+          ─▶ audio NR                                                (audio types only: Voice, audio plugins)
+```
+
+- Extraction moves out of the processors into the host, as the plugins have it (47.3): a type states its channel (center, rate, width) and receives channel IQ. Built-in types move over one at a time; until then a type keeps its own extraction and gets no conditioning.
+- **Conditioning on IQ** applies to any type: the **noise blanker** (impulse blanking on the channel, cheap, the one stage that helps decoders most against power-line and switching noise), the **notches** (spec 35, moved from Voice to the front end, so a carrier can be notched out of an RTTY or DSC channel), and **IF NR**: SDR++Brown's logMMSE on complex samples (`if_nr.h`, `logmmse.h`; GPL), run at the channel's rate (a few kHz to tens of kHz: cheap even on a Pi 3; Brown's own use on the whole band at 192 kHz is not offered on the Pi).
+- **Audio NR** after the demodulator, for Voice and audio-giving plugins: OMLSA-MCRA (`af_nr.h`, from Brown), NR2 (WDSP's EMNR, as sdroxide's Rust port), and the neural engines of 72.4.
+- The settings are the same for every type: host-owned keys merged into each type's schema (`NB`, `Notches`, `NR`, `NR level`, and for audio types `Audio NR`), shown as a `Conditioning` group in the VFO block, kept with the VFO, its bookmarks and jobs as any setting.
+
+### 72.3 For decoders: off by default, measured first
+
+Spectral NR is made for the ear. Data decoders are built for Gaussian noise: an adaptive gain per bin changes tone amplitudes and the noise statistics a soft decoder relies on, and its non-linear gain hurts phase and OFDM modems (DRM, HFDL). WSJT modes decode at −24 dB SNR because their decoders see the plain noise; NR there usually costs decodes. So for decoder types the conditioning is offered but off by default, and each type is measured with and without it on the recordings already used (the DRM bench, the HFDL recordings, `wav/`) before any default is changed. The noise blanker and the notches are the parts most likely to help.
+
+### 72.4 Neural NR: the candidates
+
+- **RNNoise** (Xiph; Rust port `nnnoiseless`, BSD-3-Clause, pure Rust): small recurrent net, 48 kHz, 10 ms frames, about 1 % of a desktop core; fine on a Pi 3. The first neural engine to offer.
+- **DeepFilterNet3** (`deep_filter`, MIT / Apache-2.0, through tract, the model embedded, about 8 MB): clearly the best of these for speech in sdroxide's comparison, 48 kHz; probably too heavy for a Pi 3 in real time, fine on a Pi 4/5 or a PC: measured, then offered where it keeps up.
+- **GTCRN** (a very small speech-enhancement model, about 50 k parameters, ONNX, 16 kHz): a candidate for the Pi between RNNoise and DFN3; its licence and quality on SSB to be checked.
+- **HamNoise** (`e04/HamNoise`, MIT, 2026): trained for ham audio with **separate CW and voice models** (INT8, 9.6 kHz, 10 ms hops), which none of the others has. But the repository publishes only the browser app and a thin C wrapper: the engine (`mptf_engine.cpp`) and the weights are not in it, and the weights' licence is not stated. To use it, ask its author for the engine and the weights under a stated licence; then it would be linked as C++ through FFI. Worth asking for the CW model alone.
+- Also known but not usable: RM Noise (remote and proprietary), NVIDIA RTX Voice / Broadcast (proprietary, GPU).
+- For CW the user's own DBL-CW-AI (`../DBL-CW-AI`) is a decoder, not a denoiser; a CW denoiser before it (HamNoise's CW model) could be measured with its benchmark.
+
+### 72.5 Steps
+
+1. The front end with extraction for Voice (behaviour unchanged, tests unchanged), the notches moved into it.
+2. Noise blanker and IF logMMSE; Voice first, then the types one by one as they move to host extraction, each measured (72.3).
+3. Audio NR: OMLSA-MCRA, NR2, RNNoise; DeepFilterNet3 behind a cargo feature, with Pi figures.
+4. HamNoise if its author provides the engine and weights.
+
+### 72.6 Step 1 as built (0.6.26-b, 2026-12-19)
+
+- `src/vfo/front.rs`, the host's channel front end. `FrontSpec`: the band's rate, the channel's centre from the band's centre, the least rate the type needs, the channel's centre from the dial. `Front`: the NCO, the channelizer to the first halving at or above that rate, then the conditioning, and the last block kept for the channel view (`process` gives a slice of it: no copy per block). `Conditioning`: what the host-owned settings keys say, the same for every type; for now the notches (`Conditioning::from_settings`). Taken live by `Front::set_conditioning`.
+- The notch settings (`Notch`, `Notches`, `NOTCHES`, `NOTCH_ON`, the limits) moved from `vfo::types::voice` to `vfo::front`. `voice` re-exports them, so the Voice view, the TUI keys and the settings file are unchanged.
+- `dsp::chain::VfoChain` holds a `Front` in place of its NCO, channelizer, notch bank, channel offset and last channel. `set_notches` stays (the chain's tests); Voice calls `set_conditioning`. A change of the notches alone is still taken live.
+- How a type uses it: it builds a `Front` in its `build_processor` and feeds its demodulator or decoder the front's output. The engine and `VfoProcessor` are unchanged (a type still receives the band and the engine knows nothing of the front), so the types can move one at a time and every test of a type keeps working. The plugins' `Extractor` (47.6) is the same extraction and stays as it is for now.
+- Behaviour unchanged, checked: before the change a temporary test fed every Voice mode (USB, LSB, AM, NFM, WFM, CW, DSB) a three-tone signal with two notches on, and summed the audio and the channel IQ. After it, the sums were identical to the last digit, and so were the rates and offsets. The test was then removed. New test: `vfo::front` cuts a channel to its rate, a notch takes a tone out, and switching the notches off live brings it back.
+- Next, step 2: the noise blanker and IF logMMSE in `Conditioning`, Voice first, with the keys and the `Conditioning` group in the VFO block; then the types one by one, each measured (72.3).
+
+### 72.7 Step 2 for Voice as built (0.6.27-b, 2026-12-19)
+
+- **The noise blanker**, `dsp::blanker::NoiseBlanker`: SDR++'s `NoiseBlanker` (the average amplitude followed at 500 Hz, about 2 ms; a sample above `level` times it is scaled down to it). Its level is in dB here (SDR++ shows a ratio labelled dB): `nb_level`, 3–30 dB, default 12 dB (a ratio of 4: Gaussian noise passes it about 3 times in a million).
+- **IF noise reduction**, `dsp::logmmse::LogMmse`: SDR++Brown's `IFNRLogMMSE` (GPL-3.0, as ShellSDR) written again in Rust, in the order of its source: 20 ms frames, half overlapping, a Hann window, the log-spectral-amplitude gain `A·exp(E1(v)/2)` with the decision-directed a-priori SNR (0.98, floor −25 dB, a-posteriori capped at 40), overlap-add; the noise first from the first 12 frames smoothed across the bins, then Brown's wideband estimate (each bin's mean and variance over the last 200 frames, 2000 for a short FFT; the bins quieter in variance than the commonest variance are noise, the rest filled in between; the outer 15 % of the channel never taken). `nr_amount` (25–200 %, default 100) is Brown's compensation. Different from Brown, and why:
+  - the output has as many samples as the input, delayed by one frame (20 ms): a stream's sample count stays its time (the decoders count on it); the first 12 frames pass while the noise is first measured;
+  - no `×4` on the output: with every gain 1 the output is the input (a test);
+  - the FFT is padded to a power of two (20 ms at 31 250 Hz is 1252 = 4 · 313 points, slow with that prime factor; more padding only interpolates the spectrum);
+  - `exp(E1(v)/2)` comes from a table over `ln v` (within 0.1 %), the noise as its reciprocal, the noise estimate follows every 4th frame (it averages 2 s anyway) and its threshold every 12th: the per-bin arithmetic was most of the cost on the Pi.
+- **The front end**: `Conditioning` has `nb_db` and `nr` besides the notches, from the keys `nb`, `nb_level`, `nr`, `nr_amount` (`vfo::front`); the order on the channel is blanker, notches, NR. Each is taken live; a stage already on keeps its state (NR its noise estimate). `front::schema_fields()` gives the four fields (`Noise blanker`, `NB level` while on, `Noise reduction`, `NR amount` while on; bookmark fields), which Voice adds after its own. Voice hides NR on WFM and does not apply it there even if the key is set: a Pi 3 core would not keep up (below), and broadcast FM has no use for it. A change of these keys is taken without rebuilding the processor.
+- **Tests**: E1 against known values; the table against E1; with every gain 1 the output is the input delayed by 626 samples at 31 250 Hz; 6 s of noise with a tone from second 3: the noise down 18.3 dB, the tone +0.03 dB; the holes filled; the blanker cuts 40 dB impulses to its level and leaves the tone between them alone; the front's keys, NR's sample count, the schema fields; Voice takes NB and NR live and a clean tone goes through; the VFO block's rows (the tests of the rows and of the Down key now step past the two new rows; the `CW_TONE` constant is a row's place, so the tests look the tone up by its key).
+- **Cost**, `tools/nr-bench` (a standalone crate on these two files; `taskset -c 0`, 10 s of noise, 10 ms blocks), % of one core in real time:
+
+  | Mode (channel rate) | PC (i7) NB | PC NR | Pi 3 NB | Pi 3 NR |
+  |---|---|---|---|---|
+  | CW (3906 Hz) | 0.00 | 0.14 | 0.03 | 0.9 |
+  | AM (15 625 Hz) | 0.01 | 0.52 | 0.12 | 3.6 |
+  | USB / LSB (31 250 Hz) | 0.02 | 1.07 | 0.24 | 7.4 |
+  | NFM (62 500 Hz) | 0.03 | 2.13 | 0.48 | 15.6 |
+  | WFM (250 kHz) | 0.11 | 8.60 | 1.92 | 73.2 |
+
+  The first port cost 14.8 % on SSB and 112 % on WFM on the Pi 3 (the 1252-point FFT, E1 per bin); `nr-bench fft` shows the FFTs alone are 1.5 % on SSB.
+- **On a real recording**: `examples/iq_wav_demod` takes `COND=nb,nr`. Shannon VOLMET 13264 kHz USB (`wav/20261104T100029_baseband_13264000Hz.wav`, 40 s, bandwidth 2300 Hz): the quietest tenth of 50 ms blocks (the pauses) −20.6 dBFS without, −25.3 dBFS with NR, −25.1 with NB and NR; the median −6.1 / −6.4, the loudest tenth −2.9 / −2.7: the pauses 4.7 dB quieter, the speech as loud (the SSB AGC raises the pauses again, so the 18 dB of the noise test is not heard as such). The three files were made for the user to listen to.
+- Next: the other types one by one (72.3: each measured with and without, off by default for decoders), then audio NR (step 3).
+
+### 72.8 RTTY, NAVTEX and DSC on the front end, measured (0.6.28-b, 2026-12-19)
+
+- The three processors cut their channel with `Front` (they each had the same NCO and channelizer; the rates are unchanged: RTTY the pair's `min_rate`, NAVTEX and DSC `MIN_IQ_RATE`), `channel_iq` is the front's last channel, and `set_conditioning` is on each. `build_processor` and `update_settings` take `Conditioning::for_decoder` (the keys without IF NR). The conditioning keys are in `dsp_settings` (`front::keys_of`) and taken live: NAVTEX now also takes Reverse live, DSC still never rebuilds (a call being read goes on).
+- Measured (72.3) with `examples/cond_bench` before deciding: each processor made directly, band IQ at 62 500 Hz, 30 s of text (RTTY 45.45/170, NAVTEX) or 20 calls (DSC, the conformance call), complex Gaussian noise at an SNR over 500 Hz, and the same with impulses (20 a second, 0.2 ms, about 50 dB above the signal). RTTY and NAVTEX: % of characters wrong; DSC: calls right of 20.
+
+  | | SNR dB | off | NB | NR | NB+NR |
+  |---|---|---|---|---|---|
+  | RTTY, noise | −3 / 0 / 3 | 44.5 / 7.3 / 0.0 | 43.9 / 7.3 / 0.0 | 76.2 / 57.9 / 14.6 | 78.0 / 58.5 / 14.6 |
+  | RTTY, impulses | 0 / 3 / 6 | 79.3 / 73.8 / 68.9 | 40.2 / 15.9 / 7.3 | 84.8 / 84.8 / 87.8 | 76.2 / 68.9 / 41.5 |
+  | NAVTEX, noise | 0 / 3 / 6 | 34.8 / 3.0 / 3.0 | 34.8 / 3.0 / 3.0 | 100 / 65.9 / 3.7 | 100 / 66.5 / 3.7 |
+  | NAVTEX, impulses | 3 / 6 / 9 | 41.5 / 37.2 / 36.0 | 3.7 / 2.4 / 2.4 | 100 / 100 / 100 | 86.0 / 4.9 / 3.0 |
+  | DSC, noise | 3 / 6 / 9 | 13 / 20 / 20 | 13 / 20 / 20 | 0 / 3 / 19 | 0 / 3 / 19 |
+  | DSC, impulses | 3 / 6 / 9 | 0 / 0 / 0 | 7 / 20 / 20 | 0 / 0 / 0 | 0 / 0 / 11 |
+
+  The **noise blanker** changes nothing in plain noise and rescues every decoder from impulses (NAVTEX at +6 dB from 37 % of characters wrong to 2.4 %; DSC from no call to all 20). **IF NR** costs every decoder 3 to 6 dB, as 72.3 expected (its gain per bin changes the tones' levels and the noise the decoders weigh), and with impulses it makes things worse still. So the decoders are offered the **noise blanker only** (`front::with_fields`: `Noise blanker` and `NB level` after the type's own fields), **off by default** (its only cost: the first milliseconds of a transmission starting from silence can be cut while the average catches up); IF NR stays Voice's. The full tables: `examples/cond_bench` prints them (about 80 s in release).
+- Tests: the three schemas have the blanker and not NR, off by default; the conditioning in `dsp_settings` and taken live; `for_decoder` drops NR; NAVTEX decodes a message through 40 dB pulses with the blanker and not without (`the_blanker_takes_impulses_out_of_a_message`).
+- Next: the other decoders (FAX, Digital, WSJT, DRM, HFDL, ALE) as they move to the front end, each measured likewise; then audio NR for Voice (step 3). (FAX, Digital and DRM: 72.11.)
+
+### 72.9 Step 3, first part: RNNoise audio NR for Voice (0.6.29-b, 2026-12-19)
+
+- `dsp::audio_nr`: **RNNoise** through `nnnoiseless` 0.5 (BSD-3-Clause, pure Rust, its model built in; without default features it brings only `easyfft` and `generic_singleton`, MIT or Apache-2.0). `AudioNr::process` cleans 48 kHz mono audio in place, scaled to 16-bit PCM for the network, in 10 ms frames; as many samples come out as go in, **20 ms late** (960 samples: a frame of buffering and RNNoise's own frame of overlap, measured by correlation in a test); the first frame (its fade-in) comes out as silence. `Kind`: `Off`, `RNNoise` (room for OMLSA-MCRA, NR2 and the neural engines of 72.4).
+- The key `anr` (`vfo::front::ANR`, a choice `Off` / `RNNoise`, default Off, a bookmark field; `front::audio_field()`, `front::audio_nr()`), in `KEYS`. Voice adds the field as `Audio NR` after NB and NR, shown on **AM, DSB, USB, LSB and NFM** only: not on CW (RNNoise is trained on speech and takes a steady tone for noise; a CW denoiser is HamNoise's job, 72.4) and not on WFM (stereo broadcast audio). The Voice processor runs it on the chain's audio when the mode is a speech mode and the audio is mono; taken live (an engine already running keeps its state).
+- **Cost** (`tools/nr-bench`, now with the third file): 0.7 % of a PC core, **5.4 % of a Pi 3 core** (`uoga3`, `taskset -c 0`), the same in every mode (it runs on the 48 kHz audio).
+- **On the real recording** (Shannon VOLMET 13264 USB, `iq_wav_demod` with `COND=anr`; `COND=nr,anr` both): the quietest tenth of 50 ms blocks −20.6 dBFS without, −25.3 with IF NR, **−33.4 with RNNoise**, −43.3 with both; the median −6.1 / −6.4 / −10.6 / −9.9; the loudest tenth −2.9 / −2.7 / −3.9 / −3.9. RNNoise takes the pauses 13 dB down where IF NR took 5; its median falls too (it also lowers the weak parts of speech: whether it is still as readable is for the ear: the four files were made for the user).
+- Tests: the kinds; white noise −30.5 → −44.9 dBFS with the sample count kept over odd blocks; a voiced sound (140 Hz pulses through a 700 Hz formant, in syllables) comes out exactly 960 samples late; the schema shows `anr` on the speech modes only; Voice takes it live and the audio blocks keep their length; the VFO block's rows (one more row).
+- Next in step 3: OMLSA-MCRA (Brown's `af_nr.h`) and NR2 (WDSP EMNR) as gentler classic choices, then DeepFilterNet3 behind a cargo feature, measured on a Pi 4 and a PC.
+
+### 72.10 Step 3 done: OMLSA, NR2 and DFN3 (0.6.30-b, 2026-12-19)
+
+The user found RNNoise good and asked for the other three. `Audio NR` is now `Off`, `RNNoise`, `OMLSA`, `NR2` and, in a build with the `dfn3` feature, `DFN3`; the field offers only what the build has (a `DFN3` setting in a build without it is Off). Taken live: another kind starts that engine, the same kind keeps its state.
+
+- **`dsp::stft`**: the streaming STFT the two classic engines share (real FFTs through `realfft`, analysis window, the half spectrum to the caller, synthesis window scaled so the product overlaps to one, overlap-add; `n` samples late; a test: a spectrum left alone gives the input back to 1e-4).
+- **OMLSA** (`dsp::omlsa`): SDR++Brown's `omlsa_mcra` (GPL-3.0) written again in floating point. Brown's is fixed point with tables (one of 700 000 gains read from a resource file); the steps and constants are kept: 1024-point frames at 48 kHz, half overlapping, √Hann; MCRA noise (smoothing 0.8125, minimum over 50 frames, 1 for the first 10, speech where `S > 2.25·Smin`); decision-directed a-priori SNR (0.875; 0.03 to 4096); the LSA gain (the table of `logmmse`); Cohen's speech-absence probability from the a-priori SNR smoothed in time, over 3 bins and over a 17-bin Hann, and a frame term against the recent peak; `G = Gh1^p · 0.003^(1−p)`. 21 ms late.
+- **NR2** (`dsp::emnr`): WDSP's EMNR (GPL-2.0-or-later) with the defaults WDSP's `RXA.c` and Thetis create it with: 4096-point frames, overlap 4, √Hamming; minimum-statistics noise (Martin; `LambdaD`, U = 8 sub-windows of V = 9 frames, 1.5 s); the gamma gain from WDSP's two 241 × 241 tables (`calculus.c` `GG`, `GGS`, kept as `src/dsp/emnr_gains.bin`, 464 KB of `f32`, read with WDSP's bilinear `getKey`); the artifact-elimination filter. Its post-filter (`post2`, off in WDSP) is not ported. 85 ms late (WDSP's frame).
+- **DFN3** (cargo feature `dfn3`): DeepFilterNet3 (MIT / Apache-2.0) through tract, its model built in (8 MB). The crates.io `deep_filter` (0.2.5) predates the tract runtime, so the library comes from its repository pinned to a commit; `tract-core` is held at `=0.21.4` (its lock file's: later 0.21 releases use ndarray 0.16, which its code does not build with). tract's model state is not `Send`, so the model runs on a thread of its own and each 10 ms frame is handed to it and back at once (deterministic, as if inline). Thresholds of DeepFilterNet's own `deep-filter` tool (−15, 35, 35 dB): the library's defaults (−10, 30, 20) zero every frame whose SNR estimate is below −10 dB, which on the Shannon VOLMET was 39 % of the frames. 40 ms late (a hop, the STFT's overlap, two frames of look-ahead).
+- **Headroom**: the chain's audio before the volume peaks up to 10 (the AGC's most; 12 % of the Shannon samples above 1), and RNNoise clipped it at its 16-bit scale, DFN3 is trained on ±1. Every engine now sees the audio 18 dB down (× 0.125) and gives it back up. RNNoise on Shannon improved with it (the median −10.6 → −8.9 dBFS, the pauses −33.4 → −39.8).
+- **Cost** (`tools/nr-bench`, % of one core, 48 kHz audio, the same in every mode):
+
+  | | RNNoise | OMLSA | NR2 | DFN3 |
+  |---|---|---|---|---|
+  | Pi 3 (`uoga3`) | 5.4 | 4.0 | 13.5 | 112 |
+  | Pi 4 (`uoga4`) | 3.2 | 1.7 | 6.6 | 77 |
+  | PC | 0.7 | — | — | about 17 |
+
+  DFN3 does not keep up on a Pi 3 and nearly fills a Pi 4 core (it has a thread of its own); hence a feature, off by default. tract on the Pi wants `asinf`, `acosf`, `sinhf`, `coshf`, `acoshf` of glibc 2.43: `nr-bench` has shims, as for `log10f`.
+- **Measured**, `examples/audio_nr_file` (any engine over a 48 kHz WAV; with the clean original, the scale-invariant SNR): DeepFilterNet's own test pair (`assets/noisy_snr0.wav` against `clean_freesound_33711.wav`, real speech in real noise, 6.05 dB in), at the file's level: **DFN3 20.0 dB**, RNNoise 15.3, OMLSA 8.2, NR2 7.8. On the Shannon VOLMET (`iq_wav_demod`, `COND=anr=…`), the quietest tenth / median / loudest tenth of 50 ms blocks: off −20.6 / −6.1 / −2.9 dBFS, RNNoise −39.8 / −8.9 / −3.1, OMLSA −28.4 / −6.8 / −2.9, NR2 −24.6 / −6.5 / −3.0, DFN3 −64.4 / −30.7 / −6.6. The classic two are gentle (speech untouched, the pauses 4 to 8 dB down); RNNoise is strong and keeps the speech; DFN3, best on wideband speech, takes much of HF SSB speech for noise (it was trained on full-band audio): to be judged by ear.
+- Tests: the STFT's identity; each engine takes white noise down more than 10 dB with the sample count kept over odd blocks; a voiced sound (a wandering pitch, so the correlation has one peak) comes out exactly `delay()` late, and loud enough (not for DFN3, which takes the buzz for noise); NR2's tables against WDSP's numbers, its minimum-statistics window; the schema; Voice switches engines live. With the feature: `cargo test --release --features dfn3 --lib dsp::audio_nr`.
+- Step 4 (HamNoise) waits for its author, as 72.4 says.
+
+### 72.11 The blanker for FAX, Digital and DRM (0.6.32-b, 2026-12-20)
+
+The single-channel decoders left after 72.8 get what RTTY, NAVTEX and DSC got: the noise blanker, off by default, no IF NR (`front::with_fields`, `Conditioning::for_decoder`), its two keys in `dsp_settings` and taken live (`update_settings`), kept in bookmarks.
+
+- **FAX** runs the Voice USB chain, which has had the front end since 0.6.26-b: only the wiring. Its `dsp_settings` was empty (the decoder is the UI's, a ppm step never interrupts the stream); now it is the conditioning keys, which the processor takes without a rebuild.
+- **Digital**: its own NCO and channelizer are now a `Front` (the same halving to 8 kHz or more); the channel view reads the front's last block. `dsp_settings` likewise only the conditioning keys.
+- **DRM**: `ChannelTo24k` cuts the channel with a `Front` (the same halving to 24 kHz or more), blanks, then resamples to 24 kHz as before. The service and the blanker are taken live, the passes still rebuild.
+- Not measured on these three: a FAX or DRM figure needs a recording with impulse noise. The blanker is the one measured in 72.8 (it took NAVTEX's character errors from 37 % to 2.4 % and DSC's calls from 0 to 20 of 20 under impulses, and changed nothing in plain noise), off by default, about 0.5 % of a Pi 3 core.
+- Test: impulses on a tone into a Digital VFO; switching the blanker on live takes their power in the channel down 13 dB (not to the threshold: the SDR++ blanker's 2 ms average climbs on an impulse the channel filter has spread). The schema and `dsp_settings` tests of the three types list the two keys.
+- Left: the band receivers, WSJT, HFDL and ALE, which take the whole span and split it themselves. A blanker belongs on their wideband input (where an impulse is shortest, before any filter spreads it), at the band's rate (250 kHz to 2 MHz): to be measured on a Pi first. (Done: 72.12.)
+
+### 72.12 The blanker on the band receivers' whole band (0.6.33-b, 2026-12-20)
+
+WSJT, HFDL and ALE take the whole band and split it into their channels themselves, so a channel front end has no place in them. Their blanker runs on the band before the receiver: `vfo::front::BandBlanker` (the same `dsp::blanker::NoiseBlanker`, at the band's rate; on, it blanks a copy of the engine's block; off, the block passes uncopied). The same two fields, off by default, kept in bookmarks; the keys are in `dsp_settings` and taken live: each processor keeps the settings it was built for without them (`front::without_keys`) and rebuilds only when the rest differs (another span, other channels or dials).
+
+- **Cost** (`tools/nr-bench`, the blanker plus the block's copy, % of one core): 250 kHz 2.0 (Pi 3) / 0.6 (Pi 4), 1 MHz 8.0 / 2.4, 2 MHz 16.0 / 4.9. Per VFO: two band VFOs on one band each blank their own copy.
+- **Measured first** (`examples/band_nb_bench`: ALE soundings on one channel of a 250 kHz band through the ALE type's processor, blanker off and on, impulses as `cond_bench`'s, 0.2 ms, about 50 dB above the sounding; a strong station is a carrier 30 dB above it 40 kHz away, so the blanker's average is mostly that station):
+
+```
+ALE soundings decoded whole of 10, 250 kHz band, SNR in 3 kHz
+
+plain noise
+  SNR dB    off     NB
+     -12      0      0
+      -9      5      5
+      -6     10     10
+      -3     10     10
+       0     10     10
+
+20 impulses a second
+  SNR dB    off     NB
+     -12      0      0
+      -9      4      5
+      -6     10     10
+      -3     10     10
+       0     10     10
+
+100 impulses a second
+  SNR dB    off     NB
+     -12      0      0
+      -9      0      4
+      -6      0     10
+      -3      4     10
+       0      6     10
+
+plain noise, a strong station in the band
+  SNR dB    off     NB
+     -12      0      0
+      -9      4      4
+      -6     10     10
+      -3     10     10
+       0     10     10
+
+20 impulses a second, a strong station in the band
+  SNR dB    off     NB
+     -12      0      0
+      -9      3      3
+      -6     10     10
+      -3     10     10
+       0     10     10
+
+100 impulses a second, a strong station in the band
+  SNR dB    off     NB
+     -12      0      1
+      -9      0      0
+      -6      0     10
+      -3      4     10
+       0      7     10
+```
+
+  In plain noise and at 20 impulses a second it changes nothing (ALE's interleaving and triple voting ride out sparse bursts); at 100 a second, a car's ignition, it takes ALE from 0–7 to 10 of 10 soundings from −6 dB up; a strong station in the band does not weaken it. HFDL and WSJT use the same piece and were not measured separately.
+- Tests: `BandBlanker` passes the band itself when off and after switching off, cuts impulses when on and leaves the engine's block alone; `without_keys` takes every conditioning key out; ALE takes the blanker and its level live and rebuilds for another span.
+
+## 73. DSD, digital voice, as an external plugin (PLANNED)
+
+- **What**: DMR (both time slots), P25 phase 1 (and 2 later), NXDN, dPMR, D-STAR, YSF; the voices heard, and a list of calls. VHF/UHF, so with a source that covers it (the RSPduo does up to 2 GHz).
+- **Fully external**: its own project (e.g. `../DBL-DSD`), built as a ShellSDR plugin (section 47, ABI 1.1) and never shipped with ShellSDR. The reason is the vocoders: the AMBE+2 and IMBE decoding in `mbelib` implements DVSI's codecs, whose patent and licence status differs by country; the user builds and uses it themselves. Base: `dsd-fme` (lwvmobile's DSD fork with mbelib; its licence checked when the work starts) or the original `dsd`.
+- **Through the plugin interface as it is**: one channel, 12.5 kHz wide at 48 kHz (`plan`: `rate_hz` 48000, `exact`), the plugin's own FM discriminator (no de-emphasis), `audio: true` (the voice at 48 kHz; DMR's two slots as stereo left/right with ABI 1.1's stereo, or one slot chosen), records for the calls (time, protocol, talkgroup or destination, source ID, slot, colour code / NAC / RAN, encrypted or not, duration) in a `records` tab, a `Live` text tab with the decoder's log, a `Talkgroups` table. ShellSDR keeps the day files, search and watch.
+- **Out of process** (47.14) when available: a C decoder fed from the air is where a crash is most likely; until then it runs in process as any plugin.
+- Steps: the plugin project with `shellsdr plugin-run` on recordings; then live; nothing changes in ShellSDR unless the plugin asks for it.
+
+## 74. DVB-T (and DVB-T2) as an external plugin (PLANNED; needs ABI additions)
+
+- **What**: receive DVB-T (2k/8k, QPSK to 64-QAM, all code rates and guard intervals), show the signal's parameters (TPS), its quality (MER, BER before and after Viterbi, the constellation) and the services in it (PAT / SDT), and give the MPEG transport stream to a recording and to a video player. DVB-T2 (LDPC/BCH, PLPs, much more work) later.
+- **Where it runs**: a PC with the window (`--gui`) or the terminal; not a Pi 3 (8k OFDM, Viterbi and Reed-Solomon at up to about 30 Mbit/s are beyond it). Input: one 8 MHz channel at 64/7 MHz = 9.142857 MS/s (7 MHz and 6 MHz channels scaled). The RSPduo gives that only from one tuner (up to 10 MHz bandwidth, its 8 MHz IF filter), not in dual-tuner mode; other sources (Airspy, RTL-SDR at 2.4 MS/s cannot) per device.
+- **Fully external**: its own project (e.g. `../DBL-DVBT`), a plugin as DBL-DAB is (DAB already uses a wide channel through the plugin interface, `tests/plugin_dab.rs`). Candidate code: GNU Radio's `gr-dtv` DVB-T receive blocks and `gr-dvbt2rx` (both GPL-3, C++), ported out of GNU Radio's runtime rather than linking it.
+- **What the plugin interface lacks** (an ABI 1.2, fields at the end as 47.21):
+  - A **byte-stream output** (`SSDR_FRAME_STREAM`, a stream id and bytes): ShellSDR writes it to a `.ts` file as the native recording, and hands it to a player the user names in the settings (e.g. `mpv -`, started by ShellSDR with the stream on its stdin, or a local UDP/HTTP address the player opens). ShellSDR does not decode video itself; the window may embed a player's output later.
+  - A constellation plot already fits (`plot` with `source: plugin`, 47.9).
+- **Out of process** (47.14) is a prerequisite in practice: the load (several cores), the size of the code and its crash risk should not take ShellSDR down. So the order is: out-of-process plugins, ABI 1.2, then the plugin.
+
+## 75. The Detector VFO type: finding and naming signals across a span (PLANNED, 2026-12-23)
+
+User request (2026-12-23): commercial SDR programs classify signals, some as an overlay over the whole spectrum, some as a VFO on a narrower band. ShellSDR is to have it too: a `Detector` VFO type with an adjustable span, its CPU cost shown against the span, naming not only the modes our VFO types decode but others (the STANAG family and the like). Free models were looked for first; training our own on synthetic data with noise and fading, and on known recordings, is the fallback.
+
+### 75.1 What was found (2026-12-23)
+
+- **Scholl 2025, 160 shortwave classes** ([arXiv 2504.05455](https://arxiv.org/html/2504.05455v1), Panoradio): the classes wanted, among them Stanag 4197, 4285, 4481 FSK, 4529, 4539, MIL-STD-188-110A (serial, 16-tone A16, 39-tone B39), 2G and 3G ALE, ALE-400, ALIS, Codan (selcall, chirp), Clover II/2000/2500, PACTOR 1 to 4, Link-11 CLEW/SLEW, Link-22, SITOR-A/B, HFDL, DSC, ARQ-E, the CIS modes, VARA, Robust Packet, OTH radar, time stations. A 28-layer CNN, 1.7 M parameters, input complex IQ at 4 kHz, 4096 samples (about 1 s); trained on recordings (sigidwiki, IARUMS R1, own) and generated signals, augmented (±500 Hz, 0–1 % sample rate, −10…+25 dB SNR, impulses, 16 Watterson profiles), 7 500 per class; about 90 % right on real recordings (95 % in the top 3). **Neither weights nor data are published**; the paper is CC BY-NC-ND. The author can be asked (75.8).
+- **Panoradio HF** ([page](https://panoradio-sdr.de/radio-signal-classification-dataset/), arXiv 1906.04459): 18 amateur and broadcast modes (CW, PSK31/63, QPSK31, RTTY 45/170, 50/170, 100/850, Olivia ×4, DominoEX, MT63, NAVTEX, USB, LSB, AM, fax), generated, 6 kHz IQ, 2048 samples, Watterson fading. Downloadable (5 GB); **no licence stated**. No military modes.
+- **TorchSig** ([GitHub](https://github.com/TorchDSP/torchsig), MIT code): Sig53 / WidebandSig53, generic families (PSK, QAM, FSK, MSK, OFDM, AM, FM) and a wideband detector. The weights' licence is unclear; labels name modulations, not HF systems.
+- **arXiv 2206.12967**: training on generated data for 20 types (Stanag 4285, NAVTEX, RTTY, PSK) and its real-world performance: a worked method, no model to take.
+- Our own material: `../claude-scratch/samples-110a` (MIL-STD-188-110A recordings, 2026-12-10) and `../claude-scratch/analysis-4539` (STANAG 4539 preamble analysis, Python).
+
+So there is no free model for the utility modes: ShellSDR measures first (75.3, no model at all) and learns later (75.5) on its own data, unless 75.8 gives a licensed one.
+
+### 75.2 The type
+
+- `Detector` (`src/vfo/types/detector.rs`, the service `src/detect/`), a band type as WSJT, HFDL and ALE: its frequency is the span's centre, its **span** 3 kHz to the source's rate (steps 3, 12, 48, 96, 192 kHz, then 0.5, 1, 2 MHz), its own `Dir:` for the day file. No audio of its own (a found signal can be listened to through a VFO made from it, 75.6).
+- The settings form shows the **estimated cost** for the span and the signal cap on a Pi 3 (from 75.7's figures), e.g. `span 192 kHz, up to 16 signals: about 9 % of a Pi 3 core`.
+- More than one Detector VFO may run (a band each).
+
+### 75.3 Step 1: finding the signals (cheap, grows with the span)
+
+- An averaged power spectrum of the span (the band's FFT, 10–20 Hz bins, 2–5 s averaging, as the waterfall's); the noise floor by a running low percentile per bin region; a signal is a run of bins above it by a threshold (6 dB default), runs closer than a gap merged. Each found signal: centre, −10 dB bandwidth, SNR, first and last seen, duty (on time in the last minute: bursts, keying, ARQ).
+- Signals that are steady and known (a carrier, a broadcast station from EiBi, a bookmark) are labelled from that at once and measured less often.
+- Each signal under 4 kHz wide is cut out by the band channelizer (`front::Band`, as WSJT/ALE/HFDL) at 4 kHz (8 or 12 kHz for the wide ones) for steps 2 and 3, a few at a time in turn (the cap, default 16), so the cost is bounded whatever the span.
+
+### 75.4 Step 2: measuring each signal (no model)
+
+From 2–10 s of the signal's 4 kHz IQ, as was done by hand on SVO 8424 (52.9):
+
+- **FSK**: the instantaneous frequency's histogram: the number of tones, their spacing (shift), the centre; the **baud** from the spectrum of the tone changes (lines at the symbol rate and its halves); run lengths (data, or only reversals / idle).
+- **PSK / QAM**: the lines of the 2nd, 4th and 8th power of the signal (BPSK, QPSK, 8-PSK; none: QAM or noise-like), the symbol rate from the envelope's cyclic line; the carrier offset from the power line.
+- **OFDM / multi-tone**: the number and spacing of carriers from a fine spectrum, the cyclic prefix from the autocorrelation at the symbol length (DRM, MIL-STD-188-110A 16/39-tone, Clover, VARA).
+- **AM / SSB / CW**: a carrier and symmetric sidebands; one sideband with speech envelope; on-off keying of one tone, its speed in WPM.
+- **Frame period**: the autocorrelation of the signal (or its symbols) over 50 ms to 2 s: STANAG 4285 (2400 Bd 8-PSK at 1800 Hz, 256-symbol frame, 106.7 ms), 4529 (1240 Hz wide, 213.3 ms), MIL-STD-188-110A serial (2400 Bd, its 200 ms preamble pattern), 4539 / 110B (`analysis-4539`), HFDL (1800 Hz, 1.8 kBd, 32 s frames), ALE (8-FSK, 125 Bd, 750–2750 Hz).
+- **Rules** turn the measurements into a label with a reason: `SITOR-B? FSK 2 tones 170 Hz 100 Bd`, `RTTY 50/450`, `ALE 2G: 8 tones 250 Hz 125 Bd`, `STANAG 4285: 8-PSK 2400 Bd 1800 Hz, frame 106.7 ms`, `idle: FSK 200 Hz, reversals only`, else the measurements alone (`PSK-8, 2400 Bd, 3 kHz`). Rules for every mode our types decode (NAVTEX, DSC, RTTY with its pairs, ALE, HFDL, fax, CW, WSJT, DRM, AM, SSB, MFSK modes, digital voice markers) and for the open military ones (75.4's frame periods).
+- **Confirmation by our decoders**: when a rule names a mode we decode, a short trial with that type's receiver (DSC, NAVTEX's SITOR sync, ALE, HFDL, RTTY's pairs) makes it sure (`confirmed`) or drops it to `?`.
+
+### 75.5 Step 3: the model (optional, later)
+
+- A small CNN of Scholl's size (about 1–2 M parameters, IQ at 4 kHz, 1 s), trained on a desktop (PyTorch), exported to ONNX, run in ShellSDR with `tract` (already a dependency for DFN3, 72.10) behind a cargo feature `detect-model`, on its own thread.
+- Each signal classified every few seconds in turn, at most N per second (from 75.7's figure), the label shown with its confidence and the top 3; the rules of 75.4 and the decoders' confirmation stay above it.
+- **Training data** (in its own project, `../DBL-Detect`, not this repository):
+  - Generated: every mode we have a modulator or an exact model for (DSC, NAVTEX/SITOR-B, RTTY pairs, ALE 2G, WSJT, fax, CW, PSK, MFSK/Olivia/MT63, AM, SSB from speech), and the open military specs (STANAG 4285 is unclassified, much of MIL-STD-188-110A/B and 188-141 is public, 4529 and 4539 from their published structure).
+  - Recorded: the proprietary and undocumented modes (PACTOR 2–4, Clover, Codan, Link-11, the CIS modes) only from recordings: sigidwiki samples (each sample's licence checked), the user's own baseband recordings (ShellSDR's `Baseband` with ICMT, which carries the frequency and the VFO), public web receivers.
+  - Channel: Watterson fading (CCIR 520 profiles), AWGN −10…+25 dB, impulses, ±500 Hz, sample rate ±1 %, AGC and filter skirts.
+  - The test set is real recordings only, never generated, kept apart.
+- If 75.8 brings a licensed model, it takes this step's place (its classes mapped to ours).
+
+### 75.6 What the user sees
+
+- **Overlay**: each found signal as a labelled box on the spectrum (above the bookmark lines; a label shortened to fit, `?` when unsure), the Detector's span shaded as a VFO's.
+- **The Detector view** (the active VFO's panel, as NAVTEX's): a list of signals (frequency, width, SNR, label, confidence, measurements, first / last seen, duty), Detail for one (all its measurements and the reason of its label), filters (labels, new only, our types only).
+- **One key to make a VFO** of the type a signal was named (NAVTEX, RTTY with its pair, DSC, ALE, HFDL, WSJT, Voice in AM/USB/LSB/CW) at its frequency; a bookmark from it.
+- **Day file** `<profile>_detect_YYYY-MM-DD.ndjson` in the type's `Dir:` (no subfolder): a line when a signal is first found, when its label changes, when it goes; the Report counts labels and lists new signals (spec 61.2's newcomers); a `DETECT` log line and hook for labels the user watches.
+
+### 75.7 Steps and CPU budgets
+
+1. **Finding** (75.3) and the view's list, the overlay: a beta. Budget: the spectrum only, ≤ 2 % of a Pi 3 core at 192 kHz, ≤ 5 % at 2 MHz.
+2. **Measuring** (75.4) with the rules and the decoders' confirmation: a beta. Budget: ≤ 0.5 % of a Pi 3 core per signal measured; 16 signals ≤ 8 %.
+3. **Measured on the Pi** with `tools/detect-bench` (in `~/cwbench`, as before): the figures go into 75.2's estimate.
+4. **The model** (75.5): only after 1–3, and after 75.8's answer. Budget to measure: one 1 s classification on a Pi 3 (expected 0.1–0.5 s with `tract`): N per second from it.
+
+DSQrust: the measuring (75.4) could later be shared as `src/detect/` is (no service), for its recordings.
+
+### 75.8 Asking for the 160-class model (TO DO: the user writes)
+
+The user is to write to the author of the 160-class paper (research@panoradio-sdr.de) asking whether the trained model (or the training data) could be used in ShellSDR, under which licence, and whether it could run as ONNX. A draft: `../claude-scratch/email-scholl-160-classes.md`. The answer decides 75.5.

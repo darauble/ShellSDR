@@ -20,16 +20,21 @@ use super::theme_spec::{BandplanSpec, ThemeSpec, WaterfallSpec};
 pub const EMBEDDED_DEFAULT: &str = include_str!("../../assets/themes/default.json");
 pub const EMBEDDED_RETRO: &str = include_str!("../../assets/themes/retro.json");
 pub const EMBEDDED_CANDY: &str = include_str!("../../assets/themes/candy.json");
-pub const EMBEDDED_WATERFALLS: [&str; 4] = [
+pub const EMBEDDED_IRON: &str = include_str!("../../assets/themes/iron.json");
+pub const EMBEDDED_LIGHT_BLUE: &str = include_str!("../../assets/themes/light-blue.json");
+pub const EMBEDDED_WATERFALLS: [&str; 5] = [
     include_str!("../../assets/themes/default.waterfall.json"),
     include_str!("../../assets/themes/retro.waterfall.json"),
     include_str!("../../assets/themes/candy.waterfall.json"),
     include_str!("../../assets/themes/iron.waterfall.json"),
+    include_str!("../../assets/themes/light-blue.waterfall.json"),
 ];
-pub const EMBEDDED_BANDPLANS: [&str; 3] = [
+pub const EMBEDDED_BANDPLANS: [&str; 5] = [
     include_str!("../../assets/themes/default.bandplan.json"),
     include_str!("../../assets/themes/retro.bandplan.json"),
     include_str!("../../assets/themes/candy.bandplan.json"),
+    include_str!("../../assets/themes/iron.bandplan.json"),
+    include_str!("../../assets/themes/light-blue.bandplan.json"),
 ];
 
 /// The label of a waterfall or bandplan choice that follows the UI theme.
@@ -84,6 +89,9 @@ pub struct BandplanTheme {
 pub struct Theme {
     /// Human-readable name (from the JSON `name` field).
     pub name: String,
+    /// Background of the whole application. `Color::Reset` (the default) is
+    /// the terminal's own, so a transparent terminal shows through.
+    pub background: Color,
     pub text: Color,
     pub dim: Color,
     pub accent: Color,
@@ -135,14 +143,20 @@ pub fn builtin_parts() -> (Vec<WaterfallTheme>, Vec<BandplanTheme>) {
 
 /// The embedded UI themes (always available).
 pub fn builtin_ui() -> Vec<Theme> {
-    [EMBEDDED_DEFAULT, EMBEDDED_RETRO, EMBEDDED_CANDY]
-        .iter()
-        .map(|s| {
-            ThemeSpec::from_json(s)
-                .and_then(|t| t.to_theme())
-                .expect("embedded theme must be valid")
-        })
-        .collect()
+    [
+        EMBEDDED_DEFAULT,
+        EMBEDDED_RETRO,
+        EMBEDDED_CANDY,
+        EMBEDDED_IRON,
+        EMBEDDED_LIGHT_BLUE,
+    ]
+    .iter()
+    .map(|s| {
+        ThemeSpec::from_json(s)
+            .and_then(|t| t.to_theme())
+            .expect("embedded theme must be valid")
+    })
+    .collect()
 }
 
 impl Theme {
@@ -179,7 +193,7 @@ impl Theme {
 
     /// Style for the OFF note on a disabled display area.
     pub fn off_style(&self) -> Style {
-        Style::default().fg(self.off_note).bg(Color::Black)
+        Style::default().fg(self.off_note).bg(self.background)
     }
 
     /// Style for a field in the idle / selected / editing states.
@@ -503,6 +517,10 @@ mod tests {
         reg.cycle();
         assert_eq!(reg.current().name, "Candy");
         reg.cycle();
+        assert_eq!(reg.current().name, "Iron");
+        reg.cycle();
+        assert_eq!(reg.current().name, "Light Blue");
+        reg.cycle();
         assert_eq!(reg.current().name, "Default", "wraps");
         assert!(reg.select_by_name("Retro terminal"));
         assert_eq!(reg.current().name, "Retro terminal");
@@ -542,6 +560,42 @@ mod tests {
         );
         assert_eq!(reg.waterfall_label(), SYSTEM);
         assert_eq!(reg.bandplan_label(), SYSTEM);
+    }
+
+    #[test]
+    fn iron_is_a_full_theme_with_its_own_parts() {
+        let mut reg = ThemeRegistry::builtin_only();
+        assert!(reg.select_by_name("Iron"));
+        let t = reg.current();
+        assert_eq!(t.name, "Iron");
+        assert_eq!(
+            t.waterfall.last(),
+            Some(&(0xFF, 0xFF, 0xFF)),
+            "Iron waterfall"
+        );
+        assert_eq!(
+            t.bandplan.of("amateur").1,
+            Color::Rgb(0xF0, 0x4A, 0x1C),
+            "Iron bandplan"
+        );
+        assert!(reg.bandplan_names().contains(&"Iron".to_string()));
+    }
+
+    #[test]
+    fn light_blue_is_white_with_a_magenta_accent() {
+        let mut reg = ThemeRegistry::builtin_only();
+        assert!(reg.select_by_name("Light Blue"));
+        let t = reg.current();
+        assert_eq!(t.background, Color::Rgb(255, 255, 255));
+        assert_eq!(t.accent, Color::Rgb(0xB5, 0x17, 0x9E));
+        assert_eq!(t.border_focused, t.accent, "selected frames use the accent");
+        assert_eq!(
+            t.waterfall.first(),
+            Some(&(255, 255, 255)),
+            "white when quiet"
+        );
+        assert_eq!(t.waterfall.last(), Some(&(0x06, 0x1A, 0x5C)), "deep blue");
+        assert_eq!(t.bandplan.text, Color::Rgb(0x0B, 0x2F, 0x8A));
     }
 
     #[test]

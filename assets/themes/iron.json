@@ -1,0 +1,13 @@
+{
+  "name": "Iron",
+  "text": "#FFE9D6",
+  "dim": "#A07CB0",
+  "accent": "#FFE040",
+  "border": "#8A3CB8",
+  "border_focused": "#FF9A00",
+  "field_idle": "#B48CC4",
+  "field_selected": "#FF9A00",
+  "editing_fg": "#000000",
+  "editing_bg": "#FFE040",
+  "off_note": "#6A4A78"
+}

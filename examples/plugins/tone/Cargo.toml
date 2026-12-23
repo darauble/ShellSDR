@@ -1,0 +1,13 @@
+[package]
+name = "tone"
+version = "1.0.0"
+edition = "2024"
+description = "A ShellSDR example plugin: a CW receiver (one channel, audio)"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+shellsdr-plugin = { path = "../../../plugin-sdk" }

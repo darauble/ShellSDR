@@ -3,7 +3,8 @@
 //! and decoded by the DBL-DRM library (`libdbldrm.so.1`, Dream with faad2) on
 //! its own thread. The decoded programme plays as the VFO's audio and is its
 //! native recording; the receiver's status goes to the UI a few times a
-//! second ([`DataItem::DrmStatus`]).
+//! second ([`DataItem::DrmStatus`]). A stereo service plays and records in
+//! stereo (0.6.12-b, spec 30.9); a mono one is sent as mono.
 
 use num_complex::Complex32;
 use serde_json::{Value, json};
@@ -13,9 +14,8 @@ use super::{
     VfoType,
 };
 use crate::drm::ffi::{self, Decoder};
-use crate::dsp::channelizer::Channelizer;
-use crate::dsp::nco::Nco;
 use crate::dsp::resampler::Resampler;
+use crate::vfo::front::{self, Conditioning, Front, FrontSpec};
 
 /// The rate the channel is decoded at (DBL-DRM takes 24 or 48 kHz; 24 decodes
 /// the same for a third less CPU).
@@ -69,7 +69,7 @@ impl VfoType for DrmType {
     }
 
     fn schema(&self, _: &Settings) -> Schema {
-        serde_json::from_value(json!({
+        let mut schema = json!({
             "vfo_type": DRM,
             "fields": [
                 {"key": SERVICE, "label": "Service", "kind": "choice", "default": 0, "bookmark": true,
@@ -79,8 +79,10 @@ impl VfoType for DrmType {
                  "options": [{"value": 1, "label": "1"}, {"value": 2, "label": "2"},
                              {"value": 3, "label": "3"}]}
             ]
-        }))
-        .expect("drm schema is valid")
+        });
+        schema["fields"] =
+            front::with_fields(schema["fields"].as_array().cloned().unwrap_or_default());
+        serde_json::from_value(schema).expect("drm schema is valid")
     }
 
     fn normalize(&self, settings: &mut Settings, _: Option<&str>) {
@@ -97,10 +99,17 @@ impl VfoType for DrmType {
         NativeOutput::Audio
     }
 
+    fn native_channels(&self, _: &Settings) -> u16 {
+        // a stereo service is recorded so; a recording never changes its
+        // format, so a mono service is written with L = R
+        2
+    }
+
     fn dsp_settings(&self, settings: &Settings) -> Settings {
         let mut s = Settings::new();
         s.insert(SERVICE.into(), json!(service(settings)));
         s.insert(PASSES.into(), json!(passes(settings)));
+        s.extend(front::keys_of(settings));
         s
     }
 
@@ -136,21 +145,25 @@ impl VfoType for DrmType {
     ) -> Box<dyn VfoProcessor> {
         let decoder =
             ffi::shared().and_then(|lib| Decoder::new(lib, DECODE_RATE as i32, passes(settings)));
-        Box::new(DrmProcessor::new(
+        let mut p = DrmProcessor::new(
             source_rate_hz,
             offset_hz,
             decoder,
             service(settings),
             passes(settings),
-        ))
+        );
+        p.channel
+            .front
+            .set_conditioning(&Conditioning::for_decoder(settings));
+        Box::new(p)
     }
 }
 
-/// The channel brought to [`DECODE_RATE`]: mixed to DC, decimated by twos,
+/// The channel brought to [`DECODE_RATE`]: cut out by the front end (mixed to
+/// DC, decimated by twos, the noise blanker when on, 72.11),
 /// then resampled (I and Q alike).
 pub struct ChannelTo24k {
-    nco: Nco,
-    chan: Channelizer,
+    front: Front,
     resample: Option<(Resampler, Resampler)>,
     re: Vec<f32>,
     im: Vec<f32>,
@@ -158,28 +171,30 @@ pub struct ChannelTo24k {
 
 impl ChannelTo24k {
     pub fn new(source_rate: f64, offset: f64) -> Self {
-        let chan = Channelizer::new(source_rate, DECODE_RATE);
-        let r = chan.out_rate();
+        let front = Front::new(FrontSpec {
+            source_rate_hz: source_rate,
+            center_hz: offset,
+            rate_hz: DECODE_RATE,
+            dial_offset_hz: 0.0,
+        });
+        let r = front.rate();
         Self {
-            nco: Nco::new(-offset, source_rate),
             resample: ((r - DECODE_RATE).abs() > 0.5).then(|| {
                 (
                     Resampler::new(r, DECODE_RATE),
                     Resampler::new(r, DECODE_RATE),
                 )
             }),
-            chan,
+            front,
             re: Vec::new(),
             im: Vec::new(),
         }
     }
 
     pub fn process(&mut self, wideband: &[Complex32]) -> Vec<Complex32> {
-        let mut x = wideband.to_vec();
-        self.nco.mix(&mut x);
-        let y = self.chan.process(&x);
+        let y = self.front.process(wideband);
         let Some((ri, rq)) = &mut self.resample else {
-            return y;
+            return y.to_vec();
         };
         self.re.clear();
         self.im.clear();
@@ -207,6 +222,8 @@ pub struct DrmProcessor {
     /// Fractional audio frames owed to real time.
     debt: f64,
     lr: Vec<f32>,
+    /// The service is stereo: the audio goes out as L, R (0.6.12-b).
+    stereo: bool,
     /// Seconds of signal since the last status.
     since_status: f64,
     status: Vec<DataItem>,
@@ -235,6 +252,7 @@ impl DrmProcessor {
             power: 0.0,
             debt: 0.0,
             lr: Vec::new(),
+            stereo: false,
             since_status: STATUS_SECONDS,
             status: Vec::new(),
             error_sent: false,
@@ -251,8 +269,9 @@ impl DrmProcessor {
         self.debt += input_frames as f64 * audio_rate / self.source_rate;
         let want = self.debt as usize;
         self.debt -= want as f64;
-        let mut out = Vec::with_capacity(want);
+        let mut out = Vec::with_capacity(2 * want);
         if let Ok(d) = &mut self.decoder {
+            self.stereo = d.raw_status().stereo();
             let mut available = d.audio_available();
             if available as f64 > MAX_BACKLOG_S * audio_rate {
                 // a backlog is latency: keep only the target
@@ -264,11 +283,20 @@ impl DrmProcessor {
             if take > 0 {
                 self.lr.resize(take * 2, 0.0);
                 let got = d.pull_audio(&mut self.lr);
-                out.extend(self.lr[..got * 2].chunks(2).map(|f| 0.5 * (f[0] + f[1])));
+                put_frames(&self.lr[..got * 2], self.stereo, &mut out);
             }
         }
-        out.resize(want, 0.0);
+        out.resize(if self.stereo { 2 * want } else { want }, 0.0);
         out
+    }
+}
+
+/// Decoded L, R frames out as L, R (stereo) or their mean (mono).
+fn put_frames(lr: &[f32], stereo: bool, out: &mut Vec<f32>) {
+    if stereo {
+        out.extend_from_slice(lr);
+    } else {
+        out.extend(lr.chunks(2).map(|f| 0.5 * (f[0] + f[1])));
     }
 }
 
@@ -306,12 +334,17 @@ impl VfoProcessor for DrmProcessor {
         self.audio(wideband.len())
     }
 
+    fn stereo(&self) -> bool {
+        self.stereo
+    }
+
     fn channel_iq(&self) -> (&[Complex32], f64) {
         (&self.last, DECODE_RATE)
     }
 
     fn meters(&self) -> ProcessorMeters {
         ProcessorMeters {
+            pilot: None,
             level_db: if self.power > 0.0 {
                 10.0 * self.power.log10()
             } else {
@@ -326,12 +359,15 @@ impl VfoProcessor for DrmProcessor {
         std::mem::take(&mut self.status)
     }
 
-    /// Another service is chosen without restarting the receiver; other
-    /// changes rebuild it.
+    /// Another service and the noise blanker are taken without restarting
+    /// the receiver; other changes rebuild it.
     fn update_settings(&mut self, settings: &Settings) -> bool {
         if passes(settings) != self.passes {
             return false;
         }
+        self.channel
+            .front
+            .set_conditioning(&Conditioning::for_decoder(settings));
         let s = service(settings);
         if s != self.service {
             self.service = s;
@@ -356,8 +392,8 @@ mod tests {
         assert_eq!(s[SERVICE], 3);
         assert_eq!(s[PASSES], 1);
         assert_eq!(DrmType.summary(&s), "DRM service 4");
-        let d = DrmType.dsp_settings(&s);
-        assert_eq!(d.len(), 2);
+        let d: Vec<String> = DrmType.dsp_settings(&s).keys().cloned().collect();
+        assert_eq!(d, [front::NB, front::NB_LEVEL, PASSES, SERVICE]);
         assert_eq!(DrmType.bandwidth_hz(&s), 10_000.0);
         assert_eq!(DrmType.min_baseband_rate(&s), 24_000.0);
         assert_eq!(DrmType.native_output(), NativeOutput::Audio);
@@ -417,6 +453,7 @@ mod tests {
         };
         assert_eq!(info.failed.as_deref(), Some("libdbldrm.so.1 not found"));
         assert!(p.take_data().is_empty());
+        assert!(!p.stereo(), "no decoder, no stereo");
         for b in tone(rate, 1_000.0, 48_000).chunks(4_800) {
             p.process(b);
         }
@@ -491,12 +528,14 @@ mod tests {
         DrmType.normalize(&mut s, None);
         let mut p = DrmType.build_processor(&s, rate, shift);
         let (mut fed, mut audio, mut loud) = (0usize, 0usize, 0usize);
-        let mut last = None;
+        let (mut stereo, mut last) = (0usize, None);
         let end = iq.len().min((seconds * rate) as usize);
         for x in iq[..end].chunks((rate / 10.0) as usize) {
             let a = p.process(x);
-            audio += a.len();
-            loud += a.iter().filter(|v| v.abs() > 1e-3).count();
+            let ch = if p.stereo() { 2 } else { 1 };
+            audio += a.len() / ch;
+            stereo += (ch - 1) * a.len() / 2;
+            loud += a.iter().filter(|v| v.abs() > 1e-3).count() / ch;
             fed += x.len();
             for d in p.take_data() {
                 if let DataItem::DrmStatus(i) = d {
@@ -506,7 +545,7 @@ mod tests {
         }
         let i = last.expect("status");
         println!(
-            "{:.0} s: {}  label {:?} codec {} {:.1} kbit/s  SNR {:?}  counts {:?}  audio {:.1} s, non-silent {:.1} s",
+            "{:.0} s: {}  label {:?} codec {} {:.1} kbit/s  SNR {:?}  counts {:?}  audio {:.1} s ({:.1} s stereo), non-silent {:.1} s",
             fed as f64 / rate,
             i.signal_summary(),
             i.label,
@@ -515,8 +554,21 @@ mod tests {
             i.snr_db,
             i.counts,
             audio as f64 / crate::engine::AUDIO_RATE as f64,
+            stereo as f64 / crate::engine::AUDIO_RATE as f64,
             loud as f64 / crate::engine::AUDIO_RATE as f64,
         );
         assert!((audio as f64 - fed as f64 * crate::engine::AUDIO_RATE as f64 / rate).abs() < 2.0);
+    }
+
+    #[test]
+    fn a_stereo_service_keeps_its_sides_and_a_mono_one_is_mixed() {
+        let lr = [0.5, -0.5, 0.2, 0.4];
+        let mut out = Vec::new();
+        put_frames(&lr, true, &mut out);
+        assert_eq!(out, lr);
+        out.clear();
+        put_frames(&lr, false, &mut out);
+        assert_eq!(out, [0.0, 0.3]);
+        assert_eq!(DrmType.native_channels(&Settings::new()), 2);
     }
 }

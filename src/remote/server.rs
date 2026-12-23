@@ -300,7 +300,10 @@ fn session(stream: TcpStream, ctx: &Ctx, quit: &AtomicBool) -> Result<(), String
     )?;
     say(format!("client ShellSDR {version} accepted"));
     // Several VFOs: a client that knows them gets each VFO's data tagged.
-    let multi = super::wire::multi_vfo(&version);
+    let multi = Peer {
+        multi: super::wire::multi_vfo(&version),
+        rds: super::wire::rds_data(&version),
+    };
 
     // The client's messages arrive on a reader thread.
     let (tx, rx) = crossbeam_channel::unbounded::<Msg>();
@@ -369,13 +372,22 @@ fn stop(run: &mut Option<Running>) {
     }
 }
 
+/// What the client understands, from its version.
+#[derive(Debug, Clone, Copy)]
+struct Peer {
+    /// Several VFOs (`wire::multi_vfo`).
+    multi: bool,
+    /// RDS data items (`wire::rds_data`).
+    rds: bool,
+}
+
 /// Act on one client message.
 fn handle(
     m: Msg,
     ctx: &Ctx,
     run: &mut Option<Running>,
     w: &mut TcpStream,
-    multi: bool,
+    multi: Peer,
 ) -> Result<(), String> {
     match m {
         Msg::ListInputs => send(
@@ -425,7 +437,7 @@ fn handle(
         }
         Msg::SetAudio { codec, bitrate } => {
             let Some(r) = run else { return Ok(()) };
-            r.audio = opus::Packer::new(codec, bitrate);
+            r.audio = opus::Packer::for_peer(codec, bitrate, r.stereo_ok);
             let (codec, bitrate) = (r.audio.codec(), r.audio.bitrate());
             say(format!(
                 "audio now {}",
@@ -453,17 +465,22 @@ struct Running {
     looped: bool,
     /// The audio as sent.
     audio: opus::Packer,
+    /// The client plays stereo packets (0.6.6-b).
+    stereo_ok: bool,
     bins: usize,
     meter: Option<Option<crate::vfo::types::DecoderMeter>>,
     stats_at: Option<Instant>,
     /// The client runs several VFOs (`wire::multi_vfo`).
     multi: bool,
+    /// The client reads RDS items (`wire::rds_data`).
+    rds_ok: bool,
     /// The other VFOs' meters as last sent.
     meters: Vec<(String, crate::vfo::types::DecoderMeter)>,
 }
 
 impl Running {
-    fn start(req: StartReq, ctx: &Ctx, multi: bool) -> Result<Self, String> {
+    fn start(req: StartReq, ctx: &Ctx, peer: Peer) -> Result<Self, String> {
+        let multi = peer.multi;
         let (input, label, looped) = match ctx.file(&req.args) {
             Some((p, _)) => (
                 Input::File {
@@ -482,7 +499,8 @@ impl Running {
             ),
         };
         let caps = ctx.probe(&req.args)?;
-        let audio = opus::Packer::new(req.codec, req.bitrate);
+        let audio = opus::Packer::for_peer(req.codec, req.bitrate, req.stereo);
+        let stereo_ok = req.stereo;
         let engine = engine::start(EngineConfig {
             input,
             sample_rate: req.sample_rate,
@@ -510,10 +528,12 @@ impl Running {
             caps,
             looped,
             audio,
+            stereo_ok,
             bins: req.spectrum_bins as usize,
             meter: None,
             stats_at: None,
             multi,
+            rds_ok: peer.rds,
             meters: Vec::new(),
         })
     }
@@ -522,13 +542,29 @@ impl Running {
     fn pump(&mut self, w: &mut TcpStream) -> Result<bool, String> {
         let mut sent = false;
         let audio = self.engine.take_audio();
-        if !audio.is_empty() {
-            for p in self.audio.pack(&audio) {
-                write_frame(w, &Frame::Audio(p)).map_err(|e| format!("send: {e}"))?;
+        if !audio.frames.is_empty() {
+            for (stereo, p) in self.audio.pack_block(&audio) {
+                write_frame(w, &super::wire::audio_frame(stereo, p))
+                    .map_err(|e| format!("send: {e}"))?;
                 sent = true;
             }
         }
         for ev in self.engine.poll() {
+            // an older client cannot read RDS items
+            let ev = match ev {
+                Event::Data {
+                    pos,
+                    vfo,
+                    mut items,
+                } if !self.rds_ok => {
+                    items.retain(|i| !matches!(i, crate::vfo::types::DataItem::Rds(_)));
+                    if items.is_empty() {
+                        continue;
+                    }
+                    Event::Data { pos, vfo, items }
+                }
+                ev => ev,
+            };
             let r = match ev {
                 Event::Spectrum(s) => {
                     let (kind, payload) = spectrum_payload(&s, self.bins);

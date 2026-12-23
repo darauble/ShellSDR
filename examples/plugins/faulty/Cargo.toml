@@ -1,0 +1,13 @@
+[package]
+name = "faulty"
+version = "1.0.0"
+edition = "2024"
+description = "A ShellSDR test plugin that fails on purpose (ShellSDR's plugin tests)"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+shellsdr-plugin = { path = "../../../plugin-sdk" }

@@ -154,6 +154,8 @@ impl AppState {
         self.dsc_view_shown()
             || self.hfdl_view_shown()
             || self.ale_view_shown()
+            || self.wsjt_view_shown()
+            || self.plugin_view_shown()
             || self.navtex_view_shown()
             || self.fax_view_shown()
             || self.digital_view_shown()
@@ -282,10 +284,24 @@ impl AppState {
             .into_iter()
             .partition(|i| matches!(i, DataItem::AleCall(_) | DataItem::AleStatus { .. }));
         self.ale_receive(ale, now);
+        let (wsjt, other): (Vec<_>, Vec<_>) = other
+            .into_iter()
+            .partition(|i| matches!(i, DataItem::WsjtDone(_) | DataItem::WsjtStatus(_)));
+        self.wsjt_receive(wsjt, now);
+        let (plugin, other): (Vec<_>, Vec<_>) = other
+            .into_iter()
+            .partition(|i| matches!(i, DataItem::PluginFrame { .. }));
+        self.plugin_receive(plugin, now);
         let (drm, other): (Vec<_>, Vec<_>) = other
             .into_iter()
             .partition(|i| matches!(i, DataItem::DrmStatus(_)));
         self.drm_receive(drm, now);
+        let (rds, other): (Vec<_>, Vec<_>) = other
+            .into_iter()
+            .partition(|i| matches!(i, DataItem::Rds(_)));
+        if !rds.is_empty() {
+            self.rds_receive(rds, now);
+        }
         let (navtex, other): (Vec<_>, Vec<_>) = other
             .into_iter()
             .partition(|i| matches!(i, DataItem::NavtexText { .. }));

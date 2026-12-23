@@ -36,17 +36,19 @@ impl SourceKind {
 }
 
 /// Opus bit rates the Network source offers (bits per second; 0 = 16-bit
-/// PCM, uncompressed).
+/// PCM, uncompressed). Each is the mono rate; stereo goes at twice it
+/// (0.6.6-b).
 pub const NET_BITRATES: [u32; 7] = [16_000, 24_000, 32_000, 48_000, 64_000, 96_000, 0];
 /// The default: plenty for a voice channel.
 pub const NET_DEFAULT_BITRATE: u32 = 32_000;
 
-/// A label for a bit rate of [`NET_BITRATES`].
+/// A label for a bit rate of [`NET_BITRATES`]: the mono rate, then the
+/// stereo one (0.6.6-b: twice it, used only while a stereo VFO plays).
 pub fn bitrate_label(b: u32) -> String {
     if b == 0 {
         "PCM (uncompressed)".to_string()
     } else {
-        format!("Opus {} kb/s", b / 1000)
+        format!("Opus {}/{} kb/s", b / 1000, 2 * b / 1000)
     }
 }
 
@@ -472,6 +474,8 @@ pub enum SourceField {
     NetAudio,
     /// `[Open window]`: the server is a sharing ShellSDR (0.4.1).
     NetOpen,
+    /// The `[x] Ask to stop` checkbox: Stop asks first.
+    AskToStop,
     /// Sharing this ShellSDR (0.4.1, every kind): on/off, the address it
     /// listens on, its token, muting here while viewed, disconnecting the
     /// viewer.
@@ -532,7 +536,7 @@ impl ShareView {
 pub const FILE_VIEW_ROWS: u16 = 7;
 
 /// The Source module's full state.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SourceModule {
     pub kind: SourceKind,
     pub soapy: Option<SoapyView>,
@@ -549,6 +553,26 @@ pub struct SourceModule {
     pub network: NetworkView,
     /// Sharing this ShellSDR (0.4.1).
     pub share: ShareView,
+    /// Ask before Stop ends the stream (on by default): a stop by mistake,
+    /// e.g. of an RSPduo's master while its slave is in use, is costly.
+    pub ask_to_stop: bool,
+}
+
+impl Default for SourceModule {
+    fn default() -> Self {
+        Self {
+            kind: SourceKind::default(),
+            soapy: None,
+            file: FileView::default(),
+            devices: Vec::new(),
+            device_idx: 0,
+            field: None,
+            decimation: 0,
+            network: NetworkView::default(),
+            share: ShareView::default(),
+            ask_to_stop: true,
+        }
+    }
 }
 
 impl SourceModule {
@@ -844,12 +868,14 @@ impl SourceModule {
 
     /// Every content row: the kind's and the sharing rows.
     pub fn content_rows(&self) -> u16 {
-        self.kind_rows() + self.share.rows()
+        self.kind_rows() + 1 + self.share.rows()
     }
 
-    /// The sharing fields.
+    /// The fields below every kind's: the Ask-to-stop checkbox, then the
+    /// sharing fields.
     fn share_fields(&self) -> Vec<SourceField> {
         let mut f = vec![
+            SourceField::AskToStop,
             SourceField::ShareOn,
             SourceField::ShareListen,
             SourceField::ShareToken,
@@ -924,11 +950,12 @@ impl SourceModule {
         let k = self.kind_rows();
         match field {
             // below the kind's rows; the status line after Token
-            SourceField::ShareOn => k,
-            SourceField::ShareListen => k + 1,
-            SourceField::ShareToken => k + 2,
-            SourceField::ShareMute => k + 4,
-            SourceField::ShareDisconnect => k + 5,
+            SourceField::AskToStop => k,
+            SourceField::ShareOn => k + 1,
+            SourceField::ShareListen => k + 2,
+            SourceField::ShareToken => k + 3,
+            SourceField::ShareMute => k + 5,
+            SourceField::ShareDisconnect => k + 6,
             SourceField::FilePath => 1,
             SourceField::FileTransport => 4,
             SourceField::FileBack => 5,
@@ -1132,7 +1159,8 @@ mod tests {
             .filter(|f| {
                 !matches!(
                     f,
-                    SourceField::ShareOn
+                    SourceField::AskToStop
+                        | SourceField::ShareOn
                         | SourceField::ShareListen
                         | SourceField::ShareToken
                         | SourceField::ShareMute

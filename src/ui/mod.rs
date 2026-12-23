@@ -1,5 +1,6 @@
 //! Terminal UI: layout, rendering, and the focus/navigation state machine.
 
+pub mod ale_view;
 pub mod bandplan_view;
 pub mod bookmark_page;
 pub mod bookmark_strip;
@@ -19,13 +20,14 @@ pub mod nav;
 pub mod navtex_view;
 pub mod page;
 pub mod panel;
+pub mod plugin_tabs_view;
+pub mod plugin_view;
 pub mod popup;
 pub mod prompt;
 pub mod regulars_view;
 pub mod render;
 pub mod report_page;
 pub mod report_view;
-pub mod ale_view;
 pub mod rtty_view;
 pub mod run;
 pub mod schedule_page;
@@ -44,3 +46,4 @@ pub mod theme_spec;
 pub mod vfo_view;
 pub mod viewer_loop;
 pub mod waterfall;
+pub mod wsjt_view;

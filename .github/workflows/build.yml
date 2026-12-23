@@ -4,7 +4,9 @@
 # from their own repositories at the release tag named below (FAX_REF, DRM_REF): change a tag
 # to put a newer library into the packages. Builds the Windows network
 # client (`tools/dev build release win64`: the NSIS installer and the portable zip, spec 56)
-# and installs, runs and uninstalls it on Windows.
+# and installs, runs and uninstalls it on Windows. The external plugins listed in plugins.list
+# (SPECIFICATION 47.22) come from each one's latest GitHub release: their .tar.gz and .deb
+# files are installed with ShellSDR's .deb (every plugin must load) and attached to the release.
 #   push to main/master   -> tarballs and .debs downloadable as workflow-run artifacts
 #   tag release/vX.Y.Z    -> also attached to a GitHub Release named vX.Y.Z
 name: build
@@ -67,6 +69,12 @@ jobs:
           ref: ${{ env.DRM_REF }}
           path: .deps/DBL-DRM
 
+      # The Rust crates' licences in the packages (assets/licenses/THIRD-PARTY.md) must be
+      # Cargo.lock's: tools/third-party writes it, here it is only checked.
+      - name: Third-party licences up to date
+        if: matrix.arch == 'x64'
+        run: tools/third-party --check --features gui
+
       - name: Build and pack
         env:
           FAX_DIR: ${{ github.workspace }}/.deps/FAX
@@ -91,11 +99,44 @@ jobs:
             dist/*.deb
           if-no-files-found: error
 
+  # The .tar.gz and .deb files of each plugin's latest release (plugins.list). A plugin without
+  # a release fails a release tag; on a branch push the build goes on without it.
+  plugins:
+    name: external plugins
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: plugins.list
+          sparse-checkout-cone-mode: false
+      - name: Download the plugins' latest releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          : > dist/plugins.txt
+          for repo in $(sed 's/#.*//' plugins.list); do
+            if tag=$(gh release view --repo "$repo" --json tagName -q .tagName 2> /dev/null); then
+              echo "$repo $tag"
+              gh release download "$tag" --repo "$repo" --dir dist --pattern '*.tar.gz' --pattern '*.deb'
+              echo "- [${repo#*/} ${tag#release/}](https://github.com/$repo/releases/tag/$tag)" >> dist/plugins.txt
+            elif [[ $GITHUB_REF == refs/tags/release/v* ]]; then
+              echo "::error::$repo has no release"; exit 1
+            else
+              echo "::warning::$repo has no release: this build is without it"
+            fi
+          done
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugins
+          path: dist
+
   # The amd64 .deb installs with apt (its dependencies from the archive) and runs, on every
   # supported distribution. The arm64 one is checked by apt's resolver (no arm64 runner).
   install-test:
     name: install on ${{ matrix.distro }}
-    needs: build
+    needs: [build, plugins]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -107,7 +148,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Install the amd64 package with apt
+      - name: Install the amd64 packages with apt (ShellSDR's and the plugins')
         run: |
           apt-get update -qq
           apt-get install -y --no-install-recommends ./dist/*_amd64.deb
@@ -118,7 +159,16 @@ jobs:
           ls /usr/lib/shellsdr
           test -f /usr/lib/shellsdr/libfax.so.1
           test -f /usr/lib/shellsdr/libdbldrm.so.1
+          for f in copyright GPL-3 THIRD-PARTY.md DejaVu-LICENSE; do test -s /usr/share/doc/shellsdr/$f; done
           ! ldd /usr/bin/shellsdr /usr/bin/shellsdr-client /usr/lib/shellsdr/*.so* | grep 'not found'
+      - name: Every plugin loads
+        run: |
+          shellsdr --plugins | tee plugins.out
+          want=$(ls dist/*_amd64.deb | grep -vc '/shellsdr_' || true)
+          got=$(grep -c ': loaded$' plugins.out || true)
+          if [ "$got" != "$want" ]; then
+            echo "::error::$want plugin packages, $got plugins loaded"; exit 1
+          fi
       - name: Resolve the arm64 package's dependencies
         run: |
           dpkg --add-architecture arm64
@@ -174,7 +224,8 @@ jobs:
           $setup = (Get-ChildItem dist\*-win64-setup.exe).FullName
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\ShellSDR Client'
           Start-Process -FilePath $setup -ArgumentList '/S' -Wait
-          foreach ($f in 'shellsdr-client.exe','opus.dll','uninstall.exe','README.txt','COPYING.txt') {
+          foreach ($f in 'shellsdr-client.exe','opus.dll','uninstall.exe','README.txt','COPYING.txt',
+                         'licenses\THIRD-PARTY.md','licenses\mingw-w64-runtime-copyright.txt') {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "missing $f" }
           }
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\ShellSDR Client.lnk")) { throw 'no Start menu shortcut' }
@@ -197,7 +248,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/release/v')
-    needs: [build, install-test, windows, windows-install-test]
+    needs: [build, plugins, install-test, windows, windows-install-test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -213,5 +264,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           ver=${GITHUB_REF_NAME#release/}
+          notes=()
+          if [ -s dist/plugins.txt ]; then
+            notes=(--notes "$(printf 'External plugins included (their .tar.gz and .deb files):\n\n%s\n' "$(cat dist/plugins.txt)")")
+          fi
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.deb dist/*-win64-setup.exe dist/*-win64.zip \
-            --title "ShellSDR $ver" --generate-notes
+            --title "ShellSDR $ver" "${notes[@]}" --generate-notes

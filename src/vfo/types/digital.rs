@@ -11,11 +11,10 @@ use serde_json::{Value, json};
 use super::{
     DIGITAL, DataItem, NativeOutput, ProcessorMeters, Schema, Settings, VfoProcessor, VfoType,
 };
-use crate::dsp::channelizer::Channelizer;
-use crate::dsp::nco::Nco;
 use crate::mfsk::decoder::{CARRIER_RANGE, Config, DEFAULT_SQUELCH};
 use crate::mfsk::frontend::Sideband;
 use crate::mfsk::modes::{self, MODES};
+use crate::vfo::front::{self, Conditioning, Front, FrontSpec};
 
 /// Settings keys.
 pub const MODE: &str = "mode";
@@ -71,7 +70,7 @@ impl VfoType for DigitalType {
             .iter()
             .map(|b| json!({"value": b.name(), "label": b.name()}))
             .collect();
-        serde_json::from_value(json!({
+        let mut schema = json!({
             "vfo_type": DIGITAL,
             "fields": [
                 {"key": MODE, "label": "Mode", "kind": "choice", "default": modes::DEFAULT,
@@ -86,8 +85,10 @@ impl VfoType for DigitalType {
                 {"key": SQUELCH, "label": "Squelch", "kind": "integer", "default": DEFAULT_SQUELCH as i64,
                  "min": 0, "max": 100, "step": 5}
             ]
-        }))
-        .expect("digital schema is valid")
+        });
+        schema["fields"] =
+            front::with_fields(schema["fields"].as_array().cloned().unwrap_or_default());
+        serde_json::from_value(schema).expect("digital schema is valid")
     }
 
     fn normalize(&self, settings: &mut Settings, _: Option<&str>) {
@@ -109,10 +110,11 @@ impl VfoType for DigitalType {
         NativeOutput::Data
     }
 
-    /// No setting changes the processor (the worker takes the sideband
-    /// too), so nothing interrupts the stream.
-    fn dsp_settings(&self, _: &Settings) -> Settings {
-        Settings::new()
+    /// Only the conditioning reaches the processor, taken live (72.11);
+    /// the worker takes the rest, the sideband too, so nothing interrupts
+    /// the stream.
+    fn dsp_settings(&self, settings: &Settings) -> Settings {
+        front::keys_of(settings)
     }
 
     fn native_token(&self) -> &'static str {
@@ -142,33 +144,37 @@ impl VfoType for DigitalType {
 
     fn build_processor(
         &self,
-        _: &Settings,
+        settings: &Settings,
         source_rate_hz: f64,
         offset_hz: f64,
     ) -> Box<dyn VfoProcessor> {
-        Box::new(DigitalProcessor::new(source_rate_hz, offset_hz))
+        let mut p = DigitalProcessor::new(source_rate_hz, offset_hz);
+        p.front
+            .set_conditioning(&Conditioning::for_decoder(settings));
+        Box::new(p)
     }
 }
 
 /// The Digital DSP: the VFO to DC, decimated to at least 8 kHz, handed to
 /// the UI as it is.
 pub struct DigitalProcessor {
-    nco: Nco,
-    chan: Channelizer,
+    front: Front,
     rate: f64,
-    last: Vec<Complex32>,
     pending: Vec<Complex32>,
     power: f32,
 }
 
 impl DigitalProcessor {
     pub fn new(source_rate: f64, offset: f64) -> Self {
-        let chan = Channelizer::new(source_rate, MIN_IQ_RATE);
+        let front = Front::new(FrontSpec {
+            source_rate_hz: source_rate,
+            center_hz: offset,
+            rate_hz: MIN_IQ_RATE,
+            dial_offset_hz: 0.0,
+        });
         Self {
-            nco: Nco::new(-offset, source_rate),
-            rate: chan.out_rate(),
-            chan,
-            last: Vec::new(),
+            rate: front.rate(),
+            front,
             pending: Vec::new(),
             power: 0.0,
         }
@@ -181,23 +187,28 @@ impl DigitalProcessor {
 
 impl VfoProcessor for DigitalProcessor {
     fn process(&mut self, wideband: &[Complex32]) -> Vec<f32> {
-        let mut x = wideband.to_vec();
-        self.nco.mix(&mut x);
-        let y = self.chan.process(&x);
+        let y = self.front.process(wideband);
         if !y.is_empty() {
             self.power = y.iter().map(|z| z.norm_sqr()).sum::<f32>() / y.len() as f32;
         }
-        self.pending.extend_from_slice(&y);
-        self.last = y;
+        self.pending.extend_from_slice(y);
         Vec::new()
     }
 
+    /// The noise blanker is taken live (72.11).
+    fn update_settings(&mut self, settings: &Settings) -> bool {
+        self.front
+            .set_conditioning(&Conditioning::for_decoder(settings));
+        true
+    }
+
     fn channel_iq(&self) -> (&[Complex32], f64) {
-        (&self.last, self.rate)
+        (self.front.last_channel(), self.rate)
     }
 
     fn meters(&self) -> ProcessorMeters {
         ProcessorMeters {
+            pilot: None,
             level_db: if self.power > 0.0 {
                 10.0 * self.power.log10()
             } else {
@@ -239,7 +250,8 @@ mod tests {
         assert_eq!(c.squelch, 100.0);
         assert_eq!(s["future"], 1, "unknown keys are kept");
         assert_eq!(DigitalType.summary(&s), "MFSK-32 Upper 3800 Hz");
-        assert!(DigitalType.dsp_settings(&s).is_empty());
+        let d: Vec<String> = DigitalType.dsp_settings(&s).keys().cloned().collect();
+        assert_eq!(d, [front::NB, front::NB_LEVEL], "only the blanker's keys");
         let bookmark: Vec<String> = DigitalType
             .schema(&s)
             .fields
@@ -247,7 +259,10 @@ mod tests {
             .filter(|f| f.bookmark)
             .map(|f| f.key.clone())
             .collect();
-        assert_eq!(bookmark, [MODE, SIDEBAND, CARRIER]);
+        assert_eq!(
+            bookmark,
+            [MODE, SIDEBAND, CARRIER, front::NB, front::NB_LEVEL]
+        );
     }
 
     #[test]
@@ -279,5 +294,40 @@ mod tests {
         let hz = turn * r / std::f64::consts::TAU;
         assert!((hz - 1500.0).abs() < 1.0, "{hz}");
         assert!(p.take_data().is_empty(), "taken once");
+    }
+
+    /// Impulses on a tone in the band: their power in the channel is cut
+    /// once the blanker is switched on, live (72.11).
+    #[test]
+    fn the_blanker_is_taken_live_and_cuts_impulses() {
+        let rate = 250_000.0;
+        let iq: Vec<Complex32> = (0..250_000)
+            .map(|i| {
+                let ph = std::f64::consts::TAU * 1500.0 * i as f64 / rate;
+                let z = Complex32::new(ph.cos() as f32, ph.sin() as f32) * 0.01;
+                // a 300x impulse of 8 samples every 10 ms
+                if i % 2500 < 8 { z * 300.0 } else { z }
+            })
+            .collect();
+        // the channel's mean power over the second half (the tone's is 1e-4)
+        let power = |p: &mut DigitalProcessor| {
+            for b in iq.chunks(25_000) {
+                p.process(b);
+            }
+            let Some(DataItem::DigitalIq { samples, .. }) = p.take_data().pop() else {
+                panic!("IQ expected");
+            };
+            let tail = &samples[samples.len() / 2..];
+            tail.iter().map(|z| z.norm_sqr()).sum::<f32>() / tail.len() as f32
+        };
+        let mut p = DigitalProcessor::new(rate, 0.0);
+        let off = power(&mut p);
+        let mut s = DigitalType.defaults();
+        s.insert(front::NB.into(), json!(true));
+        assert!(p.update_settings(&s), "taken live");
+        let on = power(&mut p);
+        assert!(off > 1e-3, "the impulses come through: {off}");
+        // measured 13 dB (the 2 ms average climbs on a spread impulse)
+        assert!(on < off / 10.0, "and are cut 10 dB or more: {off} -> {on}");
     }
 }

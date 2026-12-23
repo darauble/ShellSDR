@@ -31,6 +31,9 @@ pub struct HookFilter {
     pub navtex: bool,
     /// A watched ALE address heard (an info line starting `WATCH`).
     pub ale: bool,
+    /// A watched WSJT call heard (`WATCH`) or a followed balloon's fix
+    /// (`BALLOON`).
+    pub wsjt: bool,
     /// Health warnings (disk, temperature, throttling, the clock, nothing
     /// decoded, the noise floor).
     pub health: bool,
@@ -46,6 +49,9 @@ impl HookFilter {
             (Level::Warning, Category::Health) => self.health || self.warnings,
             (Level::Warning, _) => self.warnings,
             (Level::Info, Category::Ale) => self.ale && e.text.contains("WATCH "),
+            (Level::Info, Category::Wsjt) => {
+                self.wsjt && (e.text.contains("WATCH ") || e.text.contains("BALLOON "))
+            }
             (Level::Info, _) => false,
         }
     }
@@ -192,6 +198,7 @@ mod tests {
             hfdl: true,
             navtex: true,
             ale: true,
+            wsjt: true,
             health: false,
         };
         assert!(f.wants(&ev(Level::Error, Category::Rec, "x")));

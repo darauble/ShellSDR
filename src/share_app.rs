@@ -62,7 +62,8 @@ mod tests {
     fn the_sharing_rows_follow_every_kind() {
         let mut s = AppState::with_mock_source();
         let k = s.source.kind_rows();
-        assert_eq!(s.source.field_row(SourceField::ShareOn), k);
+        assert_eq!(s.source.field_row(SourceField::AskToStop), k);
+        assert_eq!(s.source.field_row(SourceField::ShareOn), k + 1);
         assert!(s.source.fields().contains(&SourceField::ShareToken));
         assert!(!s.source.fields().contains(&SourceField::ShareDisconnect));
         s.source.select_field(SourceField::ShareOn);
@@ -70,7 +71,7 @@ mod tests {
         assert!(s.source.share.on);
         s.source.share.viewer = Some("10.0.0.2 (terminal, 80x24)".into());
         assert!(s.source.fields().contains(&SourceField::ShareDisconnect));
-        assert_eq!(s.source.content_rows(), k + 6);
+        assert_eq!(s.source.content_rows(), k + 7);
         s.source.select_field(SourceField::ShareMute);
         s.activate_share_field();
         assert!(s.muted_for_viewer());
@@ -78,7 +79,7 @@ mod tests {
         s.toggle_source_kind();
         assert_eq!(
             s.source.field_row(SourceField::ShareOn),
-            s.source.kind_rows(),
+            s.source.kind_rows() + 1,
             "the File view too"
         );
     }

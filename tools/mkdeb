@@ -1,7 +1,7 @@
 #!/bin/bash
 # Packs a staged install tree (bin/, share/, lib/ as under a prefix) into a .deb that installs
-# under /usr. Run inside the build container by `tools/dev deb`; the same file in ShellSDR and
-# DSQrust.
+# under /usr. Run inside the build container by `tools/dev deb`; the same file in ShellSDR,
+# DSQrust and the external plugins (DBL-DAB).
 #
 # Depends is what dpkg-shlibdeps finds for every ELF file in the tree (the binary and the
 # libraries in lib/<package>/), so it names this distribution's packages and versions, plus

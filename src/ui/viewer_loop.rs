@@ -245,14 +245,22 @@ impl TermViewer {
     /// `Ctrl+]`).
     pub fn event(&mut self, ev: Event) -> bool {
         match ev {
-            Event::Key(k) if k.kind == KeyEventKind::Press => {
+            // Ctrl pressed and released alone (the kitty keyboard
+            // protocol): the shared screen shows the module numbers (spec 68)
+            Event::Key(k) if matches!(k.code, KeyCode::Modifier(_)) => {
+                self.v.input(Event::Key(k));
+            }
+            Event::Key(k) if k.kind != KeyEventKind::Release => {
                 let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
                 let alt = k.modifiers.contains(KeyModifiers::ALT);
                 let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+                // Ctrl+] arrives as Ctrl+5 from most terminals (0x1D); with
+                // the kitty protocol Ctrl+5 is the shared screen's module 5
+                let legacy_5 = !crate::ui::run::keys_enhanced();
                 match k.code {
                     KeyCode::F(12) => return false,
-                    // Ctrl+] arrives as Ctrl+5 from most terminals (0x1D)
-                    KeyCode::Char(']') | KeyCode::Char('5') if ctrl => return false,
+                    KeyCode::Char(']') if ctrl => return false,
+                    KeyCode::Char('5') if ctrl && legacy_5 => return false,
                     KeyCode::Char('m') | KeyCode::Char('M') if alt && !ctrl => {
                         return self.bar_action(BarHit::Mute);
                     }

@@ -2,6 +2,107 @@
 
 What changed in each version, newest first. Back to the [README](README.md); the full feature specification is [SPECIFICATION.md](SPECIFICATION.md).
 
+## What is new in 0.7.0
+Everything since 0.6.0, gathered from the betas 0.6.1-b to 0.6.40-b. The SPECIFICATION.md sections are named for the details.
+
+**Upgrading from 0.6.0: one thing to do by hand.** WSJT, ALE and plugin types without a `Dir:` of their own now write their day files straight into the recordings folder, as DSC, NAVTEX, RTTY and HFDL always did, not into a `wsjt`, `ale` or `<plugin>` subfolder. If you had ALE decodes in `ale/`, move its files up one level to see those days again.
+
+### VFO types as plugins (SPECIFICATION.md 47)
+- **A plugin library becomes a VFO type.** Put it in a plugin folder and restart ShellSDR. On Linux the folders are `$SHELLSDR_LIB_DIR/plugins`, `plugins` beside the program's `lib/shellsdr`, `~/.local/lib/shellsdr/plugins`, `/usr/local/lib/shellsdr/plugins` and `/usr/lib/shellsdr/plugins`. On Windows they are `%SHELLSDR_LIB_DIR%\plugins`, `plugins\` beside the program and `%APPDATA%\ShellSDR\plugins`. The new type appears in the type picker after the built-in types, and in bookmarks, the profile and scheduler jobs. Its settings are drawn from its own schema.
+- **ShellSDR cuts the channels out.** A plugin says which channels it wants (where, how wide, at what rate) and is given them already decimated. Each block carries its time (a recording's own time in playback) and a mark when samples were lost. Its audio, mono or stereo, plays, records and goes over the network as a Voice VFO's. A plugin may also tune its VFO on its own, for example for a band scan.
+- **Decoders with a view of their own**, as DSC, HFDL or ALE have:
+  - in the Work Area: a menu bar (F9), status line, tabs and a banner (an alert one rings the bell);
+  - a list with its detail, tables of the plugin's own rows, text (a log, live text) and channels;
+  - plots (the channel, the audio's waterfall, or the plugin's own rows) with markers you can click and move;
+  - pictures drawn row by row, saved as PNG;
+  - the plugin's own keys and menus, and the mouse.
+- **Records, Report and phone page.** ShellSDR writes the records to day files in the type's folder, then lists, searches and filters them, shows other days and copies a record. The type's counters, its "Activity by hour" line and a `PLUGIN` log category appear in the Report. The phone page shows them too. Each plugin keeps its preferences in its own file, and Help lists each plugin's keys.
+- **Safe failures.** A plugin built for another interface version, or with a type id already taken, is listed with the reason and not loaded. A plugin that fails or panics is switched off for the rest of the run, and ShellSDR keeps running.
+- **`shellsdr --plugins`** lists the plugins found, and whether each loaded or why not. **`shellsdr plugin-run <lib> --iq <baseband.wav> --vfo <Hz>`** runs one on a recording and prints its plan, its frames and its CPU time.
+- **For plugin authors:**
+  - the C interface `plugin-sdk/include/shellsdr_plugin.h` (ABI 1.1; plugins built for 1.0 load unchanged);
+  - the Rust SDK crate in `plugin-sdk/` (`export_plugin!`, the `Plugin`, `Proc` and `Service` traits);
+  - example plugins `tone` (a CW receiver) and `beacon` (a burst logger with every kind of tab);
+  - plugins build as Linux `.so` and Windows `.dll`;
+  - the README has a plugin chapter.
+- **External plugins in every release** (47.22). Each GitHub release now also carries the `.tar.gz` and `.deb` files of the latest release of each external plugin in `plugins.list`. The first is **DAB / DAB+** ([DBL-DAB](https://github.com/darauble/DBL-DAB)). The workflow checks that each plugin loads with that ShellSDR. `tools/dev plugins` builds them locally.
+
+### WSJT: FT8, FT4, WSPR and more (SPECIFICATION.md 71)
+- **A new VFO type.** One WSJT VFO decodes FT8, FT4 and WSPR on every dial of the ticked modes inside its span at once (*In span*), or just at the VFO's frequency. The dials are the IARU region's from WSJT-X's list, plus your own in `Own dials` (`FT8 14074, WSPR 10138.7`). Slots follow the system clock live, and the recording's own time in playback.
+  - On request it also decodes **FST4, FST4W, JT9, JT65, Q65 and MSK144**, each with its own box, off by default.
+  - **`Depth: Auto`** steps a mode down to Fast when its slots take too long, and back up when there is room.
+  - A **clock check** tells you to set the clock when the decodes' median time offset passes 1 s.
+  - A **hole of up to 1 s** in the samples (an `OVF`) is filled with silence, so a 2-minute WSPR slot survives a busy machine.
+- **The view** has tabs:
+  - **Decodes** (CQs bold, a line between slots);
+  - **Stations**: each call heard today with its locator, distance, count, best SNR and modes;
+  - **Channels**: each dial's level, slots and decodes, and why a dial is not decoded;
+  - **Balloons**;
+  - **Regulars**: the calls heard over 7 to 90 days. Enter shows a call's decodes.
+
+  It can filter by mode, by CQs or by watched calls. **Watch** a call with F4: its decodes are highlighted and ring the bell.
+- **WSPR pico-balloons.** U4B / Traquito telemetry is paired with the balloon's regular message into a fix: locator, position, altitude, temperature, voltage, speed and GPS state, with the distance to you. Zachtek's altitude is read too. **Traquito's extended telemetry** is read as well: the GPS and Tracker messages are built in, and a flight's own messages are read from its field list in `wsjt-extended/<CALL>.json`. Balloons you follow ring the bell and get a `BALLOON` line in the log.
+- **Everywhere else:**
+  - **Report:** decodes counted per mode, the calls and balloons per day and month, and a `WATCH` line for each watched call;
+  - **scheduler:** a Record job on a WSJT bookmark;
+  - **phone page:** the newest decodes, and a WSJT filter in the Activity feed.
+
+  Day files are followed live, so decodes written by DSQrust or a second ShellSDR show within a second.
+
+### Noise blanker and noise reduction (SPECIFICATION.md 72)
+- **Voice:**
+  - **`Noise blanker`** (`NB level`) cuts short pulses such as ignition, switching power supplies or lightning.
+  - **`Noise reduction`** (SDR++Brown's IF noise reduction, `NR amount`) lowers the hiss between words.
+  - **`Audio NR`** cleans the audio after the demodulator on AM, DSB, SSB and NFM. It offers:
+    - `RNNoise`, a speech-trained neural network (5 % of a Pi 3 core);
+    - `OMLSA`, from SDR++Brown, gentle (4 %);
+    - `NR2`, WDSP's EMNR as in Thetis (13 %);
+    - `DFN3`, DeepFilterNet3, only in builds made with `--features dfn3`, for a PC or a Pi 4 or 5.
+
+  All of them are kept in bookmarks and change while you listen.
+- **Every decoder has the noise blanker**, off by default: RTTY, NAVTEX, DSC, FAX, Digital and DRM on their channel, and WSJT, HFDL and ALE on the whole band before their channels are split off. With impulse noise in tests, unreadable NAVTEX became clean text, DSC read every call instead of none, and ALE decoded 10 of 10 calls instead of 0 to 7. Noise reduction is not offered for decoders: it made all of them decode worse.
+
+### FM broadcast: stereo and RDS
+- **WFM in stereo** (`Stereo`, `De-emphasis` 50 / 75 µs / Off). Without a pilot it fades to mono. Native recordings are stereo WAV, and network clients get stereo Opus at twice the bit rate.
+- **RDS:** the station's name, PI, programme type, RadioText, the song playing (RadioText Plus), alternative frequencies, the country code and the station's clock.
+  - **A Markdown log per frequency**, for Obsidian, shown in the view, saved with F2, and written beside a native recording. It sticks to the frequency within `RDS memory`.
+  - Alarms (PTY 31) give a notice, a Report line and a line in `rds-alerts/`.
+  - Station names appear on the spectrum and the phone page; `$ps` and `$pi` can be used in recording names.
+- **FM band scan** (`s`). `Scan band` is Europe, Americas, Japan, OIRT, Wide or Custom, with `Scan dwell` and `Scan threshold`. A **station table** lets you tune, bookmark and save as Markdown.
+- **FM Regulars:** every station identified goes into `rds/YYYY-MM-DD.ndjson`, and `t` shows each station code on each frequency, with the days it was heard.
+- **The RDS view** has buttons and a function-key bar. `o` on any VFO block opens its view.
+
+### DRM
+- **DRM in stereo**, including parametric stereo (HE-AAC v2), also over the network. A DRM recording is a 2-channel WAV.
+
+### NAVTEX and RTTY
+- **Stations found from the sender the text names** (`MONDOLFO RADIO`, `SPLIT RADIO`, also garbled). The forms are data in `src/navtex/data/senders.csv`, plus your own in `stations/navtex_senders.csv`. Tallinn's F on 518 kHz and Split's F on 490 kHz are in the table. On a month of messages from Lithuania, the unknown stations fell from 263 of 693 to 54.
+- **Save the live text** (NAVTEX and RTTY, "Save live text to the list"): what is being received goes to the list and the day file at once. It is also closed when reception stops, the VFO moves or ShellSDR quits (also on a kill). After a crash it is restored at the next start. With nothing open, the unsaved live text is saved as a free text, and NAVTEX's live text says where each closed text went: the list, a copy, a filter, or another day.
+
+### DSC, Report and Regulars
+- **DSC coast stations from the ITU** (Tools > Update stations from ITU): the names and positions of the coast stations you have heard, from MARS, are cached for good in `stations/itu_stations.csv`, which DSQrust shares.
+- **New and gone in the Report.** The Today page and the midnight report list the day's newcomers and the regulars gone quiet: WSJT calls, WSPR balloons, HFDL aircraft and ground stations, NAVTEX stations and ALE addresses.
+
+### Scheduler
+- **Groups of jobs** (`F7 Group`). A named group holds the start, end, days, Once / Weekly, an On/Off switch and a "Then" for jobs that run together. Its jobs start in its order and fold under it. A job can be converted to a group, and a Then can name a group.
+- **Run Now** (F9) starts the selected job or group at once, to test it.
+
+### Screen and handling
+- **Ctrl+1…9** (Alt+1…9 in any terminal) jumps to a module or a VFO of the left panel.
+- **Ask to stop**, on by default: Space and the Stop controls ask "Stop reception?" first.
+- **New themes: Iron and Light Blue.** Themes can now set a `background` color.
+- **Recording names:** `?` in the file name prompt explains the placeholders, and `$f` is written in its largest whole unit (`7MHz`, `13264kHz`). Recordings made by SDR# open on their center frequency.
+- **ShellSDR Client keys** are the same as in a terminal: F12 disconnects, Alt+M mutes, Alt+C changes the compression, and Ctrl+Up / Ctrl+Down change the volume.
+
+### Builds and packages
+- **The Raspberry Pi (arm64) build works again.** Rust 1.99 hung while compiling the WSJT decoders for arm64, so the build images now use Rust 1.100.1.
+- **The Windows client compiles again.** It had broken on SIGHUP, which Windows does not have.
+- **Third-party licences:** the packages carry `THIRD-PARTY.md`, the licences of every Rust crate compiled in, written by `tools/third-party`. The Linux packages also carry `GPL-3` and the DejaVu font's licence, and the Windows client carries the MinGW-w64 runtime's notices. `mfsk-core` (the WSJT decoders) is GPL-3.0-only, so the programs as built are distributed under GPL v3.
+
+### Fixed
+- A scheduled WFM recording's RDS `.md` no longer ends up as `(no RDS received yet)`.
+- The sharing ShellSDR's status line follows the viewer's audio when it switches between stereo and mono.
+
 ## What is new in 0.6.0
 - **2G ALE, a new VFO type:** one ALE VFO decodes every known ALE channel inside its span at once (up to 64), as HFDL does; several ALE VFOs feed one list. Tried live on the PC and the Pi 3.
   - **Calls** with time, channel, from, to, network and distance: soundings (`TWAS` / `TIS`), calls, AMD texts, LQA reports. `[x] soundings` shows or hides the soundings (they are always kept).

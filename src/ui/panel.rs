@@ -57,13 +57,44 @@ pub const SCHEDULE_HEADER_ROWS: u16 = 4;
 fn schedule_content_lines(state: &AppState) -> u16 {
     let jobs = state
         .schedule
-        .jobs()
+        .rows()
         .len()
         .clamp(1, crate::schedule::module::JOB_ROWS) as u16;
     SCHEDULE_HEADER_ROWS + jobs + 1
 }
 
 pub use crate::ui::nav::MODULES;
+
+/// A numbered place in the left panel (Ctrl+number, spec 68): a module,
+/// or one VFO's block of the Radio module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    Module(Focus),
+    Vfo(usize),
+}
+
+/// The panel's places from the top, folded or not: each VFO is one of its
+/// own; while arranging the Radio module is one line, so one place.
+pub fn panel_slots(state: &AppState) -> Vec<Slot> {
+    let mut v = Vec::new();
+    for f in state.nav.order {
+        if f == Focus::Radio && state.arrange.is_none() {
+            v.extend((0..state.radio.vfos().len()).map(Slot::Vfo));
+        } else {
+            v.push(Slot::Module(f));
+        }
+    }
+    v
+}
+
+/// The number of place `s` from the top (1-based), shown in its title
+/// while Ctrl is held.
+pub fn slot_number(state: &AppState, s: Slot) -> Option<usize> {
+    panel_slots(state)
+        .iter()
+        .position(|x| *x == s)
+        .map(|i| i + 1)
+}
 
 /// A module's place in the panel's order (and in the arrays below).
 pub fn slot(state: &AppState, f: Focus) -> usize {

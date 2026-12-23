@@ -9,7 +9,13 @@
 //! time when that is on), then end time, then the order they were added; the
 //! selection follows its job when the order changes. Dialogs (the editor, the confirmation) are returned as a
 //! `Request` for `AppState`, as in the Bookmarks module.
+//!
+//! Groups (0.6.5-b, spec 64): the rows are the list's blocks in order
+//! ([`SchedRow`]): a job alone, or a group row followed by its jobs unless
+//! it is folded. The cursor is a row; a group's jobs keep the group's
+//! order, which `Alt+↑` / `Alt+↓` change.
 
+use super::group::{Block, Group};
 use super::job::Job;
 use super::planner::Scheduler;
 use super::store::{DEFAULT_LIST, ScheduleDoc, ScheduleList};
@@ -109,6 +115,16 @@ pub enum SchedRequest {
     DeleteList,
     /// Make the list shown the active one (asks while a job records).
     Activate,
+    /// A new group (its editor, spec 64).
+    AddGroup,
+    /// Edit group `id`.
+    EditGroup(u64),
+    /// A new job in group `id` (F2 on a group row).
+    AddTo(u64),
+    /// Ask Ungroup / Delete with its jobs for group `id`.
+    RemoveGroup(u64),
+    /// Pick a list to move group `id` (with its jobs) to.
+    MoveGroup(u64),
 }
 
 /// The page's list buttons.
@@ -138,13 +154,31 @@ impl SchedListButton {
     }
 }
 
+/// A row of the job table and the panel's job rows (spec 64).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchedRow {
+    /// A group (by id).
+    Group(u64),
+    /// Job `idx` of the list shown; `true` when it is in a group (drawn
+    /// indented under it).
+    Job(usize, bool),
+}
+
+/// What is selected, by identity (kept across re-sorting).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sel {
+    Job(u64),
+    Group(u64),
+}
+
 /// The Schedule module.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScheduleModule {
-    /// The planner, holding the active list's jobs (only they run).
+    /// The planner, holding the active list's jobs and groups (only they
+    /// run).
     pub scheduler: Scheduler,
-    /// The lists in order; the active one's `jobs` are kept in
-    /// `scheduler.jobs` (this entry's are empty meanwhile).
+    /// The lists in order; the active one's `jobs` and `groups` are kept in
+    /// the scheduler (this entry's are empty meanwhile).
     lists: Vec<ScheduleList>,
     /// The list that runs.
     active: usize,
@@ -156,9 +190,9 @@ pub struct ScheduleModule {
     page_field: PageField,
     setting: SchedSetting,
     list_button: SchedListButton,
-    /// Selected job index.
+    /// The selected row of [`Self::rows`].
     cursor: Option<usize>,
-    /// First job row shown.
+    /// First row shown.
     scroll: usize,
     /// Settings or jobs changed by the user (to be saved).
     dirty: bool,
@@ -182,12 +216,17 @@ impl ScheduleModule {
         if lists.is_empty() {
             lists.push(ScheduleList {
                 name: DEFAULT_LIST.to_string(),
-                jobs: Vec::new(),
+                ..ScheduleList::default()
             });
+        }
+        // The jobs follow their groups (the file may have been edited).
+        for l in &mut lists {
+            super::group::normalize(&mut l.jobs, &l.groups);
         }
         let active = lists.iter().position(|l| l.name == doc.active).unwrap_or(0);
         let jobs = std::mem::take(&mut lists[active].jobs);
         let mut scheduler = Scheduler::new(jobs, doc.auto_source);
+        scheduler.groups = std::mem::take(&mut lists[active].groups);
         scheduler.enabled = doc.enabled;
         let mut m = Self {
             scheduler,
@@ -206,7 +245,7 @@ impl ScheduleModule {
             resume: false,
         };
         m.sort_all();
-        m.cursor = (!m.jobs().is_empty()).then_some(0);
+        m.cursor = (!m.rows().is_empty()).then_some(0);
         m.clamp();
         m
     }
@@ -248,11 +287,11 @@ impl ScheduleModule {
         }
     }
 
-    /// Show list `i` (the selection goes to its first job).
+    /// Show list `i` (the selection goes to its first row).
     pub fn select_list(&mut self, i: usize) {
         if i < self.lists.len() && i != self.view {
             self.view = i;
-            self.cursor = (!self.jobs().is_empty()).then_some(0);
+            self.cursor = (!self.rows().is_empty()).then_some(0);
             self.scroll = 0;
             self.clamp();
         }
@@ -269,9 +308,10 @@ impl ScheduleModule {
         if self.view == self.active {
             return;
         }
-        let old = std::mem::take(&mut self.scheduler.jobs);
-        self.lists[self.active].jobs = old;
+        self.lists[self.active].jobs = std::mem::take(&mut self.scheduler.jobs);
+        self.lists[self.active].groups = std::mem::take(&mut self.scheduler.groups);
         self.scheduler.jobs = std::mem::take(&mut self.lists[self.view].jobs);
+        self.scheduler.groups = std::mem::take(&mut self.lists[self.view].groups);
         self.active = self.view;
         self.dirty = true;
         self.resume = self.scheduler.enabled;
@@ -308,7 +348,7 @@ impl ScheduleModule {
         let name = self.clean_list_name(name, None)?;
         self.lists.push(ScheduleList {
             name,
-            jobs: Vec::new(),
+            ..ScheduleList::default()
         });
         self.dirty = true;
         self.select_list(self.lists.len() - 1);
@@ -338,44 +378,122 @@ impl ScheduleModule {
         Ok(())
     }
 
+    /// The jobs and groups of list `i`.
+    fn list_mut(&mut self, i: usize) -> (&mut Vec<Job>, &mut Vec<Group>) {
+        if i == self.active {
+            (&mut self.scheduler.jobs, &mut self.scheduler.groups)
+        } else {
+            let l = &mut self.lists[i];
+            (&mut l.jobs, &mut l.groups)
+        }
+    }
+
     /// Move job `idx` of the list shown into list `target` (a fresh id; it
-    /// stays selected in its new list).
+    /// stays selected in its new list). A job in a group leaves it first
+    /// (with the group's times).
     pub fn move_job(&mut self, idx: usize, target: usize) {
         if target >= self.lists.len() || target == self.view || idx >= self.jobs().len() {
             return;
         }
         let mut job = self.jobs_mut().remove(idx);
+        if let Some(g) = super::group::group_of(&job, self.groups()).cloned() {
+            g.release(&mut job);
+        }
         job.id = self.next_id();
-        let dest = if target == self.active {
-            &mut self.scheduler.jobs
-        } else {
-            &mut self.lists[target].jobs
-        };
-        dest.push(job.clone());
+        self.list_mut(target).0.push(job.clone());
         self.dirty = true;
         self.view = target;
         self.sort_jobs();
-        self.cursor = self.jobs().iter().position(|j| j.id == job.id);
-        self.clamp();
+        self.select(Sel::Job(job.id));
     }
 
-    /// An id not used by any job of any list.
+    /// Move group `id` of the list shown, with its jobs, into list `target`
+    /// (fresh ids; it stays selected in its new list).
+    pub fn move_group(&mut self, id: u64, target: usize) {
+        if target >= self.lists.len() || target == self.view {
+            return;
+        }
+        let Some(pos) = self.groups().iter().position(|g| g.id == id) else {
+            return;
+        };
+        let mut group = self.groups_mut().remove(pos);
+        let mut jobs: Vec<Job> = Vec::new();
+        let list = self.jobs_mut();
+        let mut i = 0;
+        while i < list.len() {
+            if list[i].group == Some(id) {
+                jobs.push(list.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        group.id = self.next_id();
+        for (id, j) in (group.id + 1..).zip(jobs.iter_mut()) {
+            j.id = id;
+            group.mirror(j);
+        }
+        let gid = group.id;
+        let (dj, dg) = self.list_mut(target);
+        dg.push(group);
+        dj.extend(jobs);
+        self.dirty = true;
+        self.view = target;
+        self.sort_jobs();
+        self.select(Sel::Group(gid));
+    }
+
+    /// An id not used by any job or group of any list.
     fn next_id(&self) -> u64 {
         self.lists
             .iter()
-            .flat_map(|l| l.jobs.iter())
-            .chain(self.scheduler.jobs.iter())
-            .map(|j| j.id)
+            .flat_map(|l| {
+                l.jobs
+                    .iter()
+                    .map(|j| j.id)
+                    .chain(l.groups.iter().map(|g| g.id))
+            })
+            .chain(self.scheduler.jobs.iter().map(|j| j.id))
+            .chain(self.scheduler.groups.iter().map(|g| g.id))
             .max()
             .map_or(1, |m| m + 1)
     }
 
     fn jobs_mut(&mut self) -> &mut Vec<Job> {
+        self.list_mut(self.view).0
+    }
+
+    fn groups_mut(&mut self) -> &mut Vec<Group> {
+        self.list_mut(self.view).1
+    }
+
+    /// The groups of the list shown.
+    pub fn groups(&self) -> &[Group] {
         if self.view == self.active {
-            &mut self.scheduler.jobs
+            &self.scheduler.groups
         } else {
-            &mut self.lists[self.view].jobs
+            &self.lists[self.view].groups
         }
+    }
+
+    /// Group `id` of the list shown.
+    pub fn group(&self, id: u64) -> Option<&Group> {
+        self.groups().iter().find(|g| g.id == id)
+    }
+
+    /// Whether job `job` of the list shown may fire (its group's switch
+    /// too).
+    pub fn fires(&self, job: &Job) -> bool {
+        super::group::fires(job, self.groups())
+    }
+
+    /// The jobs of group `id` in the list shown, in its order (indices).
+    pub fn members(&self, id: u64) -> Vec<usize> {
+        self.jobs()
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| j.group == Some(id))
+            .map(|(i, _)| i)
+            .collect()
     }
 
     /// Set local time's offset from UTC (called every tick); re-sorts the
@@ -387,17 +505,13 @@ impl ScheduleModule {
         }
     }
 
-    /// Sort every list (the selection stays on its job in the list shown).
+    /// Sort every list (the selection stays on its row in the list shown).
     fn sort_all(&mut self) {
         let offset = self.shown_offset();
         for i in 0..self.lists.len() {
             if i != self.view {
-                let jobs = if i == self.active {
-                    &mut self.scheduler.jobs
-                } else {
-                    &mut self.lists[i].jobs
-                };
-                sort_by_shown_start(jobs, offset);
+                let (jobs, groups) = self.list_mut(i);
+                super::group::sort_jobs(jobs, groups, offset);
             }
         }
         self.sort_jobs();
@@ -413,16 +527,18 @@ impl ScheduleModule {
     }
 
     /// Order the jobs by their shown start, then end time (stable, so equal
-    /// windows keep the order they were added in). The selection stays on
-    /// its job.
+    /// windows keep the order they were added in), a group's jobs together
+    /// in their order. The selection stays on its row.
     fn sort_jobs(&mut self) {
         let offset = self.shown_offset();
-        let selected = self.selected_job().map(|j| j.id);
-        sort_by_shown_start(self.jobs_mut(), offset);
-        if let Some(id) = selected {
-            self.cursor = self.jobs().iter().position(|j| j.id == id);
+        let selected = self.selection();
+        let view = self.view;
+        let (jobs, groups) = self.list_mut(view);
+        super::group::sort_jobs(jobs, groups, offset);
+        match selected {
+            Some(s) => self.select(s),
+            None => self.clamp(),
         }
-        self.clamp();
     }
 
     /// A VFO was renamed: the jobs of every list follow (spec 37.7).
@@ -442,6 +558,7 @@ impl ScheduleModule {
     pub fn to_doc(&self) -> ScheduleDoc {
         let mut lists = self.lists.clone();
         lists[self.active].jobs = self.scheduler.jobs.clone();
+        lists[self.active].groups = self.scheduler.groups.clone();
         ScheduleDoc {
             enabled: self.scheduler.enabled,
             auto_source: self.scheduler.auto_source,
@@ -459,6 +576,83 @@ impl ScheduleModule {
         } else {
             &self.lists[self.view].jobs
         }
+    }
+
+    /// The rows of the list shown, in order: the jobs alone, the groups
+    /// with their jobs under them (none while folded).
+    pub fn rows(&self) -> Vec<SchedRow> {
+        let mut out = Vec::new();
+        for b in super::group::blocks(self.jobs(), self.groups(), self.shown_offset()) {
+            match b {
+                Block::Job(i) => out.push(SchedRow::Job(i, false)),
+                Block::Group(id, v) => {
+                    out.push(SchedRow::Group(id));
+                    if !self.group(id).is_some_and(|g| g.folded) {
+                        out.extend(v.into_iter().map(|i| SchedRow::Job(i, true)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The selected row.
+    pub fn selected_row(&self) -> Option<SchedRow> {
+        self.cursor.and_then(|c| self.rows().get(c).copied())
+    }
+
+    /// The selected job's index (None on a group row).
+    pub fn selected_index(&self) -> Option<usize> {
+        match self.selected_row()? {
+            SchedRow::Job(i, _) => Some(i),
+            SchedRow::Group(_) => None,
+        }
+    }
+
+    /// The selected group: its row, or the group of the selected job.
+    pub fn selected_group(&self) -> Option<&Group> {
+        match self.selected_row()? {
+            SchedRow::Group(id) => self.group(id),
+            SchedRow::Job(i, _) => super::group::group_of(self.jobs().get(i)?, self.groups()),
+        }
+    }
+
+    fn selection(&self) -> Option<Sel> {
+        match self.selected_row()? {
+            SchedRow::Group(id) => Some(Sel::Group(id)),
+            SchedRow::Job(i, _) => self.jobs().get(i).map(|j| Sel::Job(j.id)),
+        }
+    }
+
+    /// Put the cursor on `s` (its group's row when its group is folded).
+    fn select(&mut self, s: Sel) {
+        let rows = self.rows();
+        let jobs = self.jobs();
+        let pos = |want: &dyn Fn(&SchedRow) -> bool| rows.iter().position(want);
+        let found = match s {
+            Sel::Group(id) => pos(&|r| *r == SchedRow::Group(id)),
+            Sel::Job(id) => pos(&|r| matches!(r, SchedRow::Job(i, _) if jobs[*i].id == id))
+                .or_else(|| {
+                    let g = jobs.iter().find(|j| j.id == id)?.group?;
+                    pos(&|r| *r == SchedRow::Group(g))
+                }),
+        };
+        if let Some(c) = found {
+            self.cursor = Some(c);
+        }
+        self.clamp();
+    }
+
+    /// Select job `idx` of the list shown (its group's row when folded).
+    pub fn select_job(&mut self, idx: usize) {
+        if let Some(j) = self.jobs().get(idx) {
+            self.select(Sel::Job(j.id));
+        }
+    }
+
+    /// Select group `id`.
+    pub fn select_group(&mut self, id: u64) {
+        self.select(Sel::Group(id));
     }
 
     pub fn field(&self) -> SchedField {
@@ -496,9 +690,14 @@ impl ScheduleModule {
     }
 
     pub fn move_request(&self) -> SchedRequest {
-        self.cursor.map_or(SchedRequest::None, SchedRequest::Move)
+        match self.selected_row() {
+            Some(SchedRow::Group(id)) => SchedRequest::MoveGroup(id),
+            Some(SchedRow::Job(i, _)) => SchedRequest::Move(i),
+            None => SchedRequest::None,
+        }
     }
 
+    /// The selected row (an index into [`Self::rows`]).
     pub fn cursor(&self) -> Option<usize> {
         self.cursor
     }
@@ -508,7 +707,7 @@ impl ScheduleModule {
     }
 
     pub fn selected_job(&self) -> Option<&Job> {
-        self.cursor.and_then(|i| self.jobs().get(i))
+        self.selected_index().and_then(|i| self.jobs().get(i))
     }
 
     /// Whether anything needs saving (user edits or the scheduler switching
@@ -519,7 +718,7 @@ impl ScheduleModule {
     }
 
     fn clamp(&mut self) {
-        let n = self.jobs().len();
+        let n = self.rows().len();
         self.cursor = match (n, self.cursor) {
             (0, _) => None,
             (_, None) => Some(0),
@@ -547,19 +746,19 @@ impl ScheduleModule {
         self.setting = s;
     }
 
-    /// A click on the page's job `idx` (an index into `jobs()`).
-    pub fn click_page_row(&mut self, idx: usize) {
-        if idx < self.jobs().len() {
+    /// A click on the page's row `row` (an index into `rows()`).
+    pub fn click_page_row(&mut self, row: usize) {
+        if row < self.rows().len() {
             self.page_field = PageField::Table;
-            self.cursor = Some(idx);
+            self.cursor = Some(row);
             self.clamp();
         }
     }
 
-    /// A click on job row `pos` (index into the visible window).
+    /// A click on panel row `pos` (index into the visible window).
     pub fn click_row(&mut self, pos: usize) {
         let i = self.scroll + pos;
-        if i < self.jobs().len() {
+        if i < self.rows().len() {
             self.field = SchedField::Items;
             self.cursor = Some(i);
             self.clamp();
@@ -577,7 +776,7 @@ impl ScheduleModule {
         }
         self.field = self.field.step(-1);
         if self.field == SchedField::Items {
-            self.cursor = self.jobs().len().checked_sub(1);
+            self.cursor = self.rows().len().checked_sub(1);
             self.clamp();
         }
     }
@@ -585,7 +784,7 @@ impl ScheduleModule {
     pub fn down(&mut self) {
         if self.field == SchedField::Items
             && let Some(c) = self.cursor
-            && c + 1 < self.jobs().len()
+            && c + 1 < self.rows().len()
         {
             self.cursor = Some(c + 1);
             self.clamp();
@@ -593,13 +792,13 @@ impl ScheduleModule {
         }
         self.field = self.field.step(1);
         if self.field == SchedField::Items {
-            self.cursor = (!self.jobs().is_empty()).then_some(0);
+            self.cursor = (!self.rows().is_empty()).then_some(0);
             self.clamp();
         }
     }
 
     pub fn first(&mut self) {
-        if self.field == SchedField::Items && !self.jobs().is_empty() {
+        if self.field == SchedField::Items && !self.rows().is_empty() {
             self.cursor = Some(0);
             self.clamp();
         }
@@ -607,14 +806,14 @@ impl ScheduleModule {
 
     pub fn last(&mut self) {
         if self.field == SchedField::Items {
-            self.cursor = self.jobs().len().checked_sub(1);
+            self.cursor = self.rows().len().checked_sub(1);
             self.clamp();
         }
     }
 
     /// Scroll the job window (wheel) without moving the selection.
     pub fn scroll_view(&mut self, delta: i32) {
-        let max = self.jobs().len().saturating_sub(JOB_ROWS) as i32;
+        let max = self.rows().len().saturating_sub(JOB_ROWS) as i32;
         self.scroll = (self.scroll as i32 + delta).clamp(0, max) as usize;
     }
 
@@ -630,7 +829,8 @@ impl ScheduleModule {
     }
 
     /// ENTER on the focused panel field: `[Manager]` and a job open the
-    /// page (on that job), the master switch flips.
+    /// page (on that job), the master switch flips, a group row folds or
+    /// unfolds.
     pub fn enter(&mut self) -> SchedRequest {
         match self.field {
             SchedField::Manager => SchedRequest::OpenPage,
@@ -640,6 +840,10 @@ impl ScheduleModule {
             }
             SchedField::List => SchedRequest::PickList,
             SchedField::Items => {
+                if let Some(SchedRow::Group(id)) = self.selected_row() {
+                    self.toggle_fold(id);
+                    return SchedRequest::None;
+                }
                 self.page_field = PageField::Table;
                 SchedRequest::OpenPage
             }
@@ -664,8 +868,8 @@ impl ScheduleModule {
 
     // ── The Manager page (spec 19.5) ─────────────────────────────────────
 
-    /// Up on the page: the previous job or list, else the previous field
-    /// (wrapping; into the table at its last job).
+    /// Up on the page: the previous row or list, else the previous field
+    /// (wrapping; into the table at its last row).
     pub fn page_up(&mut self) {
         match (self.page_field, self.cursor) {
             (PageField::Table, Some(c)) if c > 0 => {
@@ -678,7 +882,7 @@ impl ScheduleModule {
         self.page_field = self.page_field.step(-1);
         match self.page_field {
             PageField::Table => {
-                self.cursor = self.jobs().len().checked_sub(1);
+                self.cursor = self.rows().len().checked_sub(1);
                 self.clamp();
             }
             PageField::Lists => self.select_list(self.lists.len() - 1),
@@ -686,11 +890,11 @@ impl ScheduleModule {
         }
     }
 
-    /// Down on the page: the next job or list, else the next field
+    /// Down on the page: the next row or list, else the next field
     /// (wrapping).
     pub fn page_down(&mut self) {
         match (self.page_field, self.cursor) {
-            (PageField::Table, Some(c)) if c + 1 < self.jobs().len() => {
+            (PageField::Table, Some(c)) if c + 1 < self.rows().len() => {
                 self.cursor = Some(c + 1);
                 return self.clamp();
             }
@@ -702,7 +906,7 @@ impl ScheduleModule {
         self.page_field = self.page_field.step(1);
         match self.page_field {
             PageField::Table => {
-                self.cursor = (!self.jobs().is_empty()).then_some(0);
+                self.cursor = (!self.rows().is_empty()).then_some(0);
                 self.clamp();
             }
             PageField::Lists => self.select_list(0),
@@ -727,7 +931,8 @@ impl ScheduleModule {
         }
     }
 
-    /// ENTER on the page: flip the switch, or edit the job.
+    /// ENTER on the page: flip the switch, edit the job, fold or unfold
+    /// the group.
     pub fn page_enter(&mut self) -> SchedRequest {
         match self.page_field {
             PageField::Settings => {
@@ -736,57 +941,138 @@ impl ScheduleModule {
             }
             PageField::Lists => {
                 self.page_field = PageField::Table;
-                self.cursor = (!self.jobs().is_empty()).then_some(0);
+                self.cursor = (!self.rows().is_empty()).then_some(0);
                 self.clamp();
                 SchedRequest::None
             }
             PageField::ListButtons => self.press_list_button(self.list_button),
-            PageField::Table => self.edit_request(),
+            PageField::Table => {
+                if let Some(SchedRow::Group(id)) = self.selected_row() {
+                    self.toggle_fold(id);
+                    return SchedRequest::None;
+                }
+                self.edit_request()
+            }
         }
     }
 
     pub fn edit_request(&self) -> SchedRequest {
-        self.cursor.map_or(SchedRequest::None, SchedRequest::Edit)
+        match self.selected_row() {
+            Some(SchedRow::Group(id)) => SchedRequest::EditGroup(id),
+            Some(SchedRow::Job(i, _)) => SchedRequest::Edit(i),
+            None => SchedRequest::None,
+        }
+    }
+
+    /// F2: a new job; on a group row, a new job in that group.
+    pub fn add_request(&self) -> SchedRequest {
+        match self.selected_row() {
+            Some(SchedRow::Group(id)) => SchedRequest::AddTo(id),
+            _ => SchedRequest::Add,
+        }
     }
 
     pub fn copy_request(&self) -> SchedRequest {
-        self.cursor.map_or(SchedRequest::None, SchedRequest::Copy)
+        self.selected_index()
+            .map_or(SchedRequest::None, SchedRequest::Copy)
     }
 
     /// The page's Delete / F8.
     pub fn remove_request(&self) -> SchedRequest {
-        self.cursor.map_or(SchedRequest::None, SchedRequest::Remove)
+        match self.selected_row() {
+            Some(SchedRow::Group(id)) => SchedRequest::RemoveGroup(id),
+            Some(SchedRow::Job(i, _)) => SchedRequest::Remove(i),
+            None => SchedRequest::None,
+        }
     }
 
-    /// Switch the selected job off or on (F5).
+    /// Switch the selected job or group off or on (F5).
     pub fn toggle_job(&mut self) {
-        if let Some(i) = self.cursor {
-            let j = &mut self.jobs_mut()[i];
-            j.enabled = !j.enabled;
+        match self.selected_row() {
+            Some(SchedRow::Group(id)) => {
+                if let Some(g) = self.groups_mut().iter_mut().find(|g| g.id == id) {
+                    g.enabled = !g.enabled;
+                    self.dirty = true;
+                }
+            }
+            Some(SchedRow::Job(i, _)) => {
+                let j = &mut self.jobs_mut()[i];
+                j.enabled = !j.enabled;
+                self.dirty = true;
+            }
+            None => {}
+        }
+    }
+
+    /// Fold or unfold group `id` (saved).
+    pub fn toggle_fold(&mut self, id: u64) {
+        let sel = self.selection();
+        if let Some(g) = self.groups_mut().iter_mut().find(|g| g.id == id) {
+            g.folded = !g.folded;
             self.dirty = true;
         }
+        if let Some(s) = sel {
+            self.select(s);
+        }
+    }
+
+    /// `Alt+↑` / `Alt+↓`: move the selected job of a group up / down in
+    /// the group (the order its jobs start in). Whether it moved.
+    pub fn move_in_group(&mut self, dir: i32) -> bool {
+        let Some(i) = self.selected_index() else {
+            return false;
+        };
+        let jobs = self.jobs();
+        let Some(g) = jobs[i].group else {
+            return false;
+        };
+        let members = self.members(g);
+        let Some(p) = members.iter().position(|m| *m == i) else {
+            return false;
+        };
+        let q = p as i32 + dir;
+        if q < 0 || q as usize >= members.len() {
+            return false;
+        }
+        let id = jobs[i].id;
+        self.jobs_mut().swap(i, members[q as usize]);
+        self.dirty = true;
+        self.sort_jobs();
+        self.select(Sel::Job(id));
+        true
     }
 
     // ── Editing jobs ─────────────────────────────────────────────────────
 
     /// Add `job` (a fresh id is assigned) or replace job `original`, keeping
-    /// its id. Selects it.
+    /// its id. Selects it. A job in a group gets the group's times; one
+    /// joining a group comes last in it.
     pub fn save_job(&mut self, original: Option<usize>, mut job: Job) {
+        if let Some(g) = super::group::group_of(&job, self.groups()).cloned() {
+            g.mirror(&mut job);
+        } else {
+            job.group = None;
+        }
         match original.filter(|i| *i < self.jobs().len()) {
             Some(i) => {
                 job.id = self.jobs()[i].id;
-                self.jobs_mut()[i] = job;
-                self.cursor = Some(i);
+                if self.jobs()[i].group != job.group {
+                    // into another group (or out of one): last in it
+                    self.jobs_mut().remove(i);
+                    self.jobs_mut().push(job.clone());
+                } else {
+                    self.jobs_mut()[i] = job.clone();
+                }
             }
             None => {
                 job.id = self.next_id();
-                self.jobs_mut().push(job);
-                self.cursor = Some(self.jobs().len() - 1);
+                self.jobs_mut().push(job.clone());
             }
         }
         self.field = SchedField::Items;
         self.dirty = true;
         self.sort_jobs();
+        self.select(Sel::Job(job.id));
     }
 
     pub fn remove_job(&mut self, idx: usize) {
@@ -796,15 +1082,68 @@ impl ScheduleModule {
             self.clamp();
         }
     }
-}
 
-/// Order `jobs` by their shown start, then end time (stable, so equal
-/// windows keep the order they were added in).
-fn sort_by_shown_start(jobs: &mut [Job], offset: i32) {
-    jobs.sort_by_key(|j| {
-        let w = j.window.shifted(offset);
-        (w.start, w.end)
-    });
+    // ── Groups (spec 64) ─────────────────────────────────────────────────
+
+    /// Whether `name` names a group of the list shown other than `except`.
+    pub fn group_name_taken(&self, name: &str, except: Option<u64>) -> bool {
+        self.groups()
+            .iter()
+            .any(|g| g.name == name.trim() && Some(g.id) != except)
+    }
+
+    /// Add `group` (a fresh id) or replace group `original`; its jobs become
+    /// `members` (job ids, in this order): the others it had leave it
+    /// (with its times). Selects it and returns its id.
+    pub fn save_group(&mut self, original: Option<u64>, mut group: Group, members: &[u64]) -> u64 {
+        let old = original.and_then(|id| self.group(id)).cloned();
+        group.id = old.as_ref().map_or_else(|| self.next_id(), |g| g.id);
+        let id = group.id;
+        match self.groups_mut().iter_mut().find(|g| g.id == id) {
+            Some(g) => *g = group.clone(),
+            None => self.groups_mut().push(group.clone()),
+        }
+        let jobs = self.jobs_mut();
+        // A job taken out keeps the times it had in the group.
+        let from = old.as_ref().unwrap_or(&group);
+        for j in jobs.iter_mut() {
+            if j.group == Some(id) && !members.contains(&j.id) {
+                from.release(j);
+            }
+        }
+        // The members, in their order, after the other jobs.
+        let mut taken: Vec<Job> = Vec::new();
+        for m in members {
+            if let Some(p) = jobs.iter().position(|j| j.id == *m) {
+                let mut j = jobs.remove(p);
+                group.mirror(&mut j);
+                taken.push(j);
+            }
+        }
+        jobs.extend(taken);
+        self.dirty = true;
+        self.sort_jobs();
+        self.select(Sel::Group(id));
+        id
+    }
+
+    /// Delete group `id`: its jobs too, or they stay with its times.
+    pub fn remove_group(&mut self, id: u64, with_jobs: bool) {
+        let Some(pos) = self.groups().iter().position(|g| g.id == id) else {
+            return;
+        };
+        let g = self.groups_mut().remove(pos);
+        let jobs = self.jobs_mut();
+        if with_jobs {
+            jobs.retain(|j| j.group != Some(id));
+        } else {
+            for j in jobs.iter_mut().filter(|j| j.group == Some(id)) {
+                g.release(j);
+            }
+        }
+        self.dirty = true;
+        self.sort_jobs();
+    }
 }
 
 #[cfg(test)]
@@ -1072,5 +1411,173 @@ mod tests {
         assert_eq!(m.scheduler.jobs.len(), 1, "it left the running list");
         m.rename_list("Weather fax").unwrap();
         assert_eq!(m.list_names(), ["Default", "Weather fax"]);
+    }
+
+    // ── Groups (0.6.5-b, spec 64) ────────────────────────────────────────
+
+    fn navtex_group() -> Group {
+        Group {
+            name: "NAVTEX".into(),
+            window: crate::schedule::window::Window::new(800, 900, [true; 7]),
+            has_end: true,
+            ..Group::default()
+        }
+    }
+
+    fn ids(m: &ScheduleModule, names: &[&str]) -> Vec<u64> {
+        names
+            .iter()
+            .map(|n| m.jobs().iter().find(|j| j.name() == *n).unwrap().id)
+            .collect()
+    }
+
+    /// "early" 0600, a group 0800-0900 with "a" and "b", "late" 1000.
+    fn grouped() -> (ScheduleModule, u64) {
+        let mut m = ScheduleModule::default();
+        for (n, t) in [("late", 1000), ("a", 100), ("early", 600), ("b", 200)] {
+            m.save_job(None, timed(n, t, t + 30));
+        }
+        let members = ids(&m, &["a", "b"]);
+        let g = m.save_group(None, navtex_group(), &members);
+        m.take_dirty();
+        (m, g)
+    }
+
+    #[test]
+    fn a_group_sits_by_its_start_with_its_jobs_under_it_and_folds() {
+        let (mut m, g) = grouped();
+        assert_eq!(names(&m), ["early", "a", "b", "late"]);
+        assert_eq!(
+            m.rows(),
+            vec![
+                SchedRow::Job(0, false),
+                SchedRow::Group(g),
+                SchedRow::Job(1, true),
+                SchedRow::Job(2, true),
+                SchedRow::Job(3, false),
+            ]
+        );
+        assert_eq!(
+            m.selected_row(),
+            Some(SchedRow::Group(g)),
+            "the new group selected"
+        );
+        assert_eq!(
+            m.jobs()[1].window,
+            navtex_group().window,
+            "the group's times"
+        );
+        // ENTER on the group's row folds it; the page's too.
+        m.select_field(SchedField::Items);
+        assert_eq!(m.enter(), SchedRequest::None);
+        assert!(m.group(g).unwrap().folded);
+        assert_eq!(m.rows().len(), 3);
+        assert!(m.take_dirty(), "folding is saved");
+        m.click_page_row(1);
+        assert_eq!(m.edit_request(), SchedRequest::EditGroup(g));
+        assert_eq!(m.add_request(), SchedRequest::AddTo(g));
+        assert_eq!(m.remove_request(), SchedRequest::RemoveGroup(g));
+        assert_eq!(m.move_request(), SchedRequest::MoveGroup(g));
+        assert_eq!(m.copy_request(), SchedRequest::None);
+        m.page_enter();
+        assert_eq!(m.rows().len(), 5, "unfolded");
+        m.toggle_job();
+        assert!(!m.group(g).unwrap().enabled, "F5 switches the group");
+        assert!(!m.fires(&m.jobs()[1]));
+    }
+
+    #[test]
+    fn a_jobs_place_in_its_group_moves_and_the_selection_follows() {
+        let (mut m, _) = grouped();
+        m.click_page_row(3); // "b"
+        assert!(m.move_in_group(-1));
+        assert_eq!(names(&m), ["early", "b", "a", "late"]);
+        assert_eq!(m.selected_job().unwrap().name(), "b");
+        assert!(!m.move_in_group(-1), "already first");
+        m.click_page_row(0);
+        assert!(!m.move_in_group(1), "not in a group");
+        // The order survives a re-sort and a reload.
+        let back = ScheduleModule::from_doc(m.to_doc());
+        assert_eq!(names(&back), ["early", "b", "a", "late"]);
+        assert_eq!(back.groups(), m.groups());
+    }
+
+    #[test]
+    fn a_job_joins_and_leaves_a_group_in_its_editor() {
+        let (mut m, g) = grouped();
+        let i = m.jobs().iter().position(|j| j.name() == "late").unwrap();
+        let mut late = m.jobs()[i].clone();
+        late.group = Some(g);
+        m.save_job(Some(i), late);
+        assert_eq!(names(&m), ["early", "a", "b", "late"], "last in the group");
+        assert_eq!(m.jobs()[3].group, Some(g));
+        assert_eq!(m.jobs()[3].window, navtex_group().window);
+        // Out (the editor gives it the group's times): back by its time.
+        let mut out = m.jobs()[1].clone();
+        out.group = None;
+        m.save_job(Some(1), out);
+        assert_eq!(m.jobs().iter().filter(|j| j.group == Some(g)).count(), 2);
+    }
+
+    #[test]
+    fn a_group_is_saved_with_its_jobs_ungrouped_or_deleted() {
+        let (mut m, g) = grouped();
+        // The editor took "a" out and put "late" first.
+        let members = ids(&m, &["late", "b"]);
+        let mut edited = m.group(g).unwrap().clone();
+        edited.window = crate::schedule::window::Window::new(500, 530, [true; 7]);
+        assert_eq!(m.save_group(Some(g), edited, &members), g, "same id");
+        assert_eq!(names(&m), ["late", "b", "early", "a"]);
+        let a = &m.jobs()[3];
+        assert_eq!(
+            (a.group, a.window.start),
+            (None, 800),
+            "out with the old times"
+        );
+        assert!(m.jobs()[0].group == Some(g) && m.jobs()[0].window.start == 500);
+        // Ungroup: the jobs stay with its times; Delete: they go.
+        let mut m2 = m.clone();
+        m2.remove_group(g, false);
+        assert!(m2.groups().is_empty());
+        assert_eq!(m2.jobs().len(), 4);
+        assert!(m2.jobs().iter().all(|j| j.group.is_none()));
+        m.remove_group(g, true);
+        assert_eq!(names(&m), ["early", "a"]);
+        assert!(!m.group_name_taken(" NAVTEX ", None), "gone with it");
+    }
+
+    #[test]
+    fn a_group_moves_to_another_list_with_its_jobs_and_ids_stay_unique() {
+        let (mut m, g) = grouped();
+        m.create_list("Other").unwrap();
+        m.select_list(0);
+        m.move_group(g, 1);
+        assert_eq!(m.view_name(), "Other");
+        assert_eq!(m.groups().len(), 1);
+        assert_eq!(names(&m), ["a", "b"]);
+        let ng = m.groups()[0].id;
+        assert!(m.jobs().iter().all(|j| j.group == Some(ng)));
+        assert_eq!(m.selected_row(), Some(SchedRow::Group(ng)));
+        assert_eq!(m.list_len(0), 2);
+        assert!(m.scheduler.groups.is_empty(), "it left the running list");
+        let doc = m.to_doc();
+        let mut all: Vec<u64> = doc
+            .lists
+            .iter()
+            .flat_map(|l| {
+                l.jobs
+                    .iter()
+                    .map(|j| j.id)
+                    .chain(l.groups.iter().map(|g| g.id))
+            })
+            .collect();
+        let n = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), n);
+        // A job of a group moved alone leaves it.
+        m.select_list(1);
+        m.move_job(1, 0);
+        assert_eq!(m.selected_job().unwrap().group, None);
     }
 }

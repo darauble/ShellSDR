@@ -8,8 +8,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::dsc::time::TimeZone;
-pub use crate::regulars::{counted, detail_fields};
 use crate::regulars::{Regular, RegularsBook, day_bar, last_heard_text};
+pub use crate::regulars::{counted, detail_fields};
 use crate::ui::mouse::{HitMap, HitTarget};
 use crate::ui::theme::Theme;
 

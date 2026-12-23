@@ -132,12 +132,7 @@ pub fn symbols(v: &Value) -> Option<Vec<u8>> {
 fn station_info(v: &Value) -> Option<shellsdr::dsc::record::StationInfo> {
     use shellsdr::dsc::record::*;
     let o = v.as_object()?;
-    let source = match v["pos_source"].as_str() {
-        Some("builtin") => PosSource::Builtin,
-        Some("dsc") => PosSource::Dsc,
-        Some("aprs.fi") => PosSource::AprsFi,
-        _ => PosSource::Csv,
-    };
+    let source = PosSource::from_name(v["pos_source"].as_str());
     let position = (v["has_pos"].as_bool() == Some(true)).then(|| StationPos {
         lat: v["lat"].as_f64().unwrap_or_default(),
         lon: v["lon"].as_f64().unwrap_or_default(),

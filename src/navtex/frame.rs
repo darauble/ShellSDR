@@ -149,6 +149,11 @@ pub struct Framer {
     start: Option<f64>,
     last: f64,
     live: String,
+    /// Where in `live` the text not yet in the list starts (0.6.40-b):
+    /// moved on when a unit is closed and kept, or a mark is written.
+    since: usize,
+    /// When the first visible character after `since` came.
+    since_t: Option<f64>,
 }
 
 impl Default for Framer {
@@ -159,6 +164,8 @@ impl Default for Framer {
             start: None,
             last: 0.0,
             live: String::new(),
+            since: 0,
+            since_t: None,
         }
     }
 }
@@ -202,6 +209,9 @@ impl Framer {
             };
             self.live.push(ch);
             self.last = t;
+            if self.since_t.is_none() && !ch.is_whitespace() && ch != '*' {
+                self.since_t = Some(t);
+            }
             match &mut self.open {
                 Open::Header { after } => {
                     after.push(ch);
@@ -258,6 +268,7 @@ impl Framer {
                 .find(|&i| self.live.is_char_boundary(i))
                 .unwrap_or(self.live.len());
             self.live.drain(..cut);
+            self.since = self.since.saturating_sub(cut);
         }
         out
     }
@@ -275,6 +286,76 @@ impl Framer {
     /// The end of the input: close whatever is open.
     pub fn flush(&mut self) -> Vec<Frame> {
         self.close(false)
+    }
+
+    /// Save the live text (0.5.20): close what is open as it is, as `NNNN`
+    /// would, and start a new live text; the receiver goes on. With nothing
+    /// open (it timed out, or was too short to keep), the live text not yet
+    /// in the list is saved as a free text, however short (0.6.40-b). The
+    /// live text is left as it is when there was nothing to save.
+    pub fn cut(&mut self) -> Vec<Frame> {
+        let mut out = self.close(false);
+        if out.is_empty() {
+            out.extend(self.unsaved());
+        }
+        if !out.is_empty() {
+            self.live.clear();
+            self.since = 0;
+            self.since_t = None;
+        }
+        out
+    }
+
+    /// The live text not yet in the list, as a free text (None: nothing
+    /// but white space and stars).
+    fn unsaved(&self) -> Option<Frame> {
+        let raw = self.live.get(self.since..).unwrap_or("");
+        let keep = raw
+            .trim_end_matches(|c: char| c == '*' || c.is_whitespace())
+            .len();
+        let text = tidy(raw[..keep].trim_start_matches(|c: char| c == '*' || c.is_whitespace()));
+        if !text.chars().any(|c| !c.is_whitespace() && c != '*') {
+            return None;
+        }
+        let (de, title) = match find_de(&text) {
+            Some((d, t)) => (Some(d), t),
+            None => (None, None),
+        };
+        Some(Frame {
+            kind: Kind::Text,
+            start: self.since_t.unwrap_or(self.last),
+            end: self.last,
+            id: String::new(),
+            b1: None,
+            b2: None,
+            nr: None,
+            complete: false,
+            text,
+            de,
+            title,
+        })
+    }
+
+    /// A line of its own in the live text, saying what became of what came
+    /// before it (in the list, a copy...): the text before it is not
+    /// saved again by [`Framer::cut`] (0.6.40-b).
+    pub fn mark(&mut self, note: &str) {
+        if !self.live.is_empty() && !self.live.ends_with('\n') {
+            self.live.push('\n');
+        }
+        self.live.push_str(note);
+        self.live.push('\n');
+        self.since = self.live.len();
+        self.since_t = None;
+    }
+
+    /// What closing now would give, the framer left as it is (kept on disk
+    /// against a crash, 0.5.20).
+    pub fn peek(&self) -> Option<Frame> {
+        if self.open == Open::Text && self.start.is_none() {
+            return None;
+        }
+        self.clone().close(false).pop()
     }
 
     fn start_header(&mut self, t: f64) {
@@ -298,6 +379,7 @@ impl Framer {
             text.truncate(keep);
         }
         let text = tidy(&text);
+        let kept = self.live.len();
         let frame = match open {
             Open::Text => {
                 let alnum = text.chars().filter(char::is_ascii_alphanumeric).count();
@@ -352,6 +434,8 @@ impl Framer {
                 title: None,
             },
         };
+        self.since = kept;
+        self.since_t = None;
         vec![frame]
     }
 }
@@ -378,6 +462,67 @@ fn tidy(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_live_text_is_saved_on_request_and_reception_goes_on() {
+        let mut f = Framer::default();
+        let t = 1_000.0;
+        assert!(f.peek().is_none());
+        assert!(
+            feed(
+                &mut f,
+                "CQ CQ CQ DE SVO SVO SVO NW PRESS\nATHENS NEWS OF THE DAY\n",
+                t
+            )
+            .is_empty()
+        );
+        let p = f.peek().expect("open");
+        assert_eq!(p.kind, Kind::Text);
+        assert!(
+            f.receiving().is_none() && f.open_unit().is_some(),
+            "peek leaves it open"
+        );
+        let got = f.cut();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].text, p.text);
+        assert_eq!(got[0].de.as_deref(), Some("SVO"));
+        assert!(f.live().is_empty() && f.open_unit().is_none());
+        // a message in the middle: saved as incomplete, the next one framed
+        feed(&mut f, "ZCZC EA65\nMONDOLFO RADIO\n", t + 100.0);
+        let got = f.cut();
+        assert_eq!((got[0].id.as_str(), got[0].complete), ("EA65", false));
+        let got = feed(&mut f, "ZCZC EA66\nMONDOLFO RADIO\nNNNN\n", t + 200.0);
+        assert!(got.iter().any(|g| g.id == "EA66" && g.complete));
+        assert!(f.cut().is_empty(), "nothing left");
+    }
+
+    #[test]
+    fn cut_after_a_close_saves_only_the_text_not_in_the_list() {
+        let mut f = Framer::default();
+        let t = 1_000.0;
+        let got = feed(&mut f, "ZCZC EA66\nMONDOLFO RADIO\nNNNN\n", t);
+        assert_eq!(got.len(), 1);
+        // nothing after it: nothing to save, the live text stays
+        let live = f.live().to_string();
+        assert!(f.cut().is_empty());
+        assert_eq!(f.live(), live);
+        // stars and a short run, dropped by the silence, saved by hand
+        feed(&mut f, "****\nOK TNX", t + 10.0);
+        assert!(f.tick(t + 100.0).is_empty(), "too short to keep");
+        let got = f.cut();
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (got[0].kind, got[0].text.as_str()),
+            (Kind::Text, "OK TNX\n")
+        );
+        assert_eq!(got[0].start, t + 10.0 + 5.0 * 0.14, "its first letter");
+        assert!(f.live().is_empty());
+        // a mark: what came before it is not saved again
+        feed(&mut f, "QRU", t + 200.0);
+        f.mark("-- noted --");
+        assert!(f.cut().is_empty());
+        assert_eq!(f.live(), "QRU\n-- noted --\n");
+    }
 
     fn feed(f: &mut Framer, text: &str, t: f64) -> Vec<Frame> {
         // a character every 0.14 s, as on the air

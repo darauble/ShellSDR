@@ -64,7 +64,7 @@ pub fn detail_lines(state: &AppState, width: usize) -> Vec<(String, bool)> {
     out
 }
 
-fn wrap(text: &str, width: usize, indent: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, width: usize, indent: usize) -> Vec<String> {
     let width = width.max(8);
     let indent = indent.min(width / 2);
     let chars: Vec<char> = text.chars().collect();

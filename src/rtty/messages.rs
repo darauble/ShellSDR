@@ -25,6 +25,7 @@ use serde_json::Value;
 use crate::dsc::record::TimeSource;
 use crate::dsc::time::{self, TimeZone};
 use crate::navtex::frame::{Frame, Framer, Kind, find_de};
+use crate::navtex::held::Held;
 use crate::rtty::stations::{self, Stations};
 
 /// The project name in saved file names.
@@ -38,6 +39,10 @@ pub const MODE: &str = "rtty";
 
 /// The longest title or subject shown (characters).
 const TITLE_MAX: usize = 60;
+
+/// The file of what the VFOs have open, kept against a crash (0.6.38-b;
+/// DSQrust's is `.dsqrust_rtty_open`, as both may write to one folder).
+pub const HELD_FILE: &str = ".shellsdr_rtty_open";
 
 /// Where an entry came from.
 #[derive(Debug, Clone, PartialEq)]
@@ -159,6 +164,19 @@ pub fn to_line(e: &Entry) -> String {
     out
 }
 
+/// A closed frame as an entry of `src`.
+fn entry_of(f: Frame, src: Source) -> Entry {
+    Entry {
+        kind: f.kind,
+        start: f.start as i64,
+        end: f.end as i64,
+        id: f.id.trim().to_string(),
+        complete: f.complete,
+        src,
+        text: f.text,
+    }
+}
+
 /// An entry from its line; None for a line that is not an RTTY one.
 pub fn from_line(line: &str) -> Option<Entry> {
     let v: Value = serde_json::from_str(line).ok()?;
@@ -276,6 +294,8 @@ pub struct Log {
     station_cache: std::cell::RefCell<Option<(StationKey, String)>>,
     /// The Regulars view's counts (SPECIFICATION.md 61).
     regulars: crate::regulars::RegularsBook,
+    /// What the VFOs have open, on disk (0.6.38-b).
+    held: Held,
 }
 
 type StationKey = (usize, i64, usize, Option<(i64, i64)>);
@@ -304,9 +324,12 @@ impl Log {
                 b.utc_hours = true;
                 b
             },
+            held: Held::default(),
         };
+        l.held = Held::new(&l.dir, HELD_FILE);
         l.load_stations();
         l.load();
+        l.take_left();
         l
     }
 
@@ -440,10 +463,67 @@ impl Log {
 
     /// Another folder: the day in view is read from it.
     pub fn set_dir(&mut self, dir: PathBuf) {
+        if dir != self.dir {
+            self.flush();
+            self.held = Held::new(&dir, HELD_FILE);
+        }
         self.dir = dir;
         self.regulars.reset();
         self.load_stations();
         self.load();
+        self.take_left();
+    }
+
+    /// Save the live text (0.6.38-b): what every VFO has open becomes an
+    /// entry, as `NNNN` would close it, and reception goes on. How many
+    /// entries it made.
+    pub fn save_live(&mut self) -> usize {
+        let before = self.written;
+        let names: Vec<String> = self.open.keys().cloned().collect();
+        for n in names {
+            if let Some((f, s)) = self.open.get_mut(&n) {
+                let frames = f.cut();
+                let s = s.clone();
+                self.accept(frames, s);
+            }
+        }
+        ((self.written.0 - before.0) + (self.written.1 - before.1)) as usize
+    }
+
+    /// What the VFOs have open, kept on disk every few seconds while it
+    /// changes (a recording's not: it can be played again).
+    fn keep_open(&mut self, now: i64) {
+        let lines = self
+            .open
+            .values()
+            .filter(|(_, s)| s.file.is_none())
+            .filter_map(|(f, s)| f.peek().map(|fr| to_line(&entry_of(fr, s.clone()))))
+            .collect();
+        self.held.set(lines);
+        if let Err(e) = self.held.tick(now) {
+            self.error = Some(format!("cannot keep the live text: {e}"));
+        }
+    }
+
+    /// What a program that ended without closing it left open: taken in as
+    /// received then, unless the day in view has it already.
+    fn take_left(&mut self) {
+        let mut add = Vec::new();
+        for line in self.held.take_left() {
+            let Some(e) = from_line(&line) else {
+                continue;
+            };
+            let have = self
+                .entries
+                .iter()
+                .any(|o| o.start == e.start && o.kind == e.kind && o.src.vfo == e.src.vfo);
+            if !have {
+                add.push(e);
+            }
+        }
+        for e in add {
+            self.take_entry(e);
+        }
     }
 
     /// The date in view and whether it is today.
@@ -539,6 +619,10 @@ impl Log {
         for n in names {
             self.close_vfo(&n);
         }
+        // everything open is in the day files now
+        if let Err(e) = self.held.clear() {
+            self.error = Some(e);
+        }
     }
 
     /// The VFOs with a receiver here.
@@ -552,6 +636,7 @@ impl Log {
     /// takes the lines another program (DSQrust, a second copy) appended
     /// to the day file, and turns to the new day at midnight when idle.
     pub fn follow_disk(&mut self, now: i64) {
+        self.keep_open(now);
         if !self.today {
             return;
         }
@@ -630,38 +715,34 @@ impl Log {
 
     fn accept(&mut self, frames: Vec<Frame>, src: Source) {
         for f in frames {
-            let e = Entry {
-                kind: f.kind,
-                start: f.start as i64,
-                end: f.end as i64,
-                id: f.id.trim().to_string(),
-                complete: f.complete,
-                src: src.clone(),
-                text: f.text,
-            };
-            match self.write(&e) {
-                Ok(()) => {
-                    match e.kind {
-                        Kind::Message => self.written.0 += 1,
-                        Kind::Text => self.written.1 += 1,
-                    }
-                    if self.date(e.start) == self.day {
-                        *self.own_lines.entry(to_line(&e)).or_insert(0) += 1;
-                        let sel = self.selected;
-                        let pos = self.entries.partition_point(|o| o.start <= e.start);
-                        self.entries.insert(pos, e);
-                        if let Some(s) = sel
-                            && s >= pos
-                        {
-                            self.selected = Some(s + 1);
-                        }
-                    }
-                }
-                Err(err) => self.error = Some(err),
-            }
+            self.take_entry(entry_of(f, src.clone()));
         }
         if self.follow {
             self.last();
+        }
+    }
+
+    /// A closed entry to its day file and, in view, the list.
+    fn take_entry(&mut self, e: Entry) {
+        match self.write(&e) {
+            Ok(()) => {
+                match e.kind {
+                    Kind::Message => self.written.0 += 1,
+                    Kind::Text => self.written.1 += 1,
+                }
+                if self.date(e.start) == self.day {
+                    *self.own_lines.entry(to_line(&e)).or_insert(0) += 1;
+                    let sel = self.selected;
+                    let pos = self.entries.partition_point(|o| o.start <= e.start);
+                    self.entries.insert(pos, e);
+                    if let Some(s) = sel
+                        && s >= pos
+                    {
+                        self.selected = Some(s + 1);
+                    }
+                }
+            }
+            Err(err) => self.error = Some(err),
         }
     }
 
@@ -845,6 +926,38 @@ mod tests {
 
     const IDLE: &str = "RYRYRYRYRYRYRYRYRYRYRYRYRYRYRYRY\nCQ CQ CQ DE DDK2 DDH7 DDK9\nFREQUENCIES   4583 KHZ   7646 KHZ   10100.8 KHZ\n";
     const MSG: &str = "ZCZC 388\nFQEW77 EDZW 300600\n\nWEATHER AND SEA BULLETIN WESTERN EUROPEAN SEA\nMO 30. 12Z: S-SW 7 9 5 M RAIN //\nNNNN\n";
+
+    #[test]
+    fn the_live_text_is_saved_on_request_and_what_a_crash_left_is_taken_in() {
+        let dir = tmp("held");
+        let mut l = Log::new(dir.clone(), TimeZone::UTC, T0 as i64);
+        let t = feed(&mut l, IDLE, T0);
+        assert!(l.row(0).unwrap().open);
+        assert_eq!(l.save_live(), 1);
+        assert_eq!(l.len(), 1);
+        assert!(!l.row(0).unwrap().open, "closed by hand");
+        // a message open, kept on disk, then the program dies
+        feed(
+            &mut l,
+            "ZCZC 388\nFQEW77 EDZW 300600\n\nWEATHER AND SEA BULLETIN\n",
+            t + 10.0,
+        );
+        l.follow_disk(T0 as i64 + 40);
+        assert!(dir.join(HELD_FILE).exists());
+        std::mem::forget(l);
+        let mut next = Log::new(dir.clone(), TimeZone::UTC, T0 as i64 + 100);
+        assert_eq!(next.len(), 2);
+        let m = next.row(1).unwrap();
+        assert_eq!(
+            (m.kind, m.id.as_str(), m.complete),
+            (Kind::Message, "388", false)
+        );
+        assert!(!dir.join(HELD_FILE).exists());
+        next.flush();
+        let again = Log::new(dir.clone(), TimeZone::UTC, T0 as i64 + 200);
+        assert_eq!(again.len(), 2, "taken in once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn every_character_goes_to_an_entry_and_back_from_its_file() {

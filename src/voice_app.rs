@@ -214,6 +214,10 @@ impl AppState {
 
     /// A key while the Voice view has the focus; true when taken.
     pub fn voice_key(&mut self, action: Action) -> bool {
+        // WFM with RDS (0.6.7-b): the RDS window's keys first
+        if self.rds_shown() && self.rds_key(action) {
+            return true;
+        }
         match action {
             Action::Left => self.notch_select(-1),
             Action::Right => self.notch_select(1),

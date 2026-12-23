@@ -30,7 +30,7 @@ const QUEUE_BLOCKS: usize = 64;
 #[derive(Debug, Clone)]
 pub struct RecorderSpec {
     pub path: PathBuf,
-    /// 1 = mono audio, 2 = I/Q.
+    /// 1 = mono audio, 2 = I/Q or stereo audio (WFM, 0.6.6-b).
     pub channels: u16,
     pub sample_rate: u32,
     /// Metadata for the ICMT (without `sample_rate`/`part`/`end_time`).
@@ -171,6 +171,22 @@ impl std::fmt::Debug for RecSink {
 }
 
 impl RecSink {
+    /// Queue audio frames in the file's channels (0.6.6-b): L, R in a
+    /// 2-channel file, (L + R) / 2 in a mono one.
+    pub fn push_frames(&self, frames: &[crate::engine::AudioFrame]) {
+        let v = if self.channels == 2 {
+            frames.iter().flatten().copied().collect()
+        } else {
+            crate::engine::mono_of(frames)
+        };
+        self.push(v);
+    }
+
+    /// The file's channels.
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
     /// Queue interleaved samples (never blocks; drops when the queue is full).
     pub fn push(&self, interleaved: Vec<f32>) {
         let frames = (interleaved.len() / self.channels.max(1) as usize) as u64;

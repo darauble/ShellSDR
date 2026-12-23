@@ -26,3 +26,6 @@ The link is not encrypted: across the internet use a VPN or an SSH tunnel.
 
 Licences: ShellSDR is GPL-3.0-or-later (COPYING.txt); Opus (opus.dll) and
 the DejaVu Sans Mono font are under their own licences (licenses folder).
+The Rust crates compiled into the program are listed with their licences in
+licenses\THIRD-PARTY.md, the MinGW-w64 runtime's notices are in
+licenses\mingw-w64-runtime-copyright.txt.

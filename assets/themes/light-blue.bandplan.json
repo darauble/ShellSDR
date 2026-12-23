@@ -1,0 +1,15 @@
+{
+  "name": "Light Blue",
+  "text": "#0B2F8A",
+  "background": "#FFFFFF",
+  "opacity": 100,
+  "other": "#6F8FB8",
+  "types": {
+    "amateur": "#B5179E",
+    "aviation": "#0B7285",
+    "broadcast": "#1F3FBF",
+    "marine": "#2E9BD6",
+    "military": "#7A1FA2",
+    "satellite": "#E0368A"
+  }
+}

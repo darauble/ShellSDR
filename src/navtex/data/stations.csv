@@ -2,6 +2,7 @@ khz,letter,call,name,country,navarea,lat,lon,lang,range_nm,status
 518,T,OST,Oostende Radio,Belgium,I,51.1825,2.8078,English,55,Operational
 518,V,OST,Oostende (Thames),Belgium,I,51.1825,2.8078,English,150,Operational
 518,U,ESA,Tallinn,Estonia,I,59.464,24.357,English,250,Operational
+518,F,ESA,Tallinn,Estonia,I,59.464,24.357,English,250,Operational
 518,A,FRC,Cross Corsen,France,I,48.476,-5.053,English,300,Operational
 518,S,DDH47,Pinneberg,Germany,I,53.675,9.8083,English,250,Operational
 518,R,,Reykjavik Radio (Saudanes),Iceland,I,66.1862,-18.952,English,450,Operational
@@ -34,6 +35,7 @@ khz,letter,call,name,country,navarea,lat,lon,lang,range_nm,status
 518,R,,Baku (Chilov),Azerbaijan,III,40.3272,50.6122,English,200,Operational
 518,J,LZW,Varna Radio,Bulgaria,III,43.0668,27.7865,English,350,Operational
 518,Q,9AS,Split (Hvar Is),Croatia,III,43.1757,16.423,English,200,Operational
+490,F,9AS,Split (Hvar Is),Croatia,III,43.1757,16.423,Croatian,200,Operational
 518,M,,Cyprus Radio,Cyprus,III,34.738,32.6587,English,200,Operational
 518,N,SUH,Alexandria,Egypt,III,31.2,29.8667,English,350,Operational
 518,W,FRL,CROSS La Garde,France,III,43.1043,5.9915,English,250,Operational

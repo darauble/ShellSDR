@@ -31,7 +31,7 @@ fn words(parts: &[&str]) -> String {
 
 impl AppState {
     /// The decoders with something heard, each with its newest messages
-    /// first: DSC, HFDL, NAVTEX, RTTY, ALE.
+    /// first: DSC, HFDL, NAVTEX, RTTY, ALE, WSJT.
     pub fn recent(&self) -> Vec<(&'static str, Vec<Recent>)> {
         let mut out = Vec::new();
         let mut put = |cat: &'static str, v: Vec<Recent>| {
@@ -159,6 +159,27 @@ impl AppState {
                     .collect(),
             );
         }
+        if let Some(s) = &self.wsjt {
+            put(
+                "WSJT",
+                newest(s.recent().iter(), RECENT)
+                    .into_iter()
+                    .map(|r| {
+                        let km = r.km.map(|k| format!("{k:.0} km")).unwrap_or_default();
+                        Recent {
+                            utc: r.utc,
+                            khz: r.dial_hz / 1e3,
+                            text: words(&[
+                                r.sub.name(),
+                                &r.text,
+                                &format!("{:+.0} dB", r.snr_db),
+                                &km,
+                            ]),
+                        }
+                    })
+                    .collect(),
+            );
+        }
         out
     }
 }
@@ -225,6 +246,36 @@ mod tests {
             .collect();
         assert!(screen.contains("Last heard"), "{screen}");
         assert!(screen.contains("SOUND PLA (HFGCS)"), "{screen}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_last_wsjt_decodes_reach_the_report_and_the_status_page() {
+        use crate::wsjt::dials::Sub;
+        use crate::wsjt::service::tests::{done, live};
+        use crate::wsjt::service::{Prefs, WsjtService};
+        let d = std::env::temp_dir().join(format!("shellsdr-recent-wsjt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let now = 1_800_000_015;
+        let mut w = WsjtService::new(
+            d.clone(),
+            crate::dsc::time::TimeZone::UTC,
+            None,
+            Prefs::default(),
+            now,
+        );
+        let texts: Vec<String> = (0..6).map(|i| format!("CQ DL{i}ABC JO62")).collect();
+        let msgs: Vec<(&str, f32)> = texts.iter().map(|t| (t.as_str(), 0.1)).collect();
+        w.accept(&done(Sub::Ft8, now, &msgs), &live(), 0);
+        let mut s = AppState::with_mock_source();
+        s.wsjt = Some(w);
+        let r = s.recent();
+        let (cat, items) = &r[0];
+        assert_eq!((*cat, items.len()), ("WSJT", RECENT));
+        assert_eq!(items[0].text, "FT8 CQ DL5ABC JO62 -10 dB", "newest first");
+        assert_eq!(items[0].khz, 14_074.0);
+        let v = s.status_snapshot();
+        assert_eq!(v["recent"][0]["cat"], "WSJT");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

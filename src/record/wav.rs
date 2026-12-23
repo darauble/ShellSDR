@@ -142,6 +142,9 @@ pub struct WavInfo {
     pub data_bytes: u64,
     /// ICMT `key=value` pairs (empty when absent).
     pub comment: Vec<(String, String)>,
+    /// The center frequency in SDR#'s `auxi` chunk (two SYSTEMTIMEs, then
+    /// the center as u32 Hz), when there and not 0 (0.6.14-b).
+    pub auxi_center_hz: Option<u64>,
 }
 
 impl WavInfo {
@@ -175,6 +178,7 @@ pub fn read_info<R: Read + Seek>(mut r: R) -> io::Result<WavInfo> {
     let mut fmt: Option<(u16, u16, u32, u16)> = None;
     let mut data: Option<(u64, u64)> = None;
     let mut comment = Vec::new();
+    let mut auxi_center_hz = None;
     while pos + 8 <= file_len {
         r.seek(SeekFrom::Start(pos))?;
         let mut ch = [0u8; 8];
@@ -199,6 +203,12 @@ pub fn read_info<R: Read + Seek>(mut r: R) -> io::Result<WavInfo> {
                     len = file_len - body;
                 }
                 data = Some((body, len));
+            }
+            b"auxi" if len >= 36 && body + 36 <= file_len => {
+                let mut a = [0u8; 36];
+                r.read_exact(&mut a)?;
+                let hz = read_u32(&a[32..]);
+                auxi_center_hz = (hz > 0).then_some(u64::from(hz));
             }
             b"LIST" => {
                 let mut b = vec![0u8; len.min(file_len - body) as usize];
@@ -231,6 +241,7 @@ pub fn read_info<R: Read + Seek>(mut r: R) -> io::Result<WavInfo> {
         data_offset,
         data_bytes,
         comment,
+        auxi_center_hz,
     })
 }
 

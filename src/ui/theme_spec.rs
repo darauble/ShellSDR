@@ -59,11 +59,29 @@ fn color(field: &str, s: &str) -> Result<Color, ThemeParseError> {
         })
 }
 
+fn default_ui_background() -> String {
+    "default".into()
+}
+
+/// The application background: a hex color, or `default` (also `none`,
+/// `transparent`) for the terminal's own background, which shows through when
+/// the terminal emulator itself is transparent.
+fn background(s: &str) -> Result<Color, ThemeParseError> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "default" | "none" | "transparent" | "" => Ok(Color::Reset),
+        _ => color("background", s),
+    }
+}
+
 /// Serde form of a theme file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThemeSpec {
     /// Human-readable name shown in the theme selector.
     pub name: String,
+    /// The background of the whole application. Optional: the terminal's own
+    /// when absent.
+    #[serde(default = "default_ui_background")]
+    pub background: String,
     pub text: String,
     pub dim: String,
     pub accent: String,
@@ -129,6 +147,7 @@ impl ThemeSpec {
         };
         Ok(Theme {
             name: self.name.clone(),
+            background: background(&self.background)?,
             text: color("text", &self.text)?,
             dim: color("dim", &self.dim)?,
             accent: color("accent", &self.accent)?,
@@ -238,6 +257,37 @@ impl BandplanSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_defaults_to_the_terminals_and_can_be_set() {
+        let base = |extra: &str| {
+            format!(
+                r##"{{"name": "T", {extra} "text": "#000000", "dim": "#404040", "accent": "#0000FF",
+                "border": "#404040", "border_focused": "#0000FF", "field_idle": "#404040",
+                "field_selected": "#000000", "editing_fg": "#FFFFFF", "editing_bg": "#0000FF",
+                "off_note": "#808080"}}"##
+            )
+        };
+        let t = ThemeSpec::from_json(&base("")).unwrap().to_theme().unwrap();
+        assert_eq!(t.background, Color::Reset, "the terminal's when not set");
+        let t = ThemeSpec::from_json(&base(r##""background": "#000000","##))
+            .unwrap()
+            .to_theme()
+            .unwrap();
+        assert_eq!(t.background, Color::Rgb(0, 0, 0));
+        let t = ThemeSpec::from_json(&base(r##""background": "#FFFFFF","##))
+            .unwrap()
+            .to_theme()
+            .unwrap();
+        assert_eq!(t.background, Color::Rgb(255, 255, 255));
+        let t = ThemeSpec::from_json(&base(r##""background": "transparent","##))
+            .unwrap()
+            .to_theme()
+            .unwrap();
+        assert_eq!(t.background, Color::Reset, "the terminal's own");
+        let bad = ThemeSpec::from_json(&base(r##""background": "white","##)).unwrap();
+        assert!(bad.to_theme().is_err());
+    }
 
     #[test]
     fn parses_hex_with_and_without_hash() {

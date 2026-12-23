@@ -1,6 +1,6 @@
 [package]
 name = "shellsdr"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 description = "A terminal (TUI) SDR receiver and recorder, optimized for Raspberry Pi"
 license = "GPL-3.0-or-later"
@@ -14,11 +14,17 @@ ratatui = "0.29"
 crossterm = { version = "0.28", features = ["serde"] }
 num-complex = "0.4"
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# The plugin interface (spec 47): the C ABI types and the SDK.
+shellsdr-plugin = { path = "plugin-sdk" }
 soapysdr = { version = "0.5", features = ["log"], optional = true }
 log = "0.4"
 cpal = "0.15"
 crossbeam-channel = "0.5.17"
 rustfft = "6"
+# The WSJT type's decoders (spec 71): FT8, FT4, WSPR in pure Rust. GPL-3.0-only
+# (accepted 2026-12-18: binaries with it are GPL-3.0). No `parallel`: the
+# type's own decode worker decides the threads (71.5).
+mfsk-core = { version = "0.18.0", default-features = false, features = ["std", "fft-rustfft", "ft8", "ft4", "wspr", "fst4", "fst4w", "jt9", "jt65", "q65", "msk144"] }
 libc = "0.2"
 libloading = "0.8"
 jiff = "0.2"
@@ -28,6 +34,16 @@ flate2 = "1"
 # The egui viewer (`--gui`, 0.4.1): optional, so the Pi build has no GUI.
 resvg = { version = "0.50", optional = true, default-features = false }
 eframe = { version = "0.37", optional = true, default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+nnnoiseless = { version = "0.5", default-features = false }
+realfft = "3"
+
+# DeepFilterNet's library from its repository (the crates.io release
+# predates its tract runtime and built-in model), pinned.
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", rev = "7b14b895fe7fc42cab72b4a4c1e49c982bd6404b", default-features = false, features = ["tract", "default-model"], optional = true }
+ndarray = { version = "0.15", optional = true }
+# Held at the version DeepFilterNet's lock file has: later 0.21 releases
+# moved to ndarray 0.16, which its code does not build with.
+tract-core = { version = "=0.21.4", optional = true }
 
 [features]
 # SoapySDR devices (the Linux builds); off in the Windows network client.
@@ -35,6 +51,9 @@ default = ["soapy"]
 soapy = ["dep:soapysdr"]
 # `shellsdr --gui`: a window into a sharing ShellSDR (egui).
 gui = ["dep:eframe", "dep:resvg"]
+# Audio NR `DFN3`: DeepFilterNet3 through tract, its model built in (about
+# 8 MB; spec 72.10). Off by default: a large build, too heavy for a Pi 3.
+dfn3 = ["dep:deep_filter", "dep:ndarray", "dep:tract-core"]
 
 # Windows: the client's window draws with Direct3D through wgpu (spec 56).
 [target.'cfg(windows)'.dependencies]
@@ -77,6 +96,13 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The WSJT decoders take seconds a slot unoptimized: tests decode real slots.
+[profile.dev.package.mfsk-core]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

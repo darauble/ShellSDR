@@ -12,8 +12,7 @@ use super::{
     VfoType,
 };
 use crate::dsc::decoder::{Decoder, demod::MIN_IQ_RATE};
-use crate::dsp::channelizer::Channelizer;
-use crate::dsp::nco::Nco;
+use crate::vfo::front::{self, Conditioning, Front, FrontSpec};
 
 /// The settings key of the message folder (the only schema field).
 pub const MESSAGE_DIR: &str = "message_dir";
@@ -52,9 +51,9 @@ impl VfoType for DscType {
     fn schema(&self, _: &Settings) -> Schema {
         serde_json::from_value(json!({
             "vfo_type": DSC,
-            "fields": [
-                {"key": MESSAGE_DIR, "label": "Messages", "kind": "path", "default": ""}
-            ]
+            "fields": front::with_fields(vec![
+                json!({"key": MESSAGE_DIR, "label": "Messages", "kind": "path", "default": ""})
+            ])
         }))
         .expect("dsc schema is valid")
     }
@@ -73,8 +72,9 @@ impl VfoType for DscType {
         true
     }
 
-    fn dsp_settings(&self, _: &Settings) -> Settings {
-        Settings::new()
+    fn dsp_settings(&self, settings: &Settings) -> Settings {
+        // only the conditioning, taken live: a call being read goes on
+        front::keys_of(settings)
     }
 
     fn native_token(&self) -> &'static str {
@@ -103,25 +103,25 @@ impl VfoType for DscType {
 
     fn build_processor(
         &self,
-        _: &Settings,
+        settings: &Settings,
         source_rate_hz: f64,
         offset_hz: f64,
     ) -> Box<dyn VfoProcessor> {
-        Box::new(DscProcessor::new(source_rate_hz, offset_hz))
+        let mut p = DscProcessor::new(source_rate_hz, offset_hz);
+        p.set_conditioning(&Conditioning::for_decoder(settings));
+        Box::new(p)
     }
 }
 
 /// The DSC DSP: NCO -> channelizer -> AGC -> decoder.
 pub struct DscProcessor {
-    nco: Nco,
-    chan: Channelizer,
+    front: Front,
     rate: f64,
     decoder: Decoder,
     /// Mean channel power (slow), None before the first block.
     power: Option<f64>,
     /// Channel samples fed to the decoder so far.
     fed: u64,
-    last_chan: Vec<Complex32>,
     found: Vec<DataItem>,
 }
 
@@ -129,16 +129,19 @@ impl DscProcessor {
     /// For wideband IQ at `source_rate` with the DSC frequency `offset` Hz
     /// from its centre.
     pub fn new(source_rate: f64, offset: f64) -> Self {
-        let chan = Channelizer::new(source_rate, MIN_IQ_RATE);
-        let rate = chan.out_rate();
+        let front = Front::new(FrontSpec {
+            source_rate_hz: source_rate,
+            center_hz: offset,
+            rate_hz: MIN_IQ_RATE,
+            dial_offset_hz: 0.0,
+        });
+        let rate = front.rate();
         Self {
-            nco: Nco::new(-offset, source_rate),
-            chan,
+            front,
             rate,
             decoder: Decoder::new_iq(rate),
             power: None,
             fed: 0,
-            last_chan: Vec::new(),
             found: Vec::new(),
         }
     }
@@ -146,6 +149,11 @@ impl DscProcessor {
     /// The channel rate the decoder runs at.
     pub fn channel_rate(&self) -> f64 {
         self.rate
+    }
+
+    /// The host's conditioning of the channel (spec 72.7), live.
+    pub fn set_conditioning(&mut self, c: &Conditioning) {
+        self.front.set_conditioning(c);
     }
 
     fn push_call(
@@ -163,9 +171,7 @@ impl DscProcessor {
 
 impl VfoProcessor for DscProcessor {
     fn process(&mut self, wideband: &[Complex32]) -> Vec<f32> {
-        let mut x = wideband.to_vec();
-        self.nco.mix(&mut x);
-        let y = self.chan.process(&x);
+        let y = self.front.process(wideband);
         if y.is_empty() {
             return Vec::new();
         }
@@ -186,17 +192,23 @@ impl VfoProcessor for DscProcessor {
         let (fed, rate, found) = (self.fed, self.rate, &mut self.found);
         self.decoder
             .feed_iq(&z, &mut |c| Self::push_call(found, c, fed, rate));
-        self.last_chan = y;
         Vec::new()
     }
 
     fn channel_iq(&self) -> (&[Complex32], f64) {
-        (&self.last_chan, self.rate)
+        (self.front.last_channel(), self.rate)
+    }
+
+    /// The conditioning is taken live (the decoder goes on).
+    fn update_settings(&mut self, settings: &Settings) -> bool {
+        self.set_conditioning(&Conditioning::for_decoder(settings));
+        true
     }
 
     fn meters(&self) -> ProcessorMeters {
         let p = self.power.unwrap_or(0.0);
         ProcessorMeters {
+            pilot: None,
             level_db: if p > 0.0 {
                 (10.0 * p.log10()) as f32
             } else {
@@ -346,6 +358,16 @@ mod tests {
         assert_eq!(s["api_key"], "k", "Tools settings are kept");
         assert_eq!(s[MESSAGE_DIR], "");
         assert!(t.dsp_settings(&s).is_empty());
+        let keys: Vec<String> = t.schema(&s).fields.iter().map(|f| f.key.clone()).collect();
+        assert_eq!(keys, ["message_dir", "nb", "nb_level"]);
+        s.insert("nb".into(), Value::from(true));
+        assert_eq!(
+            t.dsp_settings(&s).len(),
+            1,
+            "only the conditioning, taken live"
+        );
+        let mut p = DscProcessor::new(48_000.0, 0.0);
+        assert!(p.update_settings(&s));
         assert!(t.native_always_on());
         assert_eq!(t.native_output(), NativeOutput::Data);
         assert_eq!(t.min_baseband_rate(&s), 8000.0);

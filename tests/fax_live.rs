@@ -223,7 +223,7 @@ fn a_synthetic_fax_is_aligned_straightened_saved_and_recorded() {
         .find(|f| png_height(f) as i32 >= fax.lines - 2)
         .unwrap_or_else(|| panic!("no file with the whole fax: {files:?}"));
     assert!(
-        fax_file.to_string_lossy().contains("3855000Hz-fax"),
+        fax_file.to_string_lossy().contains("3855kHz-fax"),
         "{}",
         fax_file.display()
     );

@@ -198,6 +198,11 @@ pub struct Job {
     /// A Record job's recordings folder (0.5.4-b, spec 57); empty: the
     /// folder of the VFO's type (`Dir:`). Older files lack it: empty.
     pub rec_dir: String,
+    /// The group it belongs to (0.6.5-b, spec 64): its window, repeat and
+    /// Then are the group's (the window and repeat kept as copies). Older
+    /// files lack it: none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<u64>,
 }
 
 impl Default for Job {
@@ -219,6 +224,7 @@ impl Default for Job {
             center: true,
             center_hz: None,
             rec_dir: String::new(),
+            group: None,
         }
     }
 }

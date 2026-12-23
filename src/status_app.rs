@@ -208,7 +208,7 @@ impl AppState {
             .collect();
         json!({
             "name": t.name,
-            "bg": "#101010",
+            "bg": color_hex(t.background).unwrap_or_else(|| "#101010".into()),
             "ui": {
                 "text": color_hex(t.text),
                 "dim": color_hex(t.dim),
@@ -328,10 +328,17 @@ impl AppState {
                         .map(|(_, m)| *m)
                 };
                 let mode = if v.vfo_type == crate::vfo::types::VOICE {
-                    v.mode.label()
+                    v.mode.label().to_string()
+                } else if let Some(t) = v
+                    .type_def()
+                    .filter(|_| crate::vfo::types::plugin::lookup(&v.vfo_type).is_some())
+                {
+                    // a plugin type's own label (0.6.3-b)
+                    t.mode_label(&v.type_settings())
                 } else {
-                    ""
+                    String::new()
                 };
+                let rds = self.rds_of(i);
                 json!({
                     "n": i + 1,
                     "name": v.name,
@@ -345,6 +352,9 @@ impl AppState {
                     "in_span": (v.frequency_hz as f64 - center).abs() <= span / 2.0,
                     "level": meter.map(|m| m.level),
                     "decoding": meter.map(|m| m.decoding),
+                    // a WFM station's RDS (0.6.7-b)
+                    "ps": rds.as_ref().map(|r| r.0.clone()),
+                    "song": rds.and_then(|r| r.1).map(|(a, t)| format!("{a} — {t}")),
                 })
             })
             .collect();
@@ -370,7 +380,9 @@ impl AppState {
                     .then(|| w.occurrence_at(now_u).map(|st| w.end_of(st)))
                     .flatten()
                     .filter(|_| j.records());
-                let next = (s.scheduler.enabled && j.enabled)
+                // a switched-off group keeps its jobs off (spec 64)
+                let on = s.scheduler.fires(j) || (j.enabled && !j.can_fire());
+                let next = (s.scheduler.enabled && on)
                     .then(|| w.next_start_after(now_u))
                     .flatten();
                 let mut today = Vec::new();
@@ -398,7 +410,8 @@ impl AppState {
                     "kind": j.kind_label(),
                     "khz": j.tuning.frequency_hz as f64 / 1e3,
                     "type": j.tuning.vfo_type,
-                    "enabled": j.enabled,
+                    "enabled": on,
+                    "group": crate::schedule::group::group_of(j, &s.scheduler.groups).map(|g| g.name.clone()),
                     "repeat": j.repeat.label(),
                     "window": j.time_label(&shown),
                     "days": shown.days_label(),

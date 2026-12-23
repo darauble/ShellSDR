@@ -1,0 +1,26 @@
+[package]
+name = "nr-bench"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "SPECIFICATION 72.7: the noise blanker, IF logMMSE (each Voice channel rate) and the audio NRs (72.9, 72.10) cost, for the Pi 3"
+publish = false
+
+# Standalone, not part of ShellSDR's build: ShellSDR's own files.
+[workspace]
+
+[dependencies]
+num-complex = "0.4"
+rustfft = "6"
+nnnoiseless = { version = "0.5", default-features = false }
+realfft = "3"
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", rev = "7b14b895fe7fc42cab72b4a4c1e49c982bd6404b", default-features = false, features = ["tract", "default-model"], optional = true }
+ndarray = { version = "0.15", optional = true }
+tract-core = { version = "=0.21.4", optional = true }
+
+[features]
+dfn3 = ["dep:deep_filter", "dep:ndarray", "dep:tract-core"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -38,10 +38,30 @@ impl AppState {
         self.nav.focus = Focus::WorkArea;
     }
 
-    /// `o`: open the focused module's page, if it has one.
+    /// `o`: open the focused module's page, if it has one; on a VFO block,
+    /// the active VFO's view (0.6.11-b): the Work Area's VFO tab, focused
+    /// when the view takes keys.
     pub fn open_focused_page(&mut self) {
+        if self.nav.focus == Focus::Radio {
+            return self.open_vfo_view();
+        }
         if let Some(o) = WorkOwner::of_focus(self.nav.focus) {
             self.open_page(o);
+        }
+    }
+
+    /// The active VFO's view in the Work Area (`o` on a VFO block).
+    pub fn open_vfo_view(&mut self) {
+        if self.work_owner != WorkOwner::Vfo {
+            self.close_page();
+        }
+        self.select_work_tab(crate::config::WorkAreaTab::Vfo);
+        self.set_work_slot_visible(true);
+        let takes_keys = self.work_area_view_shown();
+        self.nav.set_work_area(takes_keys);
+        if takes_keys {
+            self.nav.focus = Focus::WorkArea;
+            self.focus_seen = Focus::WorkArea;
         }
     }
 
@@ -120,7 +140,7 @@ impl AppState {
                 self.schedule_request(req);
             }
             Action::Home | Action::End if m.page_field() == PageField::Table => {
-                let n = m.jobs().len();
+                let n = m.rows().len();
                 if n > 0 {
                     m.click_page_row(if action == Action::Home { 0 } else { n - 1 });
                 }
@@ -132,6 +152,38 @@ impl AppState {
             _ => return false,
         }
         true
+    }
+
+    /// Alt+Up / Alt+Down (spec 64): in the group editor the selected job,
+    /// on the Schedule page the selected job of a group, one place up /
+    /// down in its group. Whether the key was taken.
+    pub fn schedule_page_order(&mut self, action: crate::ui::run::Action) -> bool {
+        use crate::schedule::group_editor::GroupField;
+        use crate::schedule::module::{PageField, SchedRow};
+        use crate::ui::run::Action;
+        let dir = if action == Action::AltUp { -1 } else { 1 };
+        if self.help.is_some() || self.popup_open() || self.prompt.is_some() {
+            return false;
+        }
+        if let Some(ed) = &mut self.sched_group_editor {
+            if ed.field() == GroupField::Jobs {
+                ed.move_job(dir);
+            }
+            return true;
+        }
+        if self.sched_editor.is_some()
+            || !self.page_shown()
+            || self.work_owner != WorkOwner::Schedule
+            || self.nav.focus != crate::ui::nav::Focus::WorkArea
+            || self.schedule.page_field() != PageField::Table
+        {
+            return false;
+        }
+        if matches!(self.schedule.selected_row(), Some(SchedRow::Job(_, true))) {
+            self.schedule.move_in_group(dir);
+            return true;
+        }
+        false
     }
 
     /// The Bookmarks page's keys (spec 19.4).
@@ -192,7 +244,7 @@ impl AppState {
                 self.toggle_help();
                 return;
             }
-            2 => SchedRequest::Add,
+            2 => m.add_request(),
             3 => m.edit_request(),
             4 => m.copy_request(),
             5 => {
@@ -200,7 +252,9 @@ impl AppState {
                 return;
             }
             6 => m.move_request(),
+            7 => SchedRequest::AddGroup,
             8 => m.remove_request(),
+            9 => return self.schedule_run_now(),
             _ => return,
         };
         self.schedule_request(req);
@@ -345,5 +399,26 @@ mod tests {
         assert!(!s.schedule.jobs()[0].enabled, "F5 switches it off");
         apply_action(&mut s, Action::FKey(5));
         assert!(s.schedule.jobs()[0].enabled, "and on");
+    }
+
+    #[test]
+    fn o_on_a_vfo_block_opens_its_view() {
+        let mut s = AppState::with_mock_source();
+        s.radio.set_mode(crate::vfo::model::Mode::Wfm);
+        s.select_work_tab(crate::config::WorkAreaTab::Spectrum);
+        s.nav.focus = Focus::Radio;
+        s.focus_seen = Focus::Radio;
+        s.open_focused_page();
+        assert!(s.vfo_view_visible, "the VFO's view is shown");
+        assert_eq!(s.nav.focus, Focus::WorkArea, "and takes the keys");
+        // from a module's page too: the page gives way
+        s.nav.focus = Focus::Bookmarks;
+        s.open_focused_page();
+        assert!(s.page_shown());
+        s.nav.focus = Focus::Radio;
+        s.focus_seen = Focus::Radio;
+        s.open_focused_page();
+        assert!(!s.page_shown() && s.vfo_view_visible);
+        assert_eq!(s.nav.focus, Focus::WorkArea);
     }
 }

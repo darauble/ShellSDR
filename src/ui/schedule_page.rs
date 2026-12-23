@@ -1,7 +1,9 @@
 //! The Schedule Manager page in the Work Area (spec 19.5): the switches,
 //! the job table with every column, the selected job in full or the editor
 //! in its place, and the function keys. Narrow (Split): the table keeps
-//! Start, End, Action, Bookmark and State.
+//! Start, End, Action, Bookmark and State. Groups (0.6.5-b, spec 64): a
+//! group row (▶ / ▼, its time, days, repeat, kinds, name) with its jobs
+//! indented under it, their times blank (the group's).
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -11,7 +13,7 @@ use ratatui::widgets::Paragraph;
 
 use crate::app::AppState;
 use crate::schedule::job::{Job, JobAction};
-use crate::schedule::module::{PageField, SchedListButton, SchedSetting};
+use crate::schedule::module::{PageField, SchedListButton, SchedRow, SchedSetting};
 use crate::schedule::planner::JobState;
 use crate::ui::bookmark_page::{fit, grouped_hz};
 use crate::ui::bookmark_view::khz_label;
@@ -21,14 +23,16 @@ use crate::ui::render::{Tagged, record_spans, untag};
 use crate::ui::theme::Theme;
 
 /// The page's function keys (spec 19.5).
-pub const FKEYS: [(u8, &str); 7] = [
+pub const FKEYS: [(u8, &str); 9] = [
     (1, "Help"),
     (2, "Add"),
     (3, "Edit"),
     (4, "Copy"),
     (5, "On/Off"),
     (6, "Move"),
+    (7, "Group"),
     (8, "Delete"),
+    (9, "RunNow"),
 ];
 
 /// Width of the lists column on a wide page.
@@ -182,7 +186,13 @@ pub fn render_schedule_page(
     let editor_h = state
         .sched_editor
         .as_ref()
-        .map(|_| crate::ui::schedule_view::editor_height());
+        .map(|_| crate::ui::schedule_view::editor_height())
+        .or_else(|| {
+            state
+                .sched_group_editor
+                .as_ref()
+                .map(crate::ui::schedule_view::group_editor_height)
+        });
     let body_h = area.height - 2; // the settings row and the F-keys
     let lower_h = editor_h
         .unwrap_or(DETAIL_ROWS + timeline_lanes(state).len().min(MAX_LANES) as u16 - 1)
@@ -214,6 +224,17 @@ pub fn render_schedule_page(
         );
         return;
     }
+    if let Some(ed) = &state.sched_group_editor {
+        let fits = below.height >= crate::ui::schedule_view::group_editor_height(ed);
+        crate::ui::schedule_view::render_group_editor(
+            ed,
+            if fits { below } else { area },
+            theme,
+            frame.buffer_mut(),
+            hits,
+        );
+        return;
+    }
     // The day timeline above the details (spec 19.5): the hours, a lane per
     // VFO.
     let rows = 1 + timeline_lanes(state).len().min(MAX_LANES) as u16;
@@ -225,8 +246,13 @@ pub fn render_schedule_page(
         below.width,
         below.height.saturating_sub(tl.height + 1),
     );
-    let Some(i) = m.cursor() else {
-        return;
+    let i = match m.selected_row() {
+        Some(SchedRow::Job(i, _)) => i,
+        Some(SchedRow::Group(id)) => {
+            render_group_details(frame, below, state, id, theme);
+            return;
+        }
+        None => return,
     };
     let job = &m.jobs()[i];
     let t = job.resolve_tuning(&state.bookmarks.store);
@@ -274,11 +300,15 @@ pub fn render_schedule_page(
             ),
         )
     };
+    let in_group = match m.group(job.group.unwrap_or_default()) {
+        Some(g) if job.group.is_some() => format!("Group: {} (its times)   ", g.name),
+        _ => String::new(),
+    };
     let lines = vec![
         Line::from(Span::styled(head, theme.text_style())),
         Line::from(Span::styled(
             format!(
-                "{bookmark}Repeat: {}{}{}",
+                "{in_group}{bookmark}Repeat: {}{}{}",
                 job.repeat.label(),
                 if job.mute { "   Mutes the VFO" } else { "" },
                 state.sched_then_label(i),
@@ -309,6 +339,83 @@ pub fn render_schedule_page(
         )),
     ];
     frame.render_widget(Paragraph::new(lines), below);
+}
+
+/// The selected group in full (spec 64): its time and days, its jobs in
+/// order, its Then, its state, the keys.
+fn render_group_details(frame: &mut Frame, area: Rect, state: &AppState, id: u64, theme: &Theme) {
+    let m = &state.schedule;
+    let Some(g) = m.group(id) else {
+        return;
+    };
+    let shown = if m.local_time {
+        g.window.shifted(state.utc_offset_min)
+    } else {
+        g.window
+    };
+    let zone = if m.local_time { "local" } else { "UTC" };
+    let days = match shown.days_label() {
+        d if d.is_empty() => "every day".to_string(),
+        d => d,
+    };
+    let members = m.members(id);
+    let order: Vec<String> = members
+        .iter()
+        .enumerate()
+        .map(|(n, i)| {
+            let j = &m.jobs()[*i];
+            format!(
+                "{} {} {} on {}",
+                n + 1,
+                j.kind_label(),
+                j.name(),
+                state.sched_job_vfo_label(j)
+            )
+        })
+        .collect();
+    let end = if g.has_end {
+        String::new()
+    } else {
+        " (no end)".to_string()
+    };
+    let lines = vec![
+        Line::from(Span::styled(
+            format!(
+                "Group {}: {days} {}{end} {zone}, {} {}",
+                g.name,
+                g.time_label(&shown),
+                members.len(),
+                if members.len() == 1 { "job" } else { "jobs" },
+            ),
+            theme.text_style(),
+        )),
+        Line::from(Span::styled(
+            format!(
+                "Repeat: {}{}{}",
+                g.repeat.label(),
+                if g.enabled { "" } else { "   Switched off" },
+                state.sched_group_then_label(id)
+            ),
+            theme.dim_style(),
+        )),
+        Line::from(Span::styled(
+            if order.is_empty() {
+                "Order: (no jobs: F2 adds one)".to_string()
+            } else {
+                format!("Order: {}", order.join("; "))
+            },
+            theme.dim_style(),
+        )),
+        Line::from(Span::styled(
+            format!("State: {}", state.sched_group_status(id)),
+            theme.dim_style(),
+        )),
+        Line::from(Span::styled(
+            "ENTER folds   F3 edits the group   Alt+↑↓ on a job: its place in the group",
+            theme.dim_style(),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 /// `VFO: 2 DSC 8M   Center: 8 650 000 Hz` (spec 37.7).
@@ -380,7 +487,8 @@ enum Cell {
 /// selected job's apart), Tune job starts.
 fn timeline_cells(
     jobs: &[Job],
-    selected: Option<usize>,
+    groups: &[crate::schedule::group::Group],
+    selected: &[usize],
     start: u64,
     cols: usize,
     lane: Option<&str>,
@@ -393,12 +501,12 @@ fn timeline_cells(
             let mid = (a + b) / 2;
             let mut cell = Cell::Free;
             for (i, j) in jobs.iter().enumerate() {
-                if !j.can_fire() || lane.is_some_and(|l| j.vfo != l) {
+                if !crate::schedule::group::fires(j, groups) || lane.is_some_and(|l| j.vfo != l) {
                     continue;
                 }
                 if j.records() {
                     if j.window.occurrence_at(mid).is_some() {
-                        if selected == Some(i) {
+                        if selected.contains(&i) {
                             return Cell::Selected;
                         }
                         cell = Cell::Record;
@@ -462,9 +570,16 @@ fn render_timeline(frame: &mut Frame, area: Rect, state: &AppState, theme: &Them
         if y >= area.y + area.height {
             break;
         }
+        // The selected job, or all of the selected group's (spec 64).
+        let selected: Vec<usize> = match m.selected_row() {
+            Some(SchedRow::Job(i, _)) => vec![i],
+            Some(SchedRow::Group(id)) => m.members(id),
+            None => Vec::new(),
+        };
         let cells = timeline_cells(
             m.jobs(),
-            m.cursor(),
+            m.groups(),
+            &selected,
             start,
             cols,
             lane.as_ref().map(|(_, name)| name.as_str()),
@@ -616,7 +731,8 @@ fn render_table(
     );
     let jobs = m.jobs();
     let rows = (area.height - 1) as usize;
-    if jobs.is_empty() {
+    let all_rows = m.rows();
+    if all_rows.is_empty() {
         draw_row(
             frame,
             Rect::new(area.x, area.y + 1, area.width, 1),
@@ -628,8 +744,24 @@ fn render_table(
     let cursor = m.cursor();
     let first = cursor.map_or(0, |c| (c + 1).saturating_sub(rows));
     let inp = state.sched_inputs();
-    for (n, (i, job)) in jobs.iter().enumerate().skip(first).take(rows).enumerate() {
-        let sel = cursor == Some(i);
+    for (n, (row_i, row)) in all_rows
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(rows)
+        .enumerate()
+    {
+        let sel = cursor == Some(row_i);
+        let r = Rect::new(area.x, area.y + 1 + n as u16, area.width, 1);
+        let (i, indent) = match *row {
+            SchedRow::Job(i, g) => (i, g),
+            SchedRow::Group(id) => {
+                let st = sel && focused && m.page_field() == PageField::Table;
+                group_table_row(frame, r, state, id, row_i, sel, st, wide, theme, hits);
+                continue;
+            }
+        };
+        let job = &jobs[i];
         let live = m.viewing_active();
         let running = live && matches!(sched.job_state(i, &inp), JobState::Active { .. });
         let (mark, mut st) = if running {
@@ -649,8 +781,13 @@ fn render_table(
         } else {
             job.window
         };
-        let start = format!("{:04}", win.start);
-        let end = if !job.records() {
+        // A group's job: no time of its own (the group's row has it).
+        let start = if indent {
+            String::new()
+        } else {
+            format!("{:04}", win.start)
+        };
+        let end = if !job.records() || indent {
             String::new()
         } else {
             format!("{:04}", win.end)
@@ -675,6 +812,14 @@ fn render_table(
         let status = state.sched_job_status(i);
         let marker = if sel { '›' } else { ' ' };
         let then = job.after().mark();
+        // Indented under its group: the mark moves right, the (blank) days
+        // or end column gives the room back, so the columns stay.
+        let marker = if indent {
+            format!("{marker}  ")
+        } else {
+            marker.to_string()
+        };
+        let (days_w, end_w) = if indent { (11, 3) } else { (13, 5) };
         let vfo_n = match state.sched_job_vfo(job) {
             Some(n) => format!("{} {}", n + 1, state.radio.vfos()[n].name),
             None if job.is_own() => job.vfo.clone(),
@@ -689,13 +834,14 @@ fn render_table(
         let numbered = || format!("{} {}", vfo_n.split(' ').next().unwrap_or("?"), job.name());
         let text = if wide && cols {
             let days = match win.days_label() {
+                _ if indent => String::new(),
                 d if d.is_empty() => "every day".to_string(),
                 d => d,
             };
             format!(
                 "{marker} {mark} {start:<5} {end:<5} {} {:<7} {:<5} {then} {} {} {:>9} {} {} {status}",
-                fit(&days, 13),
-                job.repeat.label(),
+                fit(&days, days_w),
+                if indent { "" } else { job.repeat.label() },
                 act,
                 fit(&vfo_n, 10),
                 fit(job.name(), 22),
@@ -705,15 +851,17 @@ fn render_table(
             )
         } else if wide {
             let days = win.days_label();
-            let days = if days.is_empty() {
+            let days = if indent {
+                String::new()
+            } else if days.is_empty() {
                 "every day".to_string()
             } else {
                 days
             };
             format!(
                 "{marker} {mark} {start:<5} {end:<5} {} {:<7} {:<5} {then} {} {:>9} {} {status}",
-                fit(&days, 13),
-                job.repeat.label(),
+                fit(&days, days_w),
+                if indent { "" } else { job.repeat.label() },
                 act,
                 fit(
                     &if multi {
@@ -733,20 +881,105 @@ fn render_table(
                 job.name().to_string()
             };
             format!(
-                "{marker} {mark} {start:<5} {end:<5} {act:<5} {then} {} {status}",
+                "{marker} {mark} {start:<5} {:<end_w$} {act:<5} {then} {} {status}",
+                end,
                 fit(&name, 18)
             )
         };
         draw_row(
             frame,
-            Rect::new(area.x, area.y + 1 + n as u16, area.width, 1),
+            r,
             &[(
                 Span::styled(fit(&text, w), st),
-                Some(HitTarget::SchedPageRow(i)),
+                Some(HitTarget::SchedPageRow(row_i)),
             )],
             hits,
         );
     }
+}
+
+/// A group's row in the table: `› ▼ 0600  0700  MoWe  Weekly  RT  ↴ NAVTEX
+/// watch (3 jobs)  State`; its ▶ / ▼ folds it.
+#[allow(clippy::too_many_arguments)]
+fn group_table_row(
+    frame: &mut Frame,
+    r: Rect,
+    state: &AppState,
+    id: u64,
+    row: usize,
+    sel: bool,
+    reversed: bool,
+    wide: bool,
+    theme: &Theme,
+    hits: &mut HitMap,
+) {
+    let m = &state.schedule;
+    let Some(g) = m.group(id) else {
+        return;
+    };
+    let cur = m.scheduler.current_jobs();
+    let members = m.members(id);
+    let running = m.viewing_active() && members.iter().any(|i| cur.contains(&m.jobs()[*i].id));
+    let mut st = if running {
+        Style::default().fg(theme.accent)
+    } else if g.enabled {
+        theme.text_style()
+    } else {
+        theme.dim_style()
+    };
+    if reversed {
+        st = st.add_modifier(Modifier::REVERSED);
+    }
+    let win = if m.local_time {
+        g.window.shifted(state.utc_offset_min)
+    } else {
+        g.window
+    };
+    let start = format!("{:04}", win.start);
+    let end = if g.has_end {
+        format!("{:04}", win.end)
+    } else {
+        String::new()
+    };
+    let then = if g.has_end { g.after.mark() } else { ' ' };
+    let kinds = format!("{}{}", g.kinds(m.jobs()), if g.enabled { "" } else { "-" });
+    let n = members.len();
+    let name = format!("{} ({n} {})", g.name, if n == 1 { "job" } else { "jobs" });
+    let status = state.sched_group_status(id);
+    let marker = if sel { '›' } else { ' ' };
+    let tri = if g.folded { '▶' } else { '▼' };
+    let text = if wide {
+        let days = match win.days_label() {
+            d if d.is_empty() => "every day".to_string(),
+            d => d,
+        };
+        format!(
+            " {start:<5} {end:<5} {} {:<7} {kinds:<5} {then} {} {status}",
+            fit(&days, 13),
+            g.repeat.label(),
+            fit(&name, 33),
+        )
+    } else {
+        format!(
+            " {start:<5} {end:<5} {kinds:<5} {then} {} {status}",
+            fit(&name, 18)
+        )
+    };
+    let w = r.width as usize;
+    let row_t = Some(HitTarget::SchedPageRow(row));
+    draw_row(
+        frame,
+        r,
+        &[
+            (Span::styled(format!("{marker} "), st), row_t),
+            (
+                Span::styled(tri.to_string(), st),
+                Some(HitTarget::SchedFold(id)),
+            ),
+            (Span::styled(fit(&text, w.saturating_sub(3)), st), row_t),
+        ],
+        hits,
+    );
 }
 
 /// Draw one tagged row, the whole width a target when it is a job row.
@@ -783,7 +1016,7 @@ mod tests {
             ..rec(3, 1600, 1600)
         };
         let jobs = vec![rec(1, 600, 700), rec(2, 1800, 1830), tune];
-        let c = timeline_cells(&jobs, Some(1), mon, 48, None);
+        let c = timeline_cells(&jobs, &[], &[1], mon, 48, None);
         assert_eq!(c[12], Cell::Record, "06:00-06:30");
         assert_eq!(c[13], Cell::Record);
         assert_eq!(c[14], Cell::Free, "07:00 is the end");

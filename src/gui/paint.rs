@@ -230,16 +230,26 @@ impl Plots {
         }
     }
 
-    /// Paint the overlays (cells to pixels with `origin` and `cell`).
+    /// Paint the overlays (cells to pixels with `origin` and `cell`). A
+    /// plot's background is that of the cells under it (the theme's).
+    #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &mut self,
         ctx: &egui::Context,
         p: &Painter,
         origin: Pos2,
         cell: Vec2,
+        grid: &Grid,
         overlays: &[Overlay],
         pictures: &[std::sync::Arc<Picture>],
     ) {
+        let bg_under = |r: &[u16; 4]| {
+            let i = r[1] as usize * grid.cols as usize + r[0] as usize;
+            grid.cells
+                .get(i)
+                .filter(|_| r[0] < grid.cols)
+                .map_or(DEFAULT_BG, |c| color(c.bg, false))
+        };
         let to_rect = |r: &[u16; 4]| {
             Rect::from_min_size(
                 origin + Vec2::new(r[0] as f32 * cell.x, r[1] as f32 * cell.y),
@@ -263,9 +273,10 @@ impl Plots {
                     edges_hz,
                     vfos,
                     bookmarks,
+                    names,
                 } => {
                     let r = to_rect(rect);
-                    p.rect_filled(r, 0.0, DEFAULT_BG);
+                    p.rect_filled(r, 0.0, bg_under(rect));
                     let x_of = |off: f64| r.left() + ((off / span_hz + 0.5) as f32) * r.width();
                     let vline = |x: f32, stroke: Stroke| {
                         p.line_segment([Pos2::new(x, r.top()), Pos2::new(x, r.bottom())], stroke)
@@ -342,6 +353,19 @@ impl Plots {
                             None => continue,
                         };
                         p.text(pos, egui::Align2::LEFT_TOP, text, font.clone(), colour);
+                    }
+                    // RDS station names (0.6.7-b) where the terminal put them
+                    for (row, col, text, c) in names {
+                        p.text(
+                            Pos2::new(
+                                r.left() + *col as f32 * cell.x,
+                                r.top() + *row as f32 * cell.y,
+                            ),
+                            egui::Align2::LEFT_TOP,
+                            text,
+                            font.clone(),
+                            rgb(c),
+                        );
                     }
                     let off = vfo_hz - center_hz;
                     if off.abs() <= span_hz / 2.0 {
@@ -486,7 +510,9 @@ pub fn peak(row: &[f32], n: usize) -> Vec<f32> {
         .collect()
 }
 
-/// The waterfall as pixels: one row per spectrum row, newest on top.
+/// The waterfall as pixels: one row per spectrum row, newest on top. Rows
+/// not received yet show the gradient's lowest colour (the "no signal"
+/// level), so they never depend on what is drawn under the picture.
 pub fn waterfall_image(
     history: &std::collections::VecDeque<Vec<f32>>,
     w: usize,
@@ -495,7 +521,7 @@ pub fn waterfall_image(
     db_max: f64,
     gradient: &[[u8; 3]],
 ) -> egui::ColorImage {
-    let mut px = vec![Color32::BLACK; w * h];
+    let mut px = vec![sample(gradient, 0.0); w * h];
     for (y, row) in history.iter().take(h).enumerate() {
         for (x, db) in peak(row, w).into_iter().enumerate() {
             let t = if db.is_finite() && db_max > db_min {
@@ -548,6 +574,17 @@ mod tests {
         let g = [[0, 0, 0], [255, 255, 0]];
         assert_eq!(sample(&g, 1.0), Color32::from_rgb(255, 255, 0));
         assert_eq!(sample(&g, 0.5), Color32::from_rgb(128, 128, 0));
+    }
+
+    #[test]
+    fn rows_not_received_show_the_lowest_gradient_colour_whatever_the_range() {
+        let none = std::collections::VecDeque::new();
+        let g = [[10, 200, 190], [255, 255, 0]];
+        let low = Color32::from_rgb(10, 200, 190);
+        for (lo, hi) in [(-120.0, -20.0), (-93.0, -23.0), (-94.0, -27.0)] {
+            let img = waterfall_image(&none, 4, 2, lo, hi, &g);
+            assert!(img.pixels.iter().all(|p| *p == low));
+        }
     }
 
     #[test]

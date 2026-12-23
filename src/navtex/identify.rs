@@ -380,7 +380,13 @@ pub struct Scored {
     pub why: Vec<String>,
     /// The text's places or positions were weighed.
     pub by_text: bool,
+    /// What the text is about is more than [`FAR`] ranges from it, and it
+    /// is neither named nor remembered: not its waters (0.5.20).
+    pub far: bool,
 }
+
+/// How many of a station's ranges what a text is about may be from it.
+pub const FAR: f64 = 2.5;
 
 fn median(mut v: Vec<f64>) -> Option<f64> {
     if v.is_empty() {
@@ -426,10 +432,13 @@ pub fn score(c: &Candidate, ev: &Evidence, rx: Option<LatLon>, utc: f64) -> Scor
         why.push("named in the text".to_string());
     }
     let mut area = 0.0;
+    // the positions tell where, else the places named
+    let mut away: Option<f64> = None;
     if let Some(m) = median(ev.positions.iter().map(|p| km(c.pos, *p)).collect()) {
         area += area_points(m, c.range_km);
         why.push(how_far("the text's positions", m));
         by_text = true;
+        away = Some(m);
     }
     if let Some(m) = median(
         ev.places
@@ -437,6 +446,7 @@ pub fn score(c: &Candidate, ev: &Evidence, rx: Option<LatLon>, utc: f64) -> Scor
             .map(|p| (km(c.pos, p.pos) - p.km).max(0.0))
             .collect(),
     ) {
+        away = away.or(Some(m));
         // the places weigh less beside positions
         let w = if ev.positions.is_empty() { 1.0 } else { 0.5 };
         area += w * area_points(m, c.range_km);
@@ -478,10 +488,12 @@ pub fn score(c: &Candidate, ev: &Evidence, rx: Option<LatLon>, utc: f64) -> Scor
         s += 2.0;
         why.push("so found earlier today".to_string());
     }
+    let far = !c.named && !c.remembered && away.is_some_and(|m| m > FAR * c.range_km);
     Scored {
         score: s,
         why,
         by_text,
+        far,
     }
 }
 

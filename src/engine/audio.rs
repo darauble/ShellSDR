@@ -1,8 +1,10 @@
 //! cpal audio output (hardware).
 //!
-//! Piece B2. Opens the default output device at 48 kHz and pulls mono f32
-//! samples from a bounded channel in the audio callback, duplicating to all
-//! output channels. Underruns (consumer ahead of producer) emit silence.
+//! Piece B2. Opens the default output device at 48 kHz and pulls stereo
+//! frames (0.6.6-b; a mono source has L = R) from a bounded channel in the
+//! audio callback: L and R go to the first two output channels, further
+//! channels get (L + R) / 2, a mono device gets (L + R) / 2. Underruns
+//! (consumer ahead of producer) emit silence.
 //! Volume is applied here, at the output stage, reading a shared atomic so a
 //! change takes effect immediately (no producer-side buffering lag).
 
@@ -12,6 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crossbeam_channel::Receiver;
 
+use super::AudioFrame;
 use super::audio_target::AudioTarget;
 
 /// cpal device name for the generic PipeWire ALSA PCM. Opening this with the
@@ -110,14 +113,31 @@ pub fn output_sample(s: f32, volume: f32) -> f32 {
     }
 }
 
-/// Linear resampling of the mono stream from `from` Hz to `to` Hz (a
+/// One device frame from L and R at `volume`: L and R to the first two
+/// channels, (L + R) / 2 to a mono device and to channels after the second.
+fn put_frame(frame: &mut [f32], l: f32, r: f32, volume: f32) {
+    let m = output_sample(0.5 * (l + r), volume);
+    match frame {
+        [] => {}
+        [only] => *only = m,
+        [a, b, rest @ ..] => {
+            *a = output_sample(l, volume);
+            *b = output_sample(r, volume);
+            for c in rest {
+                *c = m;
+            }
+        }
+    }
+}
+
+/// Linear resampling of the stereo stream from `from` Hz to `to` Hz (a
 /// pass-through when they are equal). Audio is speech and decoder tones
 /// band-limited well below either Nyquist, so linear is enough.
 struct Resampler {
     step: f64,
     pos: f64,
-    a: f32,
-    b: f32,
+    a: AudioFrame,
+    b: AudioFrame,
 }
 
 impl Resampler {
@@ -125,13 +145,13 @@ impl Resampler {
         Self {
             step: from as f64 / to.max(1) as f64,
             pos: 1.0,
-            a: 0.0,
-            b: 0.0,
+            a: [0.0; 2],
+            b: [0.0; 2],
         }
     }
 
-    /// The next output sample, pulling input samples from `pull` as needed.
-    fn next(&mut self, mut pull: impl FnMut() -> f32) -> f32 {
+    /// The next output frame, pulling input frames from `pull` as needed.
+    fn next(&mut self, mut pull: impl FnMut() -> AudioFrame) -> AudioFrame {
         if self.step == 1.0 {
             return pull();
         }
@@ -140,7 +160,11 @@ impl Resampler {
             self.b = pull();
             self.pos -= 1.0;
         }
-        let s = self.a + (self.b - self.a) * self.pos as f32;
+        let t = self.pos as f32;
+        let s = [
+            self.a[0] + (self.b[0] - self.a[0]) * t,
+            self.a[1] + (self.b[1] - self.a[1]) * t,
+        ];
         self.pos += self.step;
         s
     }
@@ -152,14 +176,14 @@ pub struct AudioOutput {
 }
 
 impl AudioOutput {
-    /// Open an output and start playing samples pulled from `rx` (mono, at
+    /// Open an output and start playing frames pulled from `rx` (stereo, at
     /// `sample_rate` Hz), scaled by the shared `volume`. `target` selects the
     /// output: the system default, a named cpal/ALSA device, or a PipeWire
     /// sink (opened via the `pipewire` PCM with `PIPEWIRE_NODE` pinned to the
     /// sink's node name).
     pub fn new(
         sample_rate: u32,
-        rx: Receiver<f32>,
+        rx: Receiver<AudioFrame>,
         volume: Arc<AtomicU32>,
         target: &AudioTarget,
     ) -> Result<Self, String> {
@@ -207,14 +231,12 @@ impl AudioOutput {
                 &config,
                 move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
                     let vol = f32::from_bits(volume.load(Ordering::Relaxed));
-                    // Fill frame by frame; one mono sample fans out to all
-                    // channels. Silence on underrun.
+                    // Fill frame by frame: L and R to the first two
+                    // channels, their mean to a mono device and any further
+                    // channel. Silence on underrun.
                     for frame in out.chunks_mut(channels) {
-                        let s = rs.next(|| rx.try_recv().unwrap_or(0.0));
-                        let s = output_sample(s, vol);
-                        for ch in frame.iter_mut() {
-                            *ch = s;
-                        }
+                        let [l, r] = rs.next(|| rx.try_recv().unwrap_or([0.0; 2]));
+                        put_frame(frame, l, r, vol);
                     }
                 },
                 err_fn,
@@ -297,8 +319,8 @@ mod tests {
             .map(|_| {
                 r.next(|| {
                     n += 1.0;
-                    n
-                })
+                    [n, -n]
+                })[0]
             })
             .collect();
         assert_eq!(out, vec![1.0, 2.0, 3.0, 4.0]);
@@ -308,22 +330,36 @@ mod tests {
         for _ in 0..44_100 {
             r.next(|| {
                 pulled += 1;
-                0.0
+                [0.0; 2]
             });
         }
         assert!((pulled as i64 - 48_000).abs() <= 2, "pulled {pulled}");
         // a ramp stays a ramp (values between its neighbours, rising)
         let mut r = Resampler::new(48_000, 44_100);
         let mut x = 0.0f32;
-        let out: Vec<f32> = (0..100)
+        let out: Vec<AudioFrame> = (0..100)
             .map(|_| {
                 r.next(|| {
                     x += 1.0;
-                    x
+                    [x, -x]
                 })
             })
             .collect();
-        assert!(out.windows(2).all(|w| w[1] > w[0]));
+        assert!(out.windows(2).all(|w| w[1][0] > w[0][0]));
+        assert!(out.windows(2).all(|w| w[1][1] < w[0][1]), "R on its own");
+    }
+
+    #[test]
+    fn left_and_right_reach_the_first_two_channels_and_a_mono_device_hears_both() {
+        let mut two = [0.0f32; 2];
+        put_frame(&mut two, 0.5, -0.25, 1.0);
+        assert_eq!(two, [0.5, -0.25]);
+        let mut one = [0.0f32; 1];
+        put_frame(&mut one, 0.5, 0.25, 1.0);
+        assert_eq!(one, [0.375]);
+        let mut six = [0.0f32; 6];
+        put_frame(&mut six, 0.5, 0.25, 0.5);
+        assert_eq!(six, [0.25, 0.125, 0.1875, 0.1875, 0.1875, 0.1875]);
     }
 
     #[test]

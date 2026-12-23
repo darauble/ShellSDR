@@ -36,6 +36,41 @@ pub const FFT_SIZE: usize = 4096;
 pub const FFT_FPS: f64 = 20.0;
 /// Audio output (and audio recording) sample rate in Hz.
 pub const AUDIO_RATE: u32 = 48_000;
+
+/// One audio frame, left and right (0.6.6-b): every output, tap and tee
+/// carries frames; a mono source has L = R.
+pub type AudioFrame = [f32; 2];
+
+/// Audio handed to a viewer or a network client (0.6.6-b): the frames and
+/// whether they are really stereo (a mono source is sent as mono, at the
+/// lower bit rate).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioBlock {
+    pub stereo: bool,
+    pub frames: Vec<AudioFrame>,
+}
+
+impl AudioBlock {
+    /// The mono mix, (L + R) / 2.
+    pub fn mono(&self) -> Vec<f32> {
+        mono_of(&self.frames)
+    }
+}
+
+/// (L + R) / 2 of each frame.
+pub fn mono_of(frames: &[AudioFrame]) -> Vec<f32> {
+    frames.iter().map(|f| 0.5 * (f[0] + f[1])).collect()
+}
+
+/// A processor's audio as frames: interleaved L, R when `stereo`, else
+/// mono copied to both sides.
+pub fn frames_of(audio: &[f32], stereo: bool) -> Vec<AudioFrame> {
+    if stereo {
+        audio.as_chunks::<2>().0.to_vec()
+    } else {
+        audio.iter().map(|&x| [x, x]).collect()
+    }
+}
 /// Spectrum time-averaging IIR coefficient (1.0 = no averaging).
 pub const FFT_AVG_ALPHA: f32 = 0.5;
 /// FFT size and frame rate of the VFO view's channel spectrum (spec 13.5;
@@ -62,6 +97,8 @@ pub struct VfoViewFrame {
     pub level_db: f32,
     /// The AGC gain, dB (None when the mode has none).
     pub agc_gain_db: Option<f32>,
+    /// The FM stereo pilot (WFM with Stereo on, 0.6.6-b).
+    pub pilot: Option<crate::dsp::stereo::PilotState>,
 }
 
 /// Where the engine's IQ comes from.
@@ -198,7 +235,7 @@ impl MixVfo {
 struct Extra {
     spec: MixVfo,
     chain: Option<Box<dyn VfoProcessor>>,
-    queue: std::collections::VecDeque<f32>,
+    queue: std::collections::VecDeque<AudioFrame>,
     /// Index of its output in the DSP thread's output list.
     route: usize,
 }
@@ -206,7 +243,7 @@ struct Extra {
 /// Where the DSP thread sends audio: the engine's first output (index 0,
 /// the one it started with, or the tap) and the ones opened for other
 /// VFOs' targets, each by its stored target.
-struct Outputs(Vec<(Option<String>, Sender<f32>)>);
+struct Outputs(Vec<(Option<String>, Sender<AudioFrame>)>);
 
 impl Outputs {
     /// The output of `audio`; the first when it has none of its own (the
@@ -226,29 +263,31 @@ const MIX_QUEUE_MAX: usize = AUDIO_RATE as usize / 5;
 /// VFO sets the pace; when it plays no audio (a decoder), the fullest extra
 /// does.
 fn mix(
-    audio: &[f32],
+    audio: &[AudioFrame],
     active_gain: f32,
     active_route: usize,
     active_silent: bool,
     extras: &mut [Extra],
     routes: usize,
-) -> Vec<Vec<f32>> {
+) -> Vec<Vec<AudioFrame>> {
     let n = if active_silent && !extras.is_empty() {
         extras.iter().map(|e| e.queue.len()).max().unwrap_or(0)
     } else {
         audio.len()
     };
-    let mut out = vec![vec![0.0f32; n]; routes.max(1)];
+    let mut out = vec![vec![[0.0f32; 2]; n]; routes.max(1)];
     let a = active_route.min(out.len() - 1);
     for (o, x) in out[a].iter_mut().zip(audio) {
-        *o += x * active_gain;
+        o[0] += x[0] * active_gain;
+        o[1] += x[1] * active_gain;
     }
     for e in extras.iter_mut() {
         let g = e.spec.gain;
         let k = n.min(e.queue.len());
         let r = e.route.min(out.len() - 1);
         for (o, x) in out[r].iter_mut().zip(e.queue.drain(..k)) {
-            *o += x * g;
+            o[0] += x[0] * g;
+            o[1] += x[1] * g;
         }
         let over = e.queue.len().saturating_sub(MIX_QUEUE_MAX);
         e.queue.drain(..over);
@@ -266,7 +305,7 @@ enum Ctl {
     Record(String, RecTaps),
     /// The outputs opened for other VFOs' targets (1.0.0): the DSP thread's
     /// list after its first output.
-    Outputs(Vec<(Option<String>, Sender<f32>)>),
+    Outputs(Vec<(Option<String>, Sender<AudioFrame>)>),
 }
 
 /// Counters a running engine keeps (sent as [`Event::Stats`]).
@@ -329,7 +368,7 @@ pub trait EngineHandle {
     }
     /// Send a copy of the audio (48 kHz, before the volume) to `tx` as well
     /// (a viewer of the shared screen, 0.4.1); None stops it.
-    fn set_audio_tee(&self, _tx: Option<Sender<Vec<f32>>>) {}
+    fn set_audio_tee(&self, _tx: Option<Sender<AudioBlock>>) {}
     /// How the audio travels from a server (a Network source, 0.4.3):
     /// "Opus 32 kb/s", or PCM and why; None for a local source.
     fn net_audio(&self) -> Option<String> {
@@ -453,7 +492,10 @@ struct Shared {
     /// File source at Max: a decoder downstream is behind, wait for it.
     file_hold: AtomicBool,
     /// A copy of the audio for a viewer (0.4.1).
-    tee: Mutex<Option<Sender<Vec<f32>>>>,
+    tee: Mutex<Option<Sender<AudioBlock>>>,
+    /// The audio of the first output is stereo now (0.6.6-b): a stereo
+    /// processor plays there (the network sends it as stereo).
+    stereo: AtomicBool,
     /// Messages for the user (an output that did not open), taken by poll.
     notices: Mutex<Vec<String>>,
     /// Set by the DSP thread after its stdout was silenced (the stream
@@ -482,6 +524,7 @@ impl Shared {
             file_hold: AtomicBool::new(false),
             repaint: AtomicBool::new(false),
             tee: Mutex::new(None),
+            stereo: AtomicBool::new(false),
             notices: Mutex::new(Vec::new()),
         }
     }
@@ -497,7 +540,7 @@ pub struct Engine {
     /// audio tap).
     _audio: Option<audio::AudioOutput>,
     /// The audio tap's receiving end.
-    tap: Option<Receiver<f32>>,
+    tap: Option<Receiver<AudioFrame>>,
     /// The target of the first output (the active VFO's at start).
     main_target: Option<String>,
     /// Outputs opened for other targets of the mix (1.0.0), by target.
@@ -505,13 +548,17 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Take the audio produced since the last call (48 kHz mono, before the
-    /// volume); empty without an audio tap.
-    pub fn take_audio(&self) -> Vec<f32> {
-        self.tap
-            .as_ref()
-            .map(|rx| rx.try_iter().collect())
-            .unwrap_or_default()
+    /// Take the audio produced since the last call (48 kHz, before the
+    /// volume) and whether it is stereo; empty without an audio tap.
+    pub fn take_audio(&self) -> AudioBlock {
+        AudioBlock {
+            stereo: self.shared.stereo.load(Ordering::Relaxed),
+            frames: self
+                .tap
+                .as_ref()
+                .map(|rx| rx.try_iter().collect())
+                .unwrap_or_default(),
+        }
     }
 
     /// The counters.
@@ -546,7 +593,7 @@ impl Engine {
         open.retain(|(t, _)| wanted.contains(t));
         let mut senders = Vec::new();
         for t in wanted {
-            let (tx, rx) = bounded::<f32>(48_000);
+            let (tx, rx) = bounded::<AudioFrame>(48_000);
             if let Some(i) = open.iter().position(|(o, _)| *o == t) {
                 // reopen with a fresh channel: the old sender is replaced
                 open.remove(i);
@@ -611,7 +658,7 @@ impl EngineHandle for Engine {
         let _ = self.cmd_tx.send(Ctl::Record(vfo.to_string(), taps));
     }
 
-    fn set_audio_tee(&self, tx: Option<Sender<Vec<f32>>>) {
+    fn set_audio_tee(&self, tx: Option<Sender<AudioBlock>>) {
         if let Ok(mut t) = self.shared.tee.lock() {
             *t = tx;
         }
@@ -667,7 +714,9 @@ pub fn start(cfg: EngineConfig) -> Result<Engine, String> {
         Input::File { path, start } => {
             let mut reader = IqReader::open(std::path::Path::new(path))?;
             reader.seek(*start).map_err(|e| e.to_string())?;
-            Feed::File(reader)
+            let p = std::path::Path::new(path);
+            let base = crate::dsc::decoder::file_base_time(p, &crate::dsc_app::local_tz()).0;
+            Feed::File(reader, base as f64)
         }
         Input::Network { .. } => return Err("a network input runs on its server".into()),
     };
@@ -684,7 +733,7 @@ pub fn start(cfg: EngineConfig) -> Result<Engine, String> {
 
     // Audio output: 48 kHz mono, fed by a bounded sample channel. Volume is
     // applied in the audio callback from the shared atomic.
-    let (audio_tx, audio_rx) = bounded::<f32>(48_000); // ~1 s buffer cap
+    let (audio_tx, audio_rx) = bounded::<AudioFrame>(48_000); // ~1 s buffer cap
     let (audio, tap) = if cfg.audio_tap {
         (None, Some(audio_rx))
     } else {
@@ -752,7 +801,8 @@ fn open_soapy(args: &str, cfg: &EngineConfig) -> Result<SoapySource, String> {
 /// The opened IQ input, before its stream starts.
 enum Feed {
     Soapy(SoapySource),
-    File(IqReader<std::io::BufReader<std::fs::File>>),
+    /// A file and the UTC of its first frame (its name, or its time stamp).
+    File(IqReader<std::io::BufReader<std::fs::File>>, f64),
 }
 
 /// A running IQ input the DSP loop reads blocks from. (Without SoapySDR
@@ -767,6 +817,10 @@ enum Stream {
         reader: IqReader<std::io::BufReader<std::fs::File>>,
         pacer: Pacer,
         t0: std::time::Instant,
+        /// The UTC of the file's first frame.
+        base_utc: f64,
+        /// A seek since the last block (the next one follows a gap).
+        seeked: bool,
         /// SDR++ file source block: sample rate / 200 (5 ms).
         block: usize,
         /// The last read was at Max (the real-time clock restarts after).
@@ -782,10 +836,12 @@ impl Stream {
                 let stream = src.start_stream().ok()?;
                 Stream::Soapy { src, stream }
             }
-            Feed::File(reader) => Stream::File {
+            Feed::File(reader, base_utc) => Stream::File {
                 reader,
                 pacer: Pacer::new(rate),
                 t0: std::time::Instant::now(),
+                base_utc,
+                seeked: false,
                 block: ((rate / 200.0) as usize).max(1),
                 was_fast: false,
             },
@@ -829,6 +885,7 @@ impl Stream {
                 t0,
                 block,
                 was_fast,
+                ..
             } => {
                 if shared.file_eof.load(Ordering::Relaxed) {
                     // Idle until the UI stops us (or seeks back).
@@ -875,14 +932,39 @@ impl Stream {
     /// File source: continue at `frame`, restarting the real-time clock.
     fn seek(&mut self, frame: u64, shared: &Shared) {
         if let Stream::File {
-            reader, pacer, t0, ..
+            reader,
+            pacer,
+            t0,
+            seeked,
+            ..
         } = self
         {
+            *seeked = true;
             let _ = reader.seek(frame);
             *pacer = Pacer::new(reader.meta().sample_rate as f64);
             *t0 = std::time::Instant::now();
             shared.file_pos.store(reader.position(), Ordering::Relaxed);
             shared.file_eof.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// A file's clock before a read: the UTC of the next frame to be read,
+    /// and whether a seek came first (taken). None for a live source.
+    fn file_clock(&mut self) -> Option<(f64, bool)> {
+        match self {
+            Stream::File {
+                reader,
+                base_utc,
+                seeked,
+                ..
+            } => {
+                let rate = f64::from(reader.meta().sample_rate.max(1));
+                Some((
+                    *base_utc + reader.position() as f64 / rate,
+                    std::mem::take(seeked),
+                ))
+            }
+            Stream::Soapy { .. } => None,
         }
     }
 
@@ -950,7 +1032,7 @@ fn dsp_loop(
     src: Feed,
     cfg: EngineConfig,
     cmd_rx: Receiver<Ctl>,
-    audio_tx: Sender<f32>,
+    audio_tx: Sender<AudioFrame>,
     shared: Arc<Shared>,
     quit: Arc<AtomicBool>,
 ) {
@@ -1001,10 +1083,15 @@ fn dsp_loop(
     // Load measurement window.
     let mut win_start = std::time::Instant::now();
     let mut busy = std::time::Duration::ZERO;
+    let mut last_overflows = shared.overflows.load(Ordering::Relaxed);
 
     while !quit.load(Ordering::Relaxed) {
         // Apply any pending commands (may rebuild the chain).
         let mut rebuild = false;
+        // The active VFO moved, the band's center moved: a processor may
+        // follow without a rebuild (`VfoProcessor::retune`, 0.6.1-b).
+        let mut vfo_moved = false;
+        let mut center_moved = false;
         // The active chain was flushed already (the active VFO changed).
         let mut flushed = false;
         while let Ok(ctl) = cmd_rx.try_recv() {
@@ -1044,11 +1131,11 @@ fn dsp_loop(
                     if let Some(src) = stream.soapy() {
                         let _ = src.set_frequency(hz);
                     }
-                    rebuild = true;
+                    center_moved = true;
                 }
                 Command::SetVfo(hz) => {
                     vfo = hz;
-                    rebuild = true;
+                    vfo_moved = true;
                 }
                 Command::SetVfoSettings(t, s) => {
                     // Same type and the processor takes the change live (DRM
@@ -1167,12 +1254,44 @@ fn dsp_loop(
                 e.chain = build_processor(&s.vfo_type, &s.settings, sr, s.hz, center);
                 e.queue.clear();
             }
+        } else if vfo_moved || center_moved {
+            // Not flushed twice when the active VFO changed already.
+            let tag = Some(active_name.as_str());
+            retune_or_build(
+                &mut chain, &vfo_type, &settings, sr, vfo, center, tag, !flushed, &shared,
+            );
+            if center_moved {
+                for e in &mut extras {
+                    let tag = extras_data.then_some(e.spec.name.as_str());
+                    let s = &e.spec;
+                    if retune_or_build(
+                        &mut e.chain,
+                        &s.vfo_type,
+                        &s.settings,
+                        sr,
+                        s.hz,
+                        center,
+                        tag,
+                        true,
+                        &shared,
+                    ) {
+                        e.queue.clear();
+                    }
+                }
+            }
         }
 
         // Read one block of IQ.
+        let file_clock = stream.file_clock();
         match stream.read(&mut buf, &shared) {
             n if n > 0 => {
                 shared.samples.fetch_add(n as u64, Ordering::Relaxed);
+                // The block's time and whether samples were lost before it
+                // (a plugin's `t0` and `SSDR_GAP`).
+                let ovf = shared.overflows.load(Ordering::Relaxed);
+                let (utc, seeked) = file_clock
+                    .unwrap_or_else(|| (wall_clock() - n as f64 / cfg.sample_rate, false));
+                let gap = seeked || std::mem::replace(&mut last_overflows, ovf) != ovf;
                 let t0 = std::time::Instant::now();
                 decim.process(&buf[..n], &mut dec_buf);
                 if dec_buf.is_empty() {
@@ -1213,6 +1332,14 @@ fn dsp_loop(
                 // The other VFOs' chains run on threads of their own beside
                 // the active one (0.4.39: one core no longer carries every
                 // VFO); what they made is handed on below in panel order.
+                if let Some(p) = chain.as_mut() {
+                    p.mark(utc, gap);
+                }
+                for e in &mut extras {
+                    if let Some(p) = e.chain.as_mut() {
+                        p.mark(utc, gap);
+                    }
+                }
                 let (audio, done) = std::thread::scope(|sc| {
                     let jobs: Vec<_> = extras
                         .iter_mut()
@@ -1220,13 +1347,19 @@ fn dsp_loop(
                             e.chain.as_mut().map(|p| {
                                 sc.spawn(move || {
                                     let a = p.process(iq);
-                                    (a, p.take_data())
+                                    (frames_of(&a, p.stereo()), p.take_data())
                                 })
                             })
                         })
                         .collect();
-                    let audio = chain.as_mut().map(|p| p.process(iq)).unwrap_or_default();
-                    let done: Vec<Option<(Vec<f32>, Vec<DataItem>)>> = jobs
+                    let audio = chain
+                        .as_mut()
+                        .map(|p| {
+                            let a = p.process(iq);
+                            frames_of(&a, p.stereo())
+                        })
+                        .unwrap_or_default();
+                    let done: Vec<Option<(Vec<AudioFrame>, Vec<DataItem>)>> = jobs
                         .into_iter()
                         .map(|j| j.map(|h| h.join().unwrap_or_default()))
                         .collect();
@@ -1241,7 +1374,7 @@ fn dsp_loop(
                 if let Some(sink) = rec.get(&active_name).and_then(|t| t.native.as_ref())
                     && !audio.is_empty()
                 {
-                    sink.push(audio.clone());
+                    sink.push_frames(&audio);
                 }
                 if shared.view_on.load(Ordering::Relaxed)
                     && (!fast || shared.latest_view.lock().is_ok_and(|s| s.is_none()))
@@ -1262,7 +1395,10 @@ fn dsp_loop(
                         view.zoom_rate = *rate;
                         fresh = true;
                     }
-                    let a: Vec<Complex32> = audio.iter().map(|&x| Complex32::new(x, 0.0)).collect();
+                    let a: Vec<Complex32> = audio
+                        .iter()
+                        .map(|x| Complex32::new(0.5 * (x[0] + x[1]), 0.0))
+                        .collect();
                     if let Some(f) = audio_an.feed(&a).into_iter().last() {
                         view.audio_db = f;
                         fresh = true;
@@ -1272,6 +1408,7 @@ fn dsp_loop(
                         view.center_offset = p.channel_center_offset();
                         view.level_db = m.level_db;
                         view.agc_gain_db = m.agc_gain_db;
+                        view.pilot = m.pilot;
                         if let Ok(mut slot) = shared.latest_view.lock() {
                             *slot = Some(view.clone());
                         }
@@ -1291,7 +1428,7 @@ fn dsp_loop(
                         if let Some(sink) = rec.get(&e.spec.name).and_then(|t| t.native.as_ref())
                             && !a.is_empty()
                         {
-                            sink.push(a.clone());
+                            sink.push_frames(&a);
                         }
                         e.queue.extend(a);
                     }
@@ -1301,6 +1438,13 @@ fn dsp_loop(
                 }
                 let active_silent = chain.is_none()
                     || crate::vfo::types::usable(&vfo_type).is_none_or(|t| !t.plays_audio());
+                // Stereo is heard when a stereo processor plays (the network
+                // then sends stereo, at the doubled bit rate).
+                let stereo = (!active_silent && chain.as_ref().is_some_and(|p| p.stereo()))
+                    || extras
+                        .iter()
+                        .any(|e| e.spec.gain > 0.0 && e.chain.as_ref().is_some_and(|p| p.stereo()));
+                shared.stereo.store(stereo, Ordering::Relaxed);
                 let routed = mix(
                     &audio,
                     active_gain,
@@ -1318,10 +1462,14 @@ fn dsp_loop(
                     let mut all = routed[0].clone();
                     for more in &routed[1..] {
                         for (a, x) in all.iter_mut().zip(more) {
-                            *a += x;
+                            a[0] += x[0];
+                            a[1] += x[1];
                         }
                     }
-                    let _ = tx.try_send(all);
+                    let _ = tx.try_send(AudioBlock {
+                        stereo,
+                        frames: all,
+                    });
                 }
                 // Nothing is played at Max (it would only fill the buffer).
                 if !fast {
@@ -1371,6 +1519,39 @@ fn publish_data(items: Vec<DataItem>, vfo: Option<&str>, shared: &Shared) {
 
 /// End a processor's input before it is replaced or dropped: what it held
 /// back is published.
+/// UTC seconds now.
+fn wall_clock() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// After a move of the VFO or the band's center: the processor follows
+/// (`retune`), or it is flushed (when `flush`) and built again. True when
+/// rebuilt.
+#[allow(clippy::too_many_arguments)]
+fn retune_or_build(
+    chain: &mut Option<Box<dyn VfoProcessor>>,
+    vfo_type: &str,
+    settings: &Settings,
+    rate: f64,
+    vfo: f64,
+    center: f64,
+    tag: Option<&str>,
+    flush: bool,
+    shared: &Shared,
+) -> bool {
+    let inside = (vfo - center).abs() < rate / 2.0;
+    if inside && chain.as_deref_mut().is_some_and(|c| c.retune(vfo, center)) {
+        return false;
+    }
+    if flush {
+        flush_processor(chain.as_deref_mut(), tag, shared);
+    }
+    *chain = build_processor(vfo_type, settings, rate, vfo, center);
+    true
+}
+
 fn flush_processor(
     p: Option<&mut (dyn VfoProcessor + 'static)>,
     vfo: Option<&str>,
@@ -1422,7 +1603,7 @@ mod tests {
                 audio: None,
             },
             chain: None,
-            queue: queued.iter().copied().collect(),
+            queue: queued.iter().map(|&x| [x, x]).collect(),
             route: 0,
         }
     }
@@ -1500,7 +1681,7 @@ mod tests {
         let t0 = std::time::Instant::now();
         while audio.len() < 48_000 && t0.elapsed() < std::time::Duration::from_secs(10) {
             std::thread::sleep(std::time::Duration::from_millis(50));
-            audio.extend(e.take_audio());
+            audio.extend(e.take_audio().mono());
         }
         Box::new(e).stop();
         // past the AGC's attack
@@ -1646,7 +1827,13 @@ mod tests {
     #[test]
     fn the_mix_is_each_vfo_times_its_gain_at_the_active_vfos_pace() {
         // one output
-        let one = |a: &[f32], g, silent, ex: &mut [Extra]| mix(a, g, 0, silent, ex, 1).remove(0);
+        let one = |a: &[f32], g, silent, ex: &mut [Extra]| -> Vec<f32> {
+            mix(&frames_of(a, false), g, 0, silent, ex, 1)
+                .remove(0)
+                .iter()
+                .map(|f| f[0])
+                .collect()
+        };
         // One VFO: as before, times its gain.
         assert_eq!(one(&[0.5, 1.0], 1.0, false, &mut []), vec![0.5, 1.0]);
         assert_eq!(one(&[0.5, 1.0], 0.0, false, &mut []), vec![0.0, 0.0]);
@@ -1670,7 +1857,7 @@ mod tests {
 
     #[test]
     fn each_vfo_is_mixed_into_its_own_output() {
-        let (tx, _rx) = bounded::<f32>(1);
+        let (tx, _rx) = bounded::<AudioFrame>(1);
         let outs = Outputs(vec![
             (Some("hw:0".into()), tx.clone()),
             (Some("pw:Virtual".into()), tx.clone()),
@@ -1684,10 +1871,20 @@ mod tests {
         a.route = 2;
         let mut b = extra(0.5, &[1.0, 1.0]);
         b.route = 1;
-        let out = mix(&[0.1, 0.1], 1.0, 1, false, &mut [a, b], 3);
-        assert_eq!(out[0], vec![0.0, 0.0], "nobody on the first output");
-        assert_eq!(out[1], vec![0.6, 0.6]);
-        assert_eq!(out[2], vec![0.25, 0.25]);
+        let out = mix(
+            &frames_of(&[0.1, 0.1], false),
+            1.0,
+            1,
+            false,
+            &mut [a, b],
+            3,
+        );
+        assert_eq!(out[0], vec![[0.0; 2]; 2], "nobody on the first output");
+        assert_eq!(out[1], vec![[0.6; 2]; 2]);
+        assert_eq!(out[2], vec![[0.25; 2]; 2]);
+        // A stereo VFO keeps its sides apart in the mix.
+        let out = mix(&frames_of(&[0.5, -0.5], true), 1.0, 0, false, &mut [], 1);
+        assert_eq!(out[0], vec![[0.5, -0.5]]);
     }
 
     #[test]
@@ -1701,6 +1898,79 @@ mod tests {
         let got = std::mem::take(&mut *shared.data.lock().unwrap());
         assert_eq!(got.len(), 10, "1 call + 9 held back");
         assert!(shared.data.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_retune_keeps_a_processor_that_follows_and_rebuilds_the_rest() {
+        /// Follows every retune (a plugin whose grant stays the same).
+        struct Follows;
+        impl VfoProcessor for Follows {
+            fn process(&mut self, _: &[Complex32]) -> Vec<f32> {
+                vec![1.0]
+            }
+            fn retune(&mut self, _: f64, _: f64) -> bool {
+                true
+            }
+        }
+        let shared = Shared::new(false, 0);
+        let s = Settings::new();
+        let (rate, center) = (48_000.0, 7_000_000.0);
+        let mut chain: Option<Box<dyn VfoProcessor>> = Some(Box::new(Follows));
+        let rebuilt = retune_or_build(
+            &mut chain,
+            "Voice",
+            &s,
+            rate,
+            center + 1000.0,
+            center,
+            Some("A"),
+            true,
+            &shared,
+        );
+        assert!(!rebuilt);
+        assert_eq!(chain.as_mut().unwrap().process(&[]), [1.0], "the same one");
+        // out of the band: rebuilt, to none
+        assert!(retune_or_build(
+            &mut chain,
+            "Voice",
+            &s,
+            rate,
+            center + 30_000.0,
+            center,
+            Some("A"),
+            true,
+            &shared,
+        ));
+        assert!(chain.is_none());
+        // a built-in does not follow: flushed (what it held back is
+        // published) and built again; not flushed when told so
+        let mut chain: Option<Box<dyn VfoProcessor>> = Some(Box::new(Calls(0)));
+        assert!(retune_or_build(
+            &mut chain,
+            "Voice",
+            &s,
+            rate,
+            center,
+            center,
+            Some("A"),
+            true,
+            &shared,
+        ));
+        assert_eq!(std::mem::take(&mut *shared.data.lock().unwrap()).len(), 9);
+        assert!(chain.is_some());
+        let mut chain: Option<Box<dyn VfoProcessor>> = Some(Box::new(Calls(0)));
+        retune_or_build(
+            &mut chain,
+            "Voice",
+            &s,
+            rate,
+            center,
+            center,
+            Some("A"),
+            false,
+            &shared,
+        );
+        assert!(shared.data.lock().unwrap().is_empty(), "flushed before");
     }
 
     #[test]

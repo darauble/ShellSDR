@@ -2,7 +2,8 @@
 //! 0.6.0, spec 60.3): FFT overlap-save, one forward FFT for the whole band
 //! and a small inverse FFT per channel, so the cost grows with the sample
 //! rate, not with the channel count. Each channel comes out at `out_rate`
-//! (at least 9 kHz), low-passed to +/- 1.35 kHz around its offset.
+//! (by default at least 9 kHz), low-passed to +/- 1.35 kHz around its offset
+//! (WSJT, spec 71.12: +/- 1.6 kHz at 15 kHz or more, `Channelizer::with`).
 
 use std::sync::Arc;
 
@@ -32,11 +33,18 @@ pub struct Channelizer {
 impl Channelizer {
     /// `offsets`: each channel's signal center relative to the band center (Hz).
     pub fn new(fs: f64, offsets: &[f64]) -> Self {
+        Self::with(fs, offsets, 1350.0, 9000.0)
+    }
+
+    /// As [`Channelizer::new`], with the channel's cut-off (Hz each side of
+    /// its center, -6 dB) and the least output rate: WSJT's channels
+    /// (spec 71.12) are +/- 1600 Hz at 15 kHz or more.
+    pub fn with(fs: f64, offsets: &[f64], cutoff_hz: f64, min_rate: f64) -> Self {
         // FFT size: about 30 ms of input, a power of two
         let n = ((fs * 0.03) as usize).next_power_of_two().max(1024);
-        // output rate at least 4.5 kHz wide each side: M bins
+        // output rate at least `min_rate`: M bins
         let mut m = 16usize;
-        while (m as f64) * fs / (n as f64) < 9000.0 {
+        while (m as f64) * fs / (n as f64) < min_rate {
             m *= 2;
         }
         let m = m.min(n);
@@ -44,8 +52,8 @@ impl Channelizer {
         let hop = n - (taps - 1);
         let mut planner = FftPlanner::new();
         let fwd = planner.plan_fft_forward(n);
-        // low-pass of the channel: cut-off 1.35 kHz, Kaiser-windowed sinc
-        let fc = 1350.0 / fs;
+        // low-pass of the channel: Kaiser-windowed sinc
+        let fc = cutoff_hz / fs;
         let mut h: Vec<Complex32> = (0..n)
             .map(|i| {
                 if i >= taps {

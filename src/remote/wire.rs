@@ -29,6 +29,8 @@ const KIND_ROWS: u8 = 7;
 const KIND_PICTURE: u8 = 8;
 /// Decoded data of a named VFO (several VFOs, see [`multi_vfo`]).
 const KIND_DATA_VFO: u8 = 9;
+/// A stereo audio packet (0.6.6-b; only to a peer that said `stereo`).
+const KIND_AUDIO_STEREO: u8 = 10;
 
 /// Overlay streams: the wideband spectrum, the VFO view's channel and its
 /// audio.
@@ -44,9 +46,11 @@ pub const WANT_WINDOW: &str = "window";
 /// How the server sends the audio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Codec {
-    /// Opus, 48 kHz mono, 20 ms packets.
+    /// Opus, 48 kHz, 20 ms packets: mono at the bit rate, stereo at twice
+    /// it (0.6.6-b).
     Opus,
-    /// Uncompressed 16-bit PCM, 48 kHz mono (no libopus on one end).
+    /// Uncompressed 16-bit PCM, 48 kHz, mono or stereo (no libopus on one
+    /// end).
     Pcm16,
 }
 
@@ -87,6 +91,11 @@ pub struct StartReq {
     /// tags each VFO's data by name (empty: one VFO, untagged).
     #[serde(default)]
     pub vfo_name: String,
+    /// The client plays stereo packets (0.6.6-b): a stereo VFO's audio
+    /// comes as stereo, at twice the bit rate. An older client says
+    /// nothing and gets mono.
+    #[serde(default)]
+    pub stereo: bool,
 }
 
 /// A rectangle of the shared screen a graphical viewer draws itself, at
@@ -121,6 +130,11 @@ pub enum Overlay {
         /// (0.4.41); an older viewer draws none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         bookmarks: Vec<f64>,
+        /// Station names (RDS, 0.6.7-b) where the terminal put them: row
+        /// from the plot's top, column, text, colour; an older viewer
+        /// draws none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        names: Vec<(u16, u16, String, [u8; 3])>,
     },
     /// The waterfall plot: the spectrum rows, newest on top, coloured
     /// through `gradient` (low to high) over `db_min..db_max`.
@@ -283,6 +297,9 @@ pub enum Msg {
         bins: u32,
         codec: Codec,
         bitrate: u32,
+        /// The viewer plays stereo packets (0.6.6-b).
+        #[serde(default)]
+        stereo: bool,
     },
     /// Viewer: its size changed.
     Resize {
@@ -306,6 +323,8 @@ pub enum Frame {
     Control(Msg),
     /// An audio packet in the session's codec.
     Audio(Vec<u8>),
+    /// A stereo audio packet (0.6.6-b): Opus stereo, or PCM L, R.
+    AudioStereo(Vec<u8>),
     Spectrum(Vec<f32>),
     View(VfoViewFrame),
     Data {
@@ -337,6 +356,7 @@ pub fn write_frame(w: &mut impl Write, f: &Frame) -> io::Result<()> {
             serde_json::to_vec(m).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
         ),
         Frame::Audio(p) => (KIND_AUDIO, p.clone()),
+        Frame::AudioStereo(p) => (KIND_AUDIO_STEREO, p.clone()),
         Frame::Spectrum(s) => (KIND_SPECTRUM, encode_spectrum(s, 0)),
         Frame::View(v) => (KIND_VIEW, encode_view(v)),
         Frame::Data { pos, items } => (KIND_DATA, encode_data(*pos, items)),
@@ -397,6 +417,7 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
     Ok(match buf[0] {
         KIND_CONTROL => Frame::Control(serde_json::from_slice(payload).map_err(bad)?),
         KIND_AUDIO => Frame::Audio(payload.to_vec()),
+        KIND_AUDIO_STEREO => Frame::AudioStereo(payload.to_vec()),
         KIND_SPECTRUM => Frame::Spectrum(decode_spectrum(payload)?),
         KIND_VIEW => Frame::View(decode_view(payload)?),
         KIND_DATA => {
@@ -432,6 +453,12 @@ pub fn multi_vfo(version: &str) -> bool {
     crate::version::parse(version).is_some_and(|v| v >= (0, 4, 26))
 }
 
+/// Whether a peer of `version` reads RDS data items (0.6.7-b): an older
+/// one would fail on the unknown item, so it gets none.
+pub fn rds_data(version: &str) -> bool {
+    crate::version::parse(version).is_some_and(|v| v >= (0, 6, 7))
+}
+
 /// Audio packet payloads: Opus packets as they are, PCM as i16 LE.
 /// Whether a server of `version` changes the audio of a running
 /// connection ([`Msg::SetAudio`], 0.4.3).
@@ -456,11 +483,27 @@ pub fn wanted_codec(bitrate: u32, server_opus: bool) -> (Codec, Option<&'static 
 /// The audio as it travels, for the user: "Opus 32 kb/s", "PCM 768 kb/s",
 /// with why it is PCM when Opus was asked for.
 pub fn audio_label(codec: Codec, bitrate: u32, why: Option<&str>) -> String {
+    audio_label_now(codec, bitrate, false, why)
+}
+
+/// As [`audio_label`], while the audio is `stereo` (0.6.6-b): "Opus 64
+/// kb/s stereo" (twice the bit rate), "PCM 1536 kb/s stereo".
+pub fn audio_label_now(codec: Codec, bitrate: u32, stereo: bool, why: Option<&str>) -> String {
+    let (k, st) = if stereo { (2, " stereo") } else { (1, "") };
     match (codec, why) {
-        (Codec::Opus, _) if bitrate > 0 => format!("Opus {} kb/s", bitrate / 1000),
-        (Codec::Opus, _) => "Opus".to_string(),
-        (Codec::Pcm16, None) => "PCM 768 kb/s".to_string(),
-        (Codec::Pcm16, Some(w)) => format!("PCM 768 kb/s ({w})"),
+        (Codec::Opus, _) if bitrate > 0 => format!("Opus {} kb/s{st}", k * bitrate / 1000),
+        (Codec::Opus, _) => format!("Opus{st}"),
+        (Codec::Pcm16, None) => format!("PCM {} kb/s{st}", k * 768),
+        (Codec::Pcm16, Some(w)) => format!("PCM {} kb/s{st} ({w})", k * 768),
+    }
+}
+
+/// The frame of an audio packet, stereo or mono.
+pub fn audio_frame(stereo: bool, packet: Vec<u8>) -> Frame {
+    if stereo {
+        Frame::AudioStereo(packet)
+    } else {
+        Frame::Audio(packet)
     }
 }
 
@@ -570,6 +613,11 @@ fn encode_view(v: &VfoViewFrame) -> Vec<u8> {
         out.extend_from_slice(&(e.len() as u32).to_le_bytes());
         out.extend_from_slice(&e);
     }
+    // the stereo pilot (0.6.6-b), at the end: an older peer stops before it
+    if let Some(p) = v.pilot {
+        out.push(1 | (u8::from(p.locked) << 1));
+        out.extend_from_slice(&p.level_db.to_le_bytes());
+    }
     out
 }
 
@@ -586,6 +634,13 @@ fn decode_view(p: &[u8]) -> io::Result<VfoViewFrame> {
         *s = decode_spectrum(c.take(n)?)?;
     }
     let [zoom_db, audio_db] = spectra;
+    let pilot = match c.u8() {
+        Ok(f) if f & 1 != 0 => Some(crate::dsp::stereo::PilotState {
+            locked: f & 2 != 0,
+            level_db: c.f32()?,
+        }),
+        _ => None,
+    };
     Ok(VfoViewFrame {
         zoom_db,
         zoom_rate,
@@ -593,6 +648,7 @@ fn decode_view(p: &[u8]) -> io::Result<VfoViewFrame> {
         audio_db,
         level_db,
         agc_gain_db: has_agc.then_some(agc),
+        pilot,
     })
 }
 
@@ -692,9 +748,48 @@ fn encode_data(pos: u64, items: &[DataItem]) -> Vec<u8> {
                 out.extend_from_slice(&(json.len() as u32).to_le_bytes());
                 out.extend_from_slice(&json);
             }
+            DataItem::WsjtDone(d) => {
+                let json = serde_json::to_vec(d).unwrap_or_default();
+                out.push(12);
+                out.extend_from_slice(&0f64.to_le_bytes());
+                out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+                out.extend_from_slice(&json);
+            }
+            DataItem::WsjtStatus(st) => {
+                let json = serde_json::to_vec(st).unwrap_or_default();
+                out.push(13);
+                out.extend_from_slice(&0f64.to_le_bytes());
+                out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+                out.extend_from_slice(&json);
+            }
             DataItem::AleStatus { channels } => {
                 let json = serde_json::to_vec(channels).unwrap_or_default();
                 out.push(9);
+                out.extend_from_slice(&0f64.to_le_bytes());
+                out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+                out.extend_from_slice(&json);
+            }
+            DataItem::PluginFrame {
+                plugin,
+                kind,
+                id,
+                data,
+                t,
+            } => {
+                out.push(10);
+                out.extend_from_slice(&t.to_le_bytes());
+                out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                out.extend_from_slice(data);
+                out.extend_from_slice(&kind.to_le_bytes());
+                for s in [plugin, id] {
+                    out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+                    out.extend_from_slice(s.as_bytes());
+                }
+            }
+            DataItem::Rds(r) => {
+                // JSON, as the DRM status: it may grow
+                let json = serde_json::to_vec(r).unwrap_or_default();
+                out.push(11);
                 out.extend_from_slice(&0f64.to_le_bytes());
                 out.extend_from_slice(&(json.len() as u32).to_le_bytes());
                 out.extend_from_slice(&json);
@@ -804,10 +899,36 @@ fn decode_data(p: &[u8]) -> io::Result<(u64, Vec<DataItem>)> {
             8 => DataItem::AleCall(Box::new(
                 serde_json::from_slice(c.take(n)?).map_err(|e| bad(format!("ale call: {e}")))?,
             )),
+            11 => DataItem::Rds(Box::new(
+                serde_json::from_slice(c.take(n)?).map_err(|e| bad(format!("rds: {e}")))?,
+            )),
             9 => DataItem::AleStatus {
                 channels: serde_json::from_slice(c.take(n)?)
                     .map_err(|e| bad(format!("ale status: {e}")))?,
             },
+            10 => {
+                let data = c.take(n)?.to_vec();
+                let kind = c.u32()?;
+                let mut text = || -> io::Result<String> {
+                    let n = c.u32()? as usize;
+                    Ok(String::from_utf8_lossy(c.take(n)?).into_owned())
+                };
+                let plugin = text()?;
+                let id = text()?;
+                DataItem::PluginFrame {
+                    plugin,
+                    kind,
+                    id,
+                    data,
+                    t: x,
+                }
+            }
+            12 => DataItem::WsjtDone(Box::new(
+                serde_json::from_slice(c.take(n)?).map_err(|e| bad(format!("wsjt: {e}")))?,
+            )),
+            13 => DataItem::WsjtStatus(Box::new(
+                serde_json::from_slice(c.take(n)?).map_err(|e| bad(format!("wsjt status: {e}")))?,
+            )),
             t => return Err(bad(format!("data item {t}"))),
         });
     }
@@ -860,6 +981,14 @@ mod tests {
         assert_eq!(
             audio_label(Codec::Pcm16, 0, Some("no libopus on the server")),
             "PCM 768 kb/s (no libopus on the server)"
+        );
+        assert_eq!(
+            audio_label_now(Codec::Opus, 32_000, true, None),
+            "Opus 64 kb/s stereo"
+        );
+        assert_eq!(
+            audio_label_now(Codec::Pcm16, 0, true, None),
+            "PCM 1536 kb/s stereo"
         );
         assert!(changes_audio("0.4.3") && changes_audio("0.5.0"));
         assert!(!changes_audio("0.4.2") && !changes_audio("junk"));
@@ -980,8 +1109,23 @@ mod tests {
             audio_db: Vec::new(),
             level_db: -50.5,
             agc_gain_db: Some(12.0),
+            pilot: None,
         };
-        assert_eq!(round_trip(&Frame::View(v.clone())), Frame::View(v));
+        assert_eq!(round_trip(&Frame::View(v.clone())), Frame::View(v.clone()));
+        // the stereo pilot rides at the end (0.6.6-b)
+        let st = VfoViewFrame {
+            pilot: Some(crate::dsp::stereo::PilotState {
+                locked: true,
+                level_db: -21.0,
+            }),
+            ..v
+        };
+        assert_eq!(round_trip(&Frame::View(st.clone())), Frame::View(st));
+        let p = vec![1u8, 2, 3];
+        assert_eq!(
+            round_trip(&Frame::AudioStereo(p.clone())),
+            Frame::AudioStereo(p)
+        );
         let items = vec![
             DataItem::DscCall {
                 symbols: vec![1, 2, 125],
@@ -1061,6 +1205,46 @@ mod tests {
                     snr_db: 21.5,
                 },
             })),
+            DataItem::WsjtDone(Box::new(crate::wsjt::worker::Done {
+                owner: 3,
+                dial: crate::wsjt::Dial::new(14_095_600.0, crate::wsjt::Sub::Wspr),
+                period: 15_000_000,
+                utc: Some(1_800_000_000),
+                decodes: vec![crate::wsjt::worker::Decode {
+                    text: "LY2BOS KO24 37".into(),
+                    af_hz: 1500.5,
+                    snr_db: -21.0,
+                    dt_s: 0.5,
+                    drift_hz: Some(-1.0),
+                    wspr: Some(crate::wsjt::worker::WsprFields {
+                        kind: 1,
+                        call: "LY2BOS".into(),
+                        grid: "KO24".into(),
+                        dbm: 37,
+                    }),
+                }],
+                depth: "Normal".into(),
+                ms: 2190.5,
+            })),
+            DataItem::WsjtStatus(Box::new(crate::wsjt::Status {
+                channels: vec![(
+                    crate::wsjt::Dial::new(14_074_000.0, crate::wsjt::Sub::Ft8),
+                    -61.5,
+                )],
+                on_center: vec![crate::wsjt::Dial::new(14_080_000.0, crate::wsjt::Sub::Ft4)],
+                over: 2,
+                pending: 1,
+                dropped: 4,
+                threads: 1,
+                depth: vec![(crate::wsjt::Sub::Ft8, "Fast".into())],
+            })),
+            DataItem::PluginFrame {
+                plugin: "BEACON".into(),
+                kind: 0,
+                id: "b".into(),
+                data: br#"{"snr":21.5}"#.to_vec(),
+                t: 1_700_000_000.25,
+            },
             DataItem::AleStatus {
                 channels: vec![crate::ale::rx::ChannelStatus {
                     channel: crate::ale::rx::Channel {
@@ -1111,10 +1295,12 @@ mod tests {
             edges_hz: 0.0,
             vfos: Vec::new(),
             bookmarks: Vec::new(),
+            names: Vec::new(),
         };
         let json = serde_json::to_string(&o).unwrap();
         assert!(!json.contains("vfos"), "an older viewer sees no change");
         assert!(!json.contains("bookmarks"));
+        assert!(!json.contains("names"));
         let mut with = o.clone();
         if let Overlay::Spectrum { vfos, .. } = &mut with {
             vfos.push(OverlayVfo {

@@ -1,0 +1,12 @@
+# External VFO-type plugins built and released together with ShellSDR (SPECIFICATION 47.22).
+# One GitHub repository per line, owner/name. Its project is in ../<name> beside this checkout.
+#
+# Every plugin has ShellSDR's tools/dev conventions:
+#   tools/dev build release <x64|arm64>  -> dist/<package>-<version>-<arch>.tar.gz
+#   tools/dev deb <x64|arm64>            -> dist/<package>_<version>-1_<amd64|arm64>.deb
+# and a GitHub workflow that attaches them to a release on a release/vX.Y.Z tag.
+#
+# ShellSDR's release (.github/workflows/build.yml) attaches the .tar.gz and .deb files of each
+# plugin's latest GitHub release and installs the .deb files with ShellSDR's own to check that
+# every plugin loads. `tools/dev plugins [x64|arm64|all]` builds them from ../<name> into dist/.
+darauble/DBL-DAB

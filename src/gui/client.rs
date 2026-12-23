@@ -405,10 +405,58 @@ impl ClientApp {
         }
     }
 
+    /// Change the audio's bit rate (the bar's list, Alt+C).
+    fn set_bitrate(s: &mut Session, b: u32) {
+        let before = s.bitrate;
+        s.bitrate = b;
+        match s.v.set_audio(b) {
+            Ok(()) => {
+                s.note = None;
+                s.host.bitrate = b;
+            }
+            Err(e) => {
+                s.bitrate = before;
+                s.note = Some(e);
+            }
+        }
+    }
+
+    /// A key of the bar (as the terminal's window has them); true to
+    /// disconnect.
+    fn bar_key(s: &mut Session, k: BarKey) -> bool {
+        match k {
+            BarKey::Disconnect => return true,
+            BarKey::Mute => {
+                s.muted = !s.muted;
+                s.v.set_volume(if s.muted { 0.0 } else { s.volume });
+            }
+            BarKey::Audio => {
+                let n = NET_BITRATES.len();
+                let i = NET_BITRATES
+                    .iter()
+                    .position(|b| *b == s.bitrate)
+                    .unwrap_or(2);
+                Self::set_bitrate(s, NET_BITRATES[(i + 1) % n]);
+            }
+            BarKey::VolUp | BarKey::VolDown => {
+                let d = if k == BarKey::VolUp { 0.1 } else { -0.1 };
+                s.volume = (s.volume + d).clamp(0.0, 1.0);
+                if !s.muted {
+                    s.v.set_volume(s.volume);
+                }
+            }
+        }
+        false
+    }
+
     fn bar_ui(s: &mut Session, ui: &mut egui::Ui) -> bool {
         let mut disconnect = false;
         ui.horizontal_centered(|ui| {
-            if ui.button("Disconnect").clicked() {
+            if ui
+                .button("Disconnect  F12")
+                .on_hover_text("F12 or Ctrl+]")
+                .clicked()
+            {
                 disconnect = true;
             }
             ui.separator();
@@ -418,31 +466,29 @@ impl ClientApp {
                 ui.label(format!("Link {}", crate::remote::viewer::fmt_bps(bps)));
                 ui.separator();
             }
-            let before = s.bitrate;
+            let mut chosen = s.bitrate;
             egui::ComboBox::from_id_salt("audio")
                 .selected_text(s.v.audio())
                 .show_ui(ui, |ui| {
                     for b in NET_BITRATES {
-                        ui.selectable_value(&mut s.bitrate, b, bitrate_label(b));
+                        ui.selectable_value(&mut chosen, b, bitrate_label(b));
                     }
-                });
-            if s.bitrate != before {
-                match s.v.set_audio(s.bitrate) {
-                    Ok(()) => {
-                        s.note = None;
-                        s.host.bitrate = s.bitrate;
-                    }
-                    Err(e) => {
-                        s.bitrate = before;
-                        s.note = Some(e);
-                    }
-                }
+                })
+                .response
+                .on_hover_text("Alt+C: the next");
+            if chosen != s.bitrate {
+                Self::set_bitrate(s, chosen);
             }
-            if ui.toggle_value(&mut s.muted, "Mute").changed() {
+            if ui
+                .toggle_value(&mut s.muted, "Mute  Alt+M")
+                .on_hover_text("Alt+M")
+                .changed()
+            {
                 s.v.set_volume(if s.muted { 0.0 } else { s.volume });
             }
             if ui
                 .add(egui::Slider::new(&mut s.volume, 0.0..=1.0).show_value(false))
+                .on_hover_text("Ctrl+Up / Ctrl+Down")
                 .changed()
                 && !s.muted
             {
@@ -457,13 +503,42 @@ impl ClientApp {
     }
 }
 
-/// Ctrl+= / Ctrl+- / Ctrl+0: the window's own keys (the text size).
+/// The bar's keys, the same as in a terminal's window (`viewer_loop`):
+/// F12 or Ctrl+] disconnect, Alt+M mute, Alt+C the next audio, Ctrl+Up /
+/// Ctrl+Down the volume (0.6.10-b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BarKey {
+    Disconnect,
+    Mute,
+    Audio,
+    VolUp,
+    VolDown,
+}
+
+fn bar_key_of(key: egui::Key, m: egui::Modifiers) -> Option<BarKey> {
+    use egui::Key as K;
+    let alt = m.alt && !m.ctrl;
+    match key {
+        K::F12 => Some(BarKey::Disconnect),
+        // Ctrl+] (Ctrl+5 is the shared screen's module 5, spec 68)
+        K::CloseBracket if m.ctrl => Some(BarKey::Disconnect),
+        K::M if alt => Some(BarKey::Mute),
+        K::C if alt => Some(BarKey::Audio),
+        K::ArrowUp if m.ctrl && !m.shift => Some(BarKey::VolUp),
+        K::ArrowDown if m.ctrl && !m.shift => Some(BarKey::VolDown),
+        _ => None,
+    }
+}
+
+/// Keys the server never gets: the text size (Ctrl+= / Ctrl+- / Ctrl+0)
+/// and the bar's keys.
 fn is_window_key(key: egui::Key, m: egui::Modifiers) -> bool {
-    m.ctrl
+    (m.ctrl
         && matches!(
             key,
             egui::Key::Equals | egui::Key::Plus | egui::Key::Minus | egui::Key::Num0
-        )
+        ))
+        || bar_key_of(key, m).is_some()
 }
 
 impl eframe::App for ClientApp {
@@ -507,7 +582,7 @@ impl eframe::App for ClientApp {
                         host,
                         v,
                         plots: paint::Plots::default(),
-                        down: None,
+                        down: Down::default(),
                         sent: (0, 0),
                         volume: 1.0,
                         muted: false,
@@ -556,10 +631,28 @@ impl eframe::App for ClientApp {
                 let Screen::Viewing(s) = &mut self.screen else {
                     return;
                 };
+                let pressed: Vec<BarKey> = ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .filter_map(|e| match e {
+                            egui::Event::Key {
+                                key,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                                ..
+                            } => bar_key_of(*key, *modifiers),
+                            _ => None,
+                        })
+                        .collect()
+                });
                 let mut disconnect = false;
+                for k in pressed {
+                    disconnect |= Self::bar_key(s, k);
+                }
                 egui::Panel::top("bar")
                     .exact_size(BAR)
-                    .show(ui, |ui| disconnect = Self::bar_ui(s, ui));
+                    .show(ui, |ui| disconnect |= Self::bar_ui(s, ui));
                 if (cols, rows) != s.sent {
                     s.v.resize(cols, rows);
                     s.sent = (cols, rows);
@@ -651,6 +744,36 @@ pub fn run(config_dir: PathBuf) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bar_keys_are_the_terminal_windows() {
+        use egui::{Key, Modifiers};
+        let none = Modifiers::NONE;
+        assert_eq!(bar_key_of(Key::F12, none), Some(BarKey::Disconnect));
+        assert_eq!(
+            bar_key_of(Key::CloseBracket, Modifiers::CTRL),
+            Some(BarKey::Disconnect)
+        );
+        assert_eq!(bar_key_of(Key::M, Modifiers::ALT), Some(BarKey::Mute));
+        assert_eq!(bar_key_of(Key::C, Modifiers::ALT), Some(BarKey::Audio));
+        assert_eq!(
+            bar_key_of(Key::ArrowUp, Modifiers::CTRL),
+            Some(BarKey::VolUp)
+        );
+        assert_eq!(
+            bar_key_of(Key::ArrowDown, Modifiers::CTRL),
+            Some(BarKey::VolDown)
+        );
+        // the server keeps its own keys
+        assert_eq!(bar_key_of(Key::M, none), None);
+        assert_eq!(bar_key_of(Key::ArrowUp, none), None);
+        assert_eq!(
+            bar_key_of(Key::ArrowUp, Modifiers::CTRL | Modifiers::SHIFT),
+            None
+        );
+        assert!(is_window_key(Key::F12, none) && is_window_key(Key::M, Modifiers::ALT));
+        assert!(!is_window_key(Key::F2, none));
+    }
 
     fn host(name: &str, addr: &str) -> Host {
         Host {

@@ -421,15 +421,15 @@ impl Rx {
             sum = 1e-10;
         }
         let cwisymbol = self.currsymbol;
-        for k in 1..n {
+        for (k, c) in self.cwi.iter_mut().enumerate().take(n).skip(1) {
             if k == cwisymbol {
-                self.cwi[k] += 1;
+                *c += 1;
             } else {
-                self.cwi[k] -= 1;
+                *c -= 1;
             }
-            self.cwi[k] = self.cwi[k].clamp(0, CWI_MAXCOUNT + 1);
-            if self.cwi[k] > CWI_MAXCOUNT {
-                self.cwi[k] = CWI_MAXCOUNT + 1;
+            *c = (*c).clamp(0, CWI_MAXCOUNT + 1);
+            if *c > CWI_MAXCOUNT {
+                *c = CWI_MAXCOUNT + 1;
             }
         }
         for (i, bin) in bins.iter().enumerate().take(n) {

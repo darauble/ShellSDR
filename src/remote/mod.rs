@@ -27,6 +27,11 @@ mod tests {
     use crate::vfo::model::Mode;
     use crate::vfo::types::voice::VoiceSettings;
 
+    /// Listing a server's inputs enumerates the SoapySDR devices, whose
+    /// modules must not be loaded by two threads at once: the tests that
+    /// start a server take turns.
+    static SOAPY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     const RATE: u32 = 48_000;
     const CENTER: u64 = 7_100_000;
 
@@ -67,6 +72,9 @@ mod tests {
 
     #[test]
     fn a_client_hears_a_served_file_through_the_server() {
+        let _turn = SOAPY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("shellsdr-remote-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join(format!("t_{CENTER}Hz.wav"));
@@ -237,6 +245,131 @@ mod tests {
     }
 
     #[test]
+    fn a_wfm_station_comes_through_the_server_in_stereo() {
+        let _turn = SOAPY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        use std::f64::consts::TAU;
+        const FM_RATE: f64 = 250_000.0;
+        const FM_CENTER: u64 = 100_000_000;
+        let dir = std::env::temp_dir().join(format!("shellsdr-remote-st-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join(format!("fm_{FM_CENTER}Hz.wav"));
+        // a stereo station on the center: 1 kHz on the left only, with RDS
+        let mut m = crate::dsp::stereo::tests::mpx(
+            FM_RATE,
+            3.0,
+            true,
+            |t| (TAU * 1_000.0 * t).sin(),
+            |_| 0.0,
+        );
+        let rds = crate::rds::encoder::rds_signal(
+            FM_RATE,
+            3.0,
+            &crate::rds::encoder::ps_groups(0x5201, 10, "TEST FM", (0, 0)),
+            0.04,
+        );
+        for (x, r) in m.iter_mut().zip(rds) {
+            *x += r;
+        }
+        let mut ph = 0.0f64;
+        let mut iq = Vec::with_capacity(2 * m.len());
+        for x in &m {
+            ph = (ph + TAU * 75_000.0 * f64::from(*x) / FM_RATE) % TAU;
+            iq.push(0.5 * ph.cos() as f32);
+            iq.push(0.5 * ph.sin() as f32);
+        }
+        let f = std::fs::File::create(&wav).unwrap();
+        let mut w = crate::record::wav::WavWriter::new(f, 2, FM_RATE as u32).unwrap();
+        w.write_f32(&iq).unwrap();
+        w.finish("").unwrap();
+        let server = Server::bind(&ServeOptions {
+            addr: "127.0.0.1:0".into(),
+            token: None,
+            files: vec![wav],
+        })
+        .unwrap();
+        let addr = server.local_addr();
+        let quit = Arc::new(AtomicBool::new(false));
+        let q = Arc::clone(&quit);
+        let h = std::thread::spawn(move || server.run(q));
+        let input = query(&addr, None, None)
+            .unwrap()
+            .inputs
+            .into_iter()
+            .find(|i| i.label.starts_with("File: "))
+            .unwrap();
+        let cfg = EngineConfig {
+            input: Input::Soapy {
+                device_args: String::new(),
+            },
+            sample_rate: FM_RATE,
+            decimation: 1,
+            center_hz: FM_CENTER as f64,
+            vfo_hz: FM_CENTER as f64,
+            vfo_name: "Master".into(),
+            vfo_type: crate::vfo::types::VOICE.into(),
+            settings: VoiceSettings::for_mode(Mode::Wfm).to_settings(),
+            audio_target: Default::default(),
+            audio_tap: true,
+            gains: Vec::new(),
+            agc: false,
+            antenna: None,
+            hw_bandwidth_hz: None,
+            fft_enabled: false,
+        };
+        let target = Target {
+            addr: addr.clone(),
+            token: None,
+            args: input.args.clone(),
+            bitrate: 32_000,
+        };
+        let e = RemoteEngine::start(&target, &cfg).unwrap();
+        let mut frames = Vec::new();
+        let mut ps = None;
+        let t0 = Instant::now();
+        while (frames.len() < 72_000 || ps.is_none()) && t0.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(50));
+            frames.extend(e.take_frames());
+            for ev in e.poll() {
+                match ev {
+                    Event::Failed(m) => panic!("{m}"),
+                    Event::Data { items, .. } => {
+                        for i in items {
+                            if let crate::vfo::types::DataItem::Rds(r) = i
+                                && r.info.pi == Some(0x5201)
+                                && !r.info.ps.is_empty()
+                            {
+                                ps = Some(r.info.ps.clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(frames.len() >= 48_000, "audio arrives: {}", frames.len());
+        assert_eq!(ps.as_deref(), Some("TEST FM"), "RDS reaches the client");
+        let label = e.net_audio().unwrap();
+        assert!(label.ends_with("stereo"), "{label}");
+        if super::opus::available().is_ok() {
+            assert_eq!(label, "Opus 64 kb/s stereo", "twice the bit rate");
+        }
+        let tail = &frames[frames.len() / 2..];
+        let (l, r): (Vec<f32>, Vec<f32>) = tail.iter().map(|f| (f[0], f[1])).unzip();
+        assert!(
+            at(&l, 1_000.0) > 10.0 * at(&r, 1_000.0),
+            "left {} right {}",
+            at(&l, 1_000.0),
+            at(&r, 1_000.0)
+        );
+        let _ = Box::new(e).stop();
+        quit.store(true, Ordering::Relaxed);
+        h.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_viewer_sees_the_shared_screen_types_into_it_and_hears_it() {
         use super::cells::Grid;
         use super::share::{ShareEvent, ShareServer};
@@ -338,7 +471,10 @@ mod tests {
                     0.5 * (std::f32::consts::TAU * 1_000.0 * t).sin()
                 })
                 .collect();
-            let _ = tx.try_send(block);
+            let _ = tx.try_send(crate::engine::AudioBlock {
+                stereo: false,
+                frames: crate::engine::frames_of(&block, false),
+            });
         }
         let mut audio = Vec::new();
         wait(&mut || {
@@ -370,7 +506,10 @@ mod tests {
                     0.5 * (std::f32::consts::TAU * 1_000.0 * t).sin()
                 })
                 .collect();
-            let _ = tx.try_send(block);
+            let _ = tx.try_send(crate::engine::AudioBlock {
+                stereo: false,
+                frames: crate::engine::frames_of(&block, false),
+            });
         }
         let mut audio = Vec::new();
         wait(&mut || {
@@ -378,6 +517,33 @@ mod tests {
             audio.len() >= 24_000
         });
         assert!(at(&audio[audio.len() / 2..], 1_000.0) > 0.1, "PCM decodes");
+        // stereo audio (a stereo WFM VFO): the sharing side's status line
+        // follows it (0.6.10-b), and back to mono
+        for stereo in [true, false] {
+            let block = vec![0.1f32; 960];
+            let mut evs = Vec::new();
+            let want = if stereo {
+                "PCM 1536 kb/s stereo"
+            } else {
+                "PCM 768 kb/s"
+            };
+            wait(&mut || {
+                let _ = tx.try_send(crate::engine::AudioBlock {
+                    stereo,
+                    frames: crate::engine::frames_of(&block, false)
+                        .into_iter()
+                        .map(|[l, _]| [l, -l])
+                        .collect(),
+                });
+                let _ = v.take_audio();
+                evs.extend(share.events());
+                evs.contains(&ShareEvent::AudioNow(want.into()))
+            });
+            assert!(
+                evs.contains(&ShareEvent::AudioNow(want.into())),
+                "{want}: {evs:?}"
+            );
+        }
         // overlays and spectrum rows (asked for or not, they are passed)
         let ov = vec![super::wire::Overlay::Waterfall {
             rect: [5, 20, 100, 10],

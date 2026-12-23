@@ -13,6 +13,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde_json::Value;
 
 use super::frame::{Frame, Framer, Kind};
+use super::held::Held;
 use super::identify::{Evidence, Recent};
 use super::record::{self, Record, StationRef};
 use super::stations::{How, Query, Stations};
@@ -211,7 +212,14 @@ pub struct NavtexService {
     writer: Sender<WriteJob>,
     write_errors: Receiver<String>,
     notices: VecDeque<String>,
+    /// What the VFOs have open, kept against a crash (0.6.38-b).
+    held: Held,
 }
+
+/// The file of what the VFOs have open, in the message folder: the
+/// program's own (DSQrust's is `.dsqrust_navtex_open`), as both may write
+/// to one folder.
+pub const HELD_FILE: &str = ".shellsdr_navtex_open";
 
 impl NavtexService {
     /// The service for `dir`, viewing the local day of `now`.
@@ -248,6 +256,7 @@ impl NavtexService {
                 b.utc_hours = true;
                 b
             },
+            held: Held::new(&dir, HELD_FILE),
             dir,
             tz,
             prefs,
@@ -285,6 +294,7 @@ impl NavtexService {
             s.notice(n);
         }
         s.open_day(&s.local_date(now), true);
+        s.take_left();
         s
     }
 
@@ -323,6 +333,7 @@ impl NavtexService {
             return;
         }
         self.flush();
+        self.held = Held::new(&dir, HELD_FILE);
         self.dir = dir;
         self.regulars.reset();
         let (st, notes) = Stations::load(&self.dir);
@@ -333,6 +344,95 @@ impl NavtexService {
         self.own_lines.clear();
         let d = self.local_date(now);
         self.open_day(&d, true);
+        self.take_left();
+    }
+
+    /// What the receivers have open now (0.6.38-b): kept in [`HELD_FILE`]
+    /// every few seconds while it changes, against a crash or a kill.
+    pub fn hold(&mut self, open: Vec<(Frame, Origin)>) {
+        // a recording can be played again: only what is on the air
+        let lines = open
+            .iter()
+            .filter(|(_, o)| o.file.is_none())
+            .map(|(f, o)| {
+                let mut r = Record::from_frame(f, o.khz, &o.src, TimeSource::Wallclock);
+                r.rx = self.location;
+                r.to_line()
+            })
+            .collect();
+        self.held.set(lines);
+    }
+
+    /// What a program that ended without closing it left open: taken in as
+    /// received then, unless a day in view has it already.
+    fn take_left(&mut self) {
+        for line in self.held.take_left() {
+            let Some(mut r) = Record::from_line(&line) else {
+                continue;
+            };
+            let have = self.entries.iter().any(|e| {
+                e.rec.utc == r.utc && e.rec.khz == r.khz && e.rec.kind == r.kind && e.rec.id == r.id
+            });
+            if have {
+                continue;
+            }
+            let utc = r.utc as f64;
+            self.assign(&mut r, utc);
+            let _ = self.write(r);
+        }
+    }
+
+    /// Save the live text (0.6.38-b): what every VFO has open, a message
+    /// without its `NNNN` or a free text, goes to the list and the day
+    /// file, as `NNNN` would close it; the live text starts again and
+    /// reception goes on. How many VFOs had something.
+    /// With nothing open, the live text not yet in the list is saved as a
+    /// free text; the live text is left as it is when there was nothing to
+    /// save (0.6.40-b: it was cleared, and a message that had timed out
+    /// seemed lost).
+    pub fn save_live(&mut self) -> usize {
+        let before = self.reported_total();
+        let cut: Vec<Vec<Frame>> = self.sources.iter_mut().map(|(_, f, _)| f.cut()).collect();
+        if cut.iter().any(|c| !c.is_empty()) {
+            self.live.clear();
+            self.live_from.clear();
+        }
+        for (i, frames) in cut.into_iter().enumerate() {
+            self.accept_from(i, frames);
+        }
+        self.reported_total() - before
+    }
+
+    fn reported_total(&self) -> usize {
+        (self.reported.messages + self.reported.repeats + self.reported.texts) as usize
+    }
+
+    /// Reception stopped (0.6.38-b): what every VFO has open is closed as
+    /// it is.
+    pub fn close_open(&mut self) {
+        self.close_each(Framer::flush);
+    }
+
+    /// The NAVTEX VFOs on now, with their frequency (kHz): what a VFO that
+    /// went off or was turned away from its frequency had open is closed
+    /// (0.6.38-b).
+    pub fn keep_vfos(&mut self, on: &[(String, f64)]) {
+        let mut i = 0;
+        while i < self.sources.len() {
+            let (name, _, o) = &self.sources[i];
+            let now = on.iter().find(|(n, _)| n == name).map(|(_, k)| *k);
+            if now.is_some_and(|k| (k - o.khz).abs() < 1e-6) {
+                i += 1;
+                continue;
+            }
+            let closed = self.sources[i].1.flush();
+            self.accept_from(i, closed);
+            if now.is_none() {
+                self.sources.remove(i);
+            } else {
+                i += 1;
+            }
+        }
     }
 
     fn local_date(&self, utc: i64) -> String {
@@ -464,6 +564,15 @@ impl NavtexService {
         while let Ok(e) = self.write_errors.try_recv() {
             self.notice(e);
         }
+        let open = self
+            .sources
+            .iter()
+            .filter_map(|(_, f, o)| Some((f.peek()?, o.clone())))
+            .collect();
+        self.hold(open);
+        if let Err(e) = self.held.tick(now) {
+            self.notice(format!("cannot keep the live text: {e}"));
+        }
     }
 
     /// Read the whole lines appended to the day file since the last read.
@@ -594,8 +703,7 @@ impl NavtexService {
         if self.sources[i].2.khz != origin.khz {
             // the VFO moved: what was open belongs to the old frequency
             let closed = self.sources[i].1.flush();
-            let old = self.sources[i].2.clone();
-            self.accept_frames(closed, &old);
+            self.accept_from(i, closed);
         }
         self.sources[i].2 = origin.clone();
         self.clock = self.clock.max(t);
@@ -603,7 +711,19 @@ impl NavtexService {
             self.live_push(vfo, &origin, text);
         }
         let closed = self.sources[i].1.push(text, t);
-        self.accept_frames(closed, &origin);
+        self.accept_from(i, closed);
+    }
+
+    /// A line of its own in the combined live text (what became of what
+    /// came before it); the VFO's next text starts with its mark again.
+    fn live_mark(&mut self, vfo: &str, o: &Origin, note: &str) {
+        let name = if vfo.is_empty() { o.src.as_str() } else { vfo };
+        if !self.live.is_empty() && !self.live.ends_with('\n') {
+            self.live.push('\n');
+        }
+        self.live
+            .push_str(&format!("[{name} {:.1}] {note}\n", o.khz));
+        self.live_from.clear();
     }
 
     /// The combined live text, a VFO's run starting with its mark.
@@ -634,8 +754,21 @@ impl NavtexService {
     fn close_each(&mut self, mut f: impl FnMut(&mut Framer) -> Vec<Frame>) {
         for i in 0..self.sources.len() {
             let closed = f(&mut self.sources[i].1);
-            let o = self.sources[i].2.clone();
-            self.accept_frames(closed, &o);
+            self.accept_from(i, closed);
+        }
+    }
+
+    /// Frames closed by source `i`'s framer: to the list, and a line in
+    /// the live text saying where each went (0.6.40-b).
+    fn accept_from(&mut self, i: usize, frames: Vec<Frame>) {
+        if frames.is_empty() {
+            return;
+        }
+        let o = self.sources[i].2.clone();
+        let vfo = self.sources[i].0.clone();
+        for note in self.accept_frames(frames, &o) {
+            self.sources[i].1.mark(&note);
+            self.live_mark(&vfo, &o, &note);
         }
     }
 
@@ -656,16 +789,19 @@ impl NavtexService {
     }
 
     /// Frames closed by a framer of the caller's (one per source, when
-    /// several decode at once; DSQrust), from `o`.
-    pub fn accept_frames(&mut self, frames: Vec<Frame>, o: &Origin) {
+    /// several decode at once; DSQrust), from `o`. What became of each, a
+    /// line for the live text.
+    pub fn accept_frames(&mut self, frames: Vec<Frame>, o: &Origin) -> Vec<String> {
+        let mut notes = Vec::new();
         for f in frames {
             let ts = o.file.as_ref().map_or(TimeSource::Wallclock, |(_, t)| *t);
             let mut r = Record::from_frame(&f, o.khz, &o.src, ts);
             r.file = o.file.as_ref().map(|(n, _)| n.clone());
             r.rx = self.location;
             self.assign(&mut r, f.start);
-            self.write(r);
+            notes.push(self.write(r));
         }
+        notes
     }
 
     /// A record's station and what its text is about (spec 52): a
@@ -711,7 +847,9 @@ impl NavtexService {
         }
     }
 
-    fn write(&mut self, r: Record) {
+    /// To the day file and, today, the list; what became of it, for the
+    /// live text.
+    fn write(&mut self, r: Record) -> String {
         let line = r.to_line();
         let date = self.local_date(r.utc);
         let path = self.dir.join(format!("{date}.ndjson"));
@@ -732,10 +870,11 @@ impl NavtexService {
         );
         self.count_reported(&r, new_key, &summary);
         if date != self.day {
-            return;
+            return format!("-- in the day file {date} --");
         }
         *self.own_lines.entry(line).or_insert(0) += 1;
         let i = self.add(r);
+        let note = self.note_of(i);
         if sar {
             self.alert = Some(AlertInfo {
                 summary: summary.clone(),
@@ -749,6 +888,33 @@ impl NavtexService {
             }
         }
         self.refilter_keep_selection();
+        note
+    }
+
+    /// Where entry `i` went, for the live text: `-- in the list: EA66,
+    /// copy 3 (Every copy lists each) --`.
+    fn note_of(&self, i: usize) -> String {
+        let r = &self.entries[i].rec;
+        let what = match r.kind {
+            Kind::Text => "free text".to_string(),
+            Kind::Message if r.id.is_empty() => "a message".to_string(),
+            Kind::Message => r.id.clone(),
+        };
+        let mut s = format!("-- in the list: {what}");
+        if r.kind == Kind::Message && !r.complete {
+            s += ", incomplete";
+        }
+        let n = self.received_times(i);
+        if n > 1 {
+            s += &format!(", copy {n}");
+            if !self.prefs.every_copy {
+                s += " (listed once; Every copy lists each)";
+            }
+        }
+        if !self.passes(r) {
+            s += " (a filter hides it)";
+        }
+        s + " --"
     }
 
     /// Count a received record for the Report.
@@ -790,6 +956,8 @@ impl NavtexService {
     pub fn flush(&mut self) {
         self.close_each(Framer::flush);
         self.flush_writer();
+        // everything open is in the day files now
+        let _ = self.held.clear();
     }
 
     fn flush_writer(&mut self) {
@@ -1218,6 +1386,7 @@ pub fn detail_fields(r: &Record, tz: &TimeZone, times: usize) -> Vec<(String, St
                     "letter read as {}, taken as the time slot's",
                     r.b1.map(String::from).unwrap_or_default()
                 ),
+                How::Name => "named in the text as the sender".to_string(),
             };
             let call = if s.call.is_empty() {
                 String::new()
@@ -1317,6 +1486,111 @@ mod tests {
         for (i, ch) in text.chars().enumerate() {
             s.receive(&ch.to_string(), t + i as f64 * 0.14, o518());
         }
+    }
+
+    #[test]
+    fn a_timed_out_message_says_where_it_went_and_save_live_keeps_the_live_text() {
+        let (_t, mut s) = svc("timed-out");
+        let t = NOW as f64;
+        let msg = "ZCZC EA66\nMONDOLFO RADIO\nBOCCHE DI PORTO LIDO\nNNNN\n";
+        send(&mut s, msg, t);
+        assert_eq!(s.total(), 1);
+        assert!(s.live().contains("-- in the list: EA66 --"), "{}", s.live());
+        // the same message again, broken off: no new row, a copy
+        send(&mut s, "ZCZC EA66\nMONDOLFO RADIO\nBOCCHE", t + 600.0);
+        s.set_clock(t + 700.0);
+        s.tick(NOW + 700);
+        assert_eq!(s.len(), 1, "listed once");
+        let live = s.live().to_string();
+        assert!(
+            live.ends_with(
+                "-- in the list: EA66, incomplete, copy 2 (listed once; Every copy lists each) --\n"
+            ),
+            "{live}"
+        );
+        // all of it is in the list: nothing saved, the live text kept
+        assert_eq!(s.save_live(), 0);
+        assert_eq!(s.live(), live);
+        // a few characters after it, too few for a free text: saved by hand
+        send(&mut s, "DE SVO QSL", t + 800.0);
+        s.set_clock(t + 900.0);
+        s.tick(NOW + 900);
+        assert_eq!(s.save_live(), 1);
+        let last = &s.entries().last().unwrap().rec;
+        assert_eq!(
+            (last.kind, last.text.as_str()),
+            (Kind::Text, "DE SVO QSL\n")
+        );
+        assert_eq!(last.de.as_deref(), Some("SVO"));
+        assert_eq!(s.live(), "-- in the list: free text --\n");
+    }
+
+    #[test]
+    fn the_live_text_is_saved_on_request_and_what_a_crash_left_is_taken_in() {
+        let (tmp, mut s) = svc("held");
+        let t = NOW as f64;
+        send(
+            &mut s,
+            "CQ CQ CQ DE SVO SVO SVO NW PRESS\nATHENS NEWS AGENCY BULLETIN\n",
+            t,
+        );
+        assert_eq!(s.total(), 0, "a free text is open, not in the list");
+        // saved by hand: in the list and the day file, reception goes on
+        assert_eq!(s.save_live(), 1);
+        assert_eq!(s.total(), 1);
+        assert_eq!(s.row(0).unwrap().rec.de.as_deref(), Some("SVO"));
+        assert_eq!(s.live(), "-- in the list: free text --\n");
+        send(
+            &mut s,
+            "ZCZC EA66\nMONDOLFO RADIO\nBOCCHE DI PORTO LIDO\n",
+            t + 30.0,
+        );
+        assert_eq!(s.total(), 1);
+        s.tick(NOW + 70);
+        let held = tmp.0.join(HELD_FILE);
+        assert!(held.exists());
+        // the program is killed: no flush; the next one takes it in, once
+        s.flush_writer();
+        std::mem::forget(s);
+        let mut next =
+            NavtexService::new(tmp.0.clone(), tz(), NavtexPrefs::default(), None, NOW + 100);
+        next.set_notifier(|_, _, _| {});
+        let ids: Vec<String> = next.entries().iter().map(|e| e.rec.id.clone()).collect();
+        assert_eq!(ids, vec!["".to_string(), "EA66".to_string()], "{ids:?}");
+        let ea66 = &next.entries()[1].rec;
+        assert!(!ea66.complete);
+        assert_eq!(ea66.st.as_ref().map(|x| x.name.as_str()), Some("Mondolfo"));
+        assert!(!held.exists());
+        next.flush();
+        let again =
+            NavtexService::new(tmp.0.clone(), tz(), NavtexPrefs::default(), None, NOW + 200);
+        assert_eq!(again.total(), 2, "taken in once");
+    }
+
+    #[test]
+    fn a_vfo_turned_off_or_away_closes_what_it_had_open() {
+        let (_tmp, mut s) = svc("vfos");
+        let t = NOW as f64;
+        for (vfo, khz) in [("A", 518.0), ("B", 490.0)] {
+            let o = Origin {
+                khz,
+                src: format!("NAVTEX {khz:.1} kHz"),
+                file: None,
+            };
+            for (i, ch) in "ZCZC EA01\nMONDOLFO RADIO\nTEST\n".chars().enumerate() {
+                s.receive_from(vfo, &ch.to_string(), t + i as f64 * 0.14, o.clone());
+            }
+        }
+        assert_eq!(s.total(), 0);
+        // B moved to 518: closed; A still on: open
+        s.keep_vfos(&[("A".into(), 518.0), ("B".into(), 518.0)]);
+        assert_eq!(s.total(), 1);
+        // A turned off
+        s.keep_vfos(&[("B".into(), 518.0)]);
+        assert_eq!(s.total(), 2);
+        // reception stopped: nothing left open
+        s.close_open();
+        assert_eq!(s.total(), 2);
     }
 
     #[test]

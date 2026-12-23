@@ -30,6 +30,47 @@ fn main() {
     #[cfg(feature = "soapy")]
     soapysdr::configure_logging();
 
+    // Plugins (spec 47.5, 47.13): list them, or run one on a recording.
+    if args.plugins {
+        let lines = shellsdr::vfo::types::plugin::report_lines();
+        if lines.is_empty() {
+            println!("No plugins. Folders searched:");
+            for d in shellsdr::vfo::types::plugin::loader::default_plugin_dirs() {
+                println!("  {}", d.display());
+            }
+        }
+        for l in lines {
+            println!("{l}");
+        }
+        return;
+    }
+    if let Some(shellsdr::cli::Command::PluginRun {
+        file,
+        iq,
+        vfo,
+        center,
+        settings,
+        audio,
+    }) = args.command.clone()
+    {
+        let a = shellsdr::vfo::types::plugin::run::RunArgs {
+            plugin: file,
+            iq,
+            vfo_hz: vfo,
+            center_hz: center,
+            settings,
+            audio,
+        };
+        match shellsdr::vfo::types::plugin::run::run(&a, &mut std::io::stdout()) {
+            Ok(sum) if sum.failure.is_none() => return,
+            Ok(_) => std::process::exit(1),
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     #[cfg(not(feature = "gui"))]
     if args.gui {
         eprintln!("error: this ShellSDR was built without the window (cargo feature `gui`)");
@@ -121,11 +162,15 @@ fn main() {
     }
     // The report (statistics and the event log) of this profile.
     state.open_report(&config_path);
+    // Plugin types keep their preferences beside the profile (spec 47.10).
+    state.plugins.config_dir = config_path.parent().map(std::path::Path::to_path_buf);
 
     // Populate the per-VFO audio output list from enumeration (cpal/ALSA PCMs
     // plus PipeWire sinks) so the VFO Audio picker lists real outputs.
     state.set_audio_options(shellsdr::engine::audio::output_options());
 
+    // a kill, Ctrl+C or the terminal closed quits as q would (0.6.38-b)
+    shellsdr::signals::install();
     #[cfg(feature = "gui")]
     let run_result = if args.gui {
         shellsdr::gui::run_app(&mut state, base_dir.join("ShellSDR"))
@@ -134,6 +179,9 @@ fn main() {
     };
     #[cfg(not(feature = "gui"))]
     let run_result = ui::run::run(&mut state);
+    // whatever ended the loop (an error, the terminal gone), what the
+    // NAVTEX and RTTY VFOs have open is written
+    state.flush_texts();
 
     // Persist current settings on exit (best effort). A profile written by a
     // newer ShellSDR is never overwritten (spec 13.9).

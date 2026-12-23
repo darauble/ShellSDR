@@ -252,7 +252,7 @@ pub fn run_app(state: &mut AppState, config_dir: PathBuf) -> io::Result<()> {
                     prefs,
                     path,
                     plots: paint::Plots::default(),
-                    down: None,
+                    down: Down::default(),
                 }))
             }),
         );
@@ -352,9 +352,14 @@ pub(crate) fn set_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// A button held down and the cell it went down on (its release goes to
-/// the same cell).
-pub(crate) type Down = Option<(egui::PointerButton, u16, u16)>;
+/// What is held down: a button and the cell it went down on (its release
+/// goes to the same cell), and Ctrl (the screen shows the module numbers
+/// while it is held, spec 68).
+#[derive(Debug, Default)]
+pub(crate) struct Down {
+    button: Option<(egui::PointerButton, u16, u16)>,
+    ctrl: bool,
+}
 
 /// Paint a shared screen into `area` (its cells, then the spectra,
 /// waterfalls and pictures over their rectangles) and turn the window's
@@ -379,7 +384,7 @@ pub(crate) fn screen(
     let origin = area.min;
     paint::grid(&p, origin, cell, font, grid);
     plots.push(new_rows);
-    plots.paint(&ctx, &p, origin, cell, overlays, pictures);
+    plots.paint(&ctx, &p, origin, cell, grid, overlays, pictures);
     let mut out = Vec::new();
     let (gc, gr) = (grid.cols.max(1), grid.rows.max(1));
     let to_cell = |pos: Pos2| {
@@ -390,6 +395,12 @@ pub(crate) fn screen(
         )
     };
     let events = ctx.input(|i| i.events.clone());
+    // Ctrl pressed or released: as the kitty keyboard protocol tells it
+    let ctrl = ctx.input(|i| i.modifiers.ctrl);
+    if ctrl != down.ctrl {
+        down.ctrl = ctrl;
+        out.push(keys::ctrl(ctrl));
+    }
     // Alt+letter came as a key already (Alt+M: a window's mute)
     let alt = ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl);
     let hover = ctx.input(|i| i.pointer.hover_pos());
@@ -424,10 +435,10 @@ pub(crate) fn screen(
                         continue;
                     }
                     let (c, r) = to_cell(pos);
-                    *down = Some((button, c, r));
+                    down.button = Some((button, c, r));
                     (c, r)
                 } else {
-                    match down.take() {
+                    match down.button.take() {
                         Some((b, c, r)) if b == button => (c, r),
                         _ => continue,
                     }

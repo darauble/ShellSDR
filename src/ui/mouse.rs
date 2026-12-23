@@ -91,6 +91,37 @@ pub enum HitTarget {
     AleList,
     AleRow(usize),
     AleDetail,
+    /// The WSJT view (0.6.22-b): tabs, F-keys, list rows.
+    WsjtView,
+    WsjtFKey(u8),
+    WsjtTab(u8),
+    WsjtRow(usize),
+    /// A plugin type's view (0.6.2-b): as ALE's.
+    PluginView,
+    PluginBanner,
+    PluginMenuTitle(usize),
+    PluginMenuItem(usize, usize),
+    PluginMenuFrame,
+    PluginFKey(u8),
+    PluginTab(u8),
+    PluginList,
+    PluginRow(usize),
+    PluginDetail,
+    /// A plugin plot's area (an audio or the plugin's own plot).
+    PluginPlot {
+        x: u16,
+        cols: u16,
+    },
+    /// The RDS window (0.6.7-b): its log, and an alternative frequency
+    /// (kHz) to tune to.
+    RdsLog,
+    RdsAf(u32),
+    /// A row of the FM Regulars (0.6.8-b).
+    RdsRegRow(usize),
+    /// A row of the FM scan's station table (0.6.9-b).
+    RdsScanRow(usize),
+    /// A button of the RDS window (0.6.9-b).
+    RdsButton(crate::rds_regulars_app::RdsButton),
     NavtexView,
     NavtexBanner,
     NavtexMenuTitle(usize),
@@ -244,8 +275,10 @@ pub enum HitTarget {
     SchedField(crate::schedule::module::SchedField),
     /// A switch on the Schedule page's settings row.
     SchedSetting(crate::schedule::module::SchedSetting),
-    /// A job row on the Schedule page (index into the jobs).
+    /// A row on the Schedule page (index into the module's rows).
     SchedPageRow(usize),
+    /// A group's ▶ / ▼ (folds it; spec 64).
+    SchedFold(u64),
     /// A list row / list button on the Schedule page.
     SchedPageList(usize),
     SchedListButton(crate::schedule::module::SchedListButton),
@@ -259,8 +292,24 @@ pub enum HitTarget {
     SchedEdButton(EditorButton),
     /// `[Fit]` / `[Bookmark]` beside the schedule editor's center.
     SchedEdCenter(crate::schedule::editor::CenterTool),
+    /// `[Convert to group]` on the schedule editor's Group row (spec 64).
+    SchedEdToGroup,
     /// Any other cell inside the schedule editor.
     SchedEdFrame,
+    /// A group editor field row (spec 64).
+    SchedGrpField(crate::schedule::group_editor::GroupField),
+    /// One weekday toggle of the group editor.
+    SchedGrpDay(usize),
+    /// A job row of the group editor (index into its jobs).
+    SchedGrpJob(usize),
+    /// `[▲] [▼] [Out]` on the group editor's job row.
+    SchedGrpTool(usize, crate::schedule::group_editor::JobTool),
+    /// `[Add job…] [Create job…]`.
+    SchedGrpJobButton(crate::schedule::group_editor::JobButton),
+    /// The group editor's Apply / Cancel.
+    SchedGrpButton(EditorButton),
+    /// Any other cell inside the group editor.
+    SchedGrpFrame,
     /// Any cell inside the help popup.
     HelpFrame,
     /// The spectrum or waterfall plot (click-to-tune): its first screen
@@ -475,6 +524,11 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
         click_sched_editor(state, target);
         return;
     }
+    // The group editor too (spec 64).
+    if state.sched_group_editor.is_some() {
+        click_group_editor(state, target);
+        return;
+    }
 
     // The views' open menus: an item runs, a title switches menus, a click
     // elsewhere closes it.
@@ -543,6 +597,15 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
         }
         return;
     }
+    if state.plugin_menu_open() {
+        match target {
+            Some(HitTarget::PluginMenuItem(top, i)) => state.plugin_menu_item(top, i),
+            Some(HitTarget::PluginMenuTitle(i)) => state.plugin_menu_title(i),
+            Some(HitTarget::PluginMenuFrame) => {}
+            _ => state.plugin_close_menu(),
+        }
+        return;
+    }
     if state.navtex_ui.menu.is_some() {
         match target {
             Some(HitTarget::NavtexMenuItem(top, i)) => {
@@ -578,8 +641,31 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
     // The channel view does not tune (only the main spectrum and waterfall
     // do): in the Voice view a click places or selects a notch there
     // (0.4.14), read off the frame the user saw.
+    if let Some(HitTarget::PluginPlot { x, cols }) = target {
+        blur_edits(state, target);
+        state.nav.focus = Focus::WorkArea;
+        if let crate::plugin_tabs::Shown::Plot(decl) = state.plugin_shown() {
+            let (left, span) = state.plugin_plot_axis(&decl);
+            let n = f64::from(cols.max(2) - 1);
+            let v = left + f64::from(col.saturating_sub(x).min(cols)) / n * span;
+            state.plugin_plot_click(v, span / n);
+        }
+        return;
+    }
     if let Some(HitTarget::ZoomPlot { x, cols }) = target {
         blur_edits(state, target);
+        if state.plugin_view_shown() {
+            // a plugin's channel plot: Hz from the VFO
+            let span = state.zoom_span_hz;
+            let off = crate::ui::spectrum::col_to_offset(
+                usize::from(col.saturating_sub(x)),
+                span,
+                usize::from(cols),
+            ) + state.view.as_ref().map_or(0.0, |v| v.center_offset);
+            state.nav.focus = Focus::WorkArea;
+            state.plugin_plot_click(off, span / f64::from(cols.max(1)));
+            return;
+        }
         if state.radio.active().is_voice() {
             let span = state.zoom_span_hz;
             let off = crate::ui::spectrum::col_to_offset(
@@ -657,6 +743,7 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
             match f {
                 SourceField::Kind => state.toggle_source_kind(),
                 SourceField::Agc => state.source_adjust(1),
+                SourceField::AskToStop => state.source.ask_to_stop = !state.source.ask_to_stop,
                 SourceField::Device
                 | SourceField::SampleRate
                 | SourceField::Decimation
@@ -921,6 +1008,7 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
                 state.schedule_request(req);
             }
         }
+        HitTarget::SchedFold(id) => state.schedule.toggle_fold(id),
         HitTarget::SchedRow(pos) => {
             // First click selects; a click on the selected row edits it.
             use crate::schedule::module::SchedField;
@@ -953,7 +1041,15 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
         | HitTarget::SchedEdDay(_)
         | HitTarget::SchedEdButton(_)
         | HitTarget::SchedEdCenter(_)
+        | HitTarget::SchedEdToGroup
         | HitTarget::SchedEdFrame
+        | HitTarget::SchedGrpField(_)
+        | HitTarget::SchedGrpDay(_)
+        | HitTarget::SchedGrpJob(_)
+        | HitTarget::SchedGrpTool(..)
+        | HitTarget::SchedGrpJobButton(_)
+        | HitTarget::SchedGrpButton(_)
+        | HitTarget::SchedGrpFrame
         | HitTarget::HelpFrame => {}
         // Handled before the focus-out above.
         HitTarget::Plot { .. } | HitTarget::ZoomPlot { .. } => {}
@@ -987,6 +1083,21 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
         | HitTarget::AleList
         | HitTarget::AleRow(_)
         | HitTarget::AleDetail
+        | HitTarget::WsjtView
+        | HitTarget::WsjtFKey(_)
+        | HitTarget::WsjtTab(_)
+        | HitTarget::WsjtRow(_)
+        | HitTarget::PluginView
+        | HitTarget::PluginBanner
+        | HitTarget::PluginMenuTitle(_)
+        | HitTarget::PluginMenuItem(..)
+        | HitTarget::PluginMenuFrame
+        | HitTarget::PluginFKey(_)
+        | HitTarget::PluginTab(_)
+        | HitTarget::PluginList
+        | HitTarget::PluginRow(_)
+        | HitTarget::PluginDetail
+        | HitTarget::PluginPlot { .. }
         | HitTarget::NavtexView
         | HitTarget::NavtexBanner
         | HitTarget::NavtexMenuTitle(_)
@@ -996,6 +1107,11 @@ fn click(state: &mut AppState, target: Option<HitTarget>, col: u16) {
         | HitTarget::NavtexList
         | HitTarget::NavtexRow(_)
         | HitTarget::NavtexDetail
+        | HitTarget::RdsLog
+        | HitTarget::RdsAf(_)
+        | HitTarget::RdsRegRow(_)
+        | HitTarget::RdsButton(_)
+        | HitTarget::RdsScanRow(_)
         | HitTarget::FaxView
         | HitTarget::FaxMenuTitle(_)
         | HitTarget::FaxMenuItem(..)
@@ -1043,9 +1159,47 @@ fn click_sched_editor(state: &mut AppState, target: Option<HitTarget>) {
         }
         Some(HitTarget::SchedEdButton(b)) => ed.press(b),
         Some(HitTarget::SchedEdCenter(t)) => ed.press_center(t),
+        Some(HitTarget::SchedEdToGroup) => ed.convert(),
         _ => SchedEditorOutcome::Open,
     };
     state.sched_editor_outcome(outcome);
+}
+
+/// A click while the group editor is open (spec 64): a field is selected
+/// and activated like ENTER, a job row selected, a button pressed.
+fn click_group_editor(state: &mut AppState, target: Option<HitTarget>) {
+    use crate::schedule::group_editor::{GroupField, GroupOutcome};
+    let Some(ed) = &mut state.sched_group_editor else {
+        return;
+    };
+    let outcome = match target {
+        Some(HitTarget::SchedGrpField(f)) => {
+            if (ed.is_editing() && ed.field() == f) || !ed.is_enabled(f) {
+                return;
+            }
+            ed.select_field(f);
+            match f {
+                GroupField::Days => GroupOutcome::Open,
+                _ => ed.enter(),
+            }
+        }
+        Some(HitTarget::SchedGrpDay(i)) => {
+            ed.toggle_day(i);
+            GroupOutcome::Open
+        }
+        Some(HitTarget::SchedGrpJob(i)) => {
+            ed.select_job(i);
+            GroupOutcome::Open
+        }
+        Some(HitTarget::SchedGrpTool(i, t)) => {
+            ed.press_tool(i, t);
+            GroupOutcome::Open
+        }
+        Some(HitTarget::SchedGrpJobButton(b)) => ed.press_job_button(b),
+        Some(HitTarget::SchedGrpButton(b)) => ed.press(b),
+        _ => GroupOutcome::Open,
+    };
+    state.sched_group_outcome(outcome);
 }
 
 /// A click while the bookmark editor is open: select the field and activate
@@ -1208,6 +1362,46 @@ fn click_dsc(state: &mut AppState, t: HitTarget, col: u16) -> bool {
             state.ale_ui.part = crate::ale_app::AlePart::List;
         }
         HitTarget::AleMenuItem(..) | HitTarget::AleMenuFrame => {}
+        HitTarget::WsjtFKey(k) => state.wsjt_fkey(k),
+        HitTarget::WsjtTab(i) => {
+            state.nav.focus = Focus::WorkArea;
+            state.wsjt_click_tab(i);
+        }
+        HitTarget::WsjtRow(r) => state.wsjt_click_row(r),
+        HitTarget::WsjtView => state.nav.focus = Focus::WorkArea,
+        HitTarget::PluginFKey(k) => state.plugin_fkey(k),
+        HitTarget::PluginMenuTitle(i) => state.plugin_menu_title(i),
+        HitTarget::PluginRow(r) => state.plugin_click_row(r),
+        HitTarget::PluginTab(i) => {
+            state.nav.focus = Focus::WorkArea;
+            state.plugin_click_tab(i);
+        }
+        HitTarget::PluginBanner => state.plugin_click_banner(),
+        HitTarget::PluginDetail => state.plugin_set_part(crate::plugin_app::PluginPart::Detail),
+        HitTarget::PluginList | HitTarget::PluginView => {
+            state.plugin_set_part(crate::plugin_app::PluginPart::List)
+        }
+        HitTarget::PluginMenuItem(..) | HitTarget::PluginMenuFrame => {}
+        HitTarget::RdsAf(khz) => state.rds_tune_af(khz),
+        HitTarget::RdsLog => {}
+        HitTarget::RdsButton(b) => state.rds_button(b),
+        HitTarget::RdsScanRow(i) => {
+            // a second click on the selected row tunes there
+            if let Some(r) = state.fm_found.as_mut() {
+                if r.sel == i {
+                    state.rds_key(crate::ui::run::Action::Enter);
+                } else {
+                    r.sel = i;
+                }
+            }
+        }
+        HitTarget::RdsRegRow(i) => {
+            if state.rds_regs.selected_row() == Some(i) {
+                state.rds_key(crate::ui::run::Action::Enter);
+            } else {
+                state.rds_regs.select_row(i);
+            }
+        }
         HitTarget::NavtexFKey(k) => state.navtex_fkey(k),
         HitTarget::NavtexMenuTitle(i) => state.navtex_ui.menu = Some((i, 0)),
         HitTarget::NavtexRow(r) => state.navtex_click_row(r),
@@ -1288,7 +1482,7 @@ fn wheel(
         wheel_editor(ed, target, dir);
         return;
     }
-    if state.sched_editor.is_some() {
+    if state.sched_editor.is_some() || state.sched_group_editor.is_some() {
         return;
     }
     if state.arrange.is_some() {
@@ -1314,6 +1508,17 @@ fn wheel(
             state.hfdl_key(up);
             return;
         }
+        Some(HitTarget::RdsLog | HitTarget::RdsRegRow(_) | HitTarget::RdsScanRow(_)) => {
+            let a = if dir > 0 {
+                crate::ui::run::Action::Up
+            } else {
+                crate::ui::run::Action::Down
+            };
+            for _ in 0..WHEEL_ROWS {
+                state.rds_key(a);
+            }
+            return;
+        }
         Some(HitTarget::AleList | HitTarget::AleRow(_)) => {
             let up = if dir > 0 {
                 crate::ui::run::Action::Up
@@ -1322,6 +1527,31 @@ fn wheel(
             };
             state.ale_ui.part = crate::ale_app::AlePart::List;
             state.ale_key(up);
+            return;
+        }
+        Some(HitTarget::WsjtView | HitTarget::WsjtRow(_)) => {
+            let up = if dir > 0 {
+                crate::ui::run::Action::Up
+            } else {
+                crate::ui::run::Action::Down
+            };
+            for _ in 0..WHEEL_ROWS {
+                state.wsjt_key(up);
+            }
+            return;
+        }
+        Some(HitTarget::PluginList | HitTarget::PluginRow(_)) => {
+            let up = if dir > 0 {
+                crate::ui::run::Action::Up
+            } else {
+                crate::ui::run::Action::Down
+            };
+            state.plugin_set_part(crate::plugin_app::PluginPart::List);
+            state.plugin_key(up);
+            return;
+        }
+        Some(HitTarget::PluginDetail) => {
+            state.plugin_scroll_detail(dir > 0, WHEEL_ROWS as usize);
             return;
         }
         Some(HitTarget::AleDetail) => {
@@ -1545,6 +1775,7 @@ fn wheel_on_selected_control(state: &mut AppState, target: Option<HitTarget>, di
                 SourceField::Kind
                 | SourceField::Device
                 | SourceField::Agc
+                | SourceField::AskToStop
                 | SourceField::FilePath
                 | SourceField::FileTransport
                 | SourceField::FileBack
@@ -1734,6 +1965,91 @@ mod tests {
         click_text(&mut s, "Local time");
         assert!(s.schedule.local_time);
         assert_eq!(s.nav.focus, Focus::WorkArea);
+    }
+
+    #[test]
+    fn groups_show_folded_and_open_in_the_panel_and_the_page_and_fold_by_click() {
+        use crate::schedule::group::Group;
+        use crate::schedule::job::{BookmarkRef, Job};
+        use crate::schedule::window::Window;
+        let mut s = schedule_state();
+        let job = |name: &str| Job {
+            bookmark: BookmarkRef {
+                list: "Ships".into(),
+                name: name.into(),
+            },
+            ..Job::default()
+        };
+        s.schedule.save_job(None, job("NAVTEX"));
+        // two Record jobs on Master would overlap (`!`): a Tune only one
+        s.schedule.save_job(
+            None,
+            Job {
+                action: crate::schedule::job::JobAction::Tune,
+                ..job("Second")
+            },
+        );
+        let ids: Vec<u64> = s.schedule.jobs().iter().map(|j| j.id).collect();
+        let g = s.schedule.save_group(
+            None,
+            Group {
+                name: "Watch".into(),
+                window: Window::new(800, 900, [true; 7]),
+                has_end: true,
+                ..Group::default()
+            },
+            &ids,
+        );
+        // The panel: the group's row, its jobs indented without a time.
+        let (rows, _) = draw_std(&mut s);
+        find(&rows, "›▼ 0800-0900 RT");
+        find(&rows, "   x N   NAVTEX");
+        find(&rows, "   x T   Second");
+        // The page: the group's row with its count; the details.
+        click_text(&mut s, "[Manager]");
+        let (rows, _) = draw_std(&mut s);
+        find(&rows, "Watch (2 jobs)");
+        find(&rows, "7Group");
+        find(
+            &rows,
+            "Order: 1 N NAVTEX on 1 Master; 2 T Second on 1 Master",
+        );
+        // A click on ▼ folds it: its jobs go from both.
+        let (rows, hits) = draw_std(&mut s);
+        let (x, y) = find(&rows, "▼ 0800");
+        click_at(&mut s, &hits, (x, y));
+        assert!(s.schedule.group(g).unwrap().folded);
+        let (rows, _) = draw_std(&mut s);
+        find(&rows, "▶ 0800");
+        // (the group's details below still name its jobs)
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.contains("Second") && !r.contains("Order:")),
+            "folded:\n{}",
+            rows.join("\n")
+        );
+        // F3 on the group opens its editor in the page.
+        s.page_fkey(3);
+        let (rows, _) = draw_std(&mut s);
+        find(&rows, "Edit group");
+        find(&rows, "[Create job…]");
+        click_text(&mut s, "[Cancel]");
+        assert!(s.sched_group_editor.is_none());
+    }
+
+    #[test]
+    fn convert_to_group_clicks_in_the_job_editor() {
+        let mut s = schedule_state();
+        click_text(&mut s, "[Manager]");
+        click_text(&mut s, "2Add");
+        click_text(&mut s, "NAVTEX (518 kHz)");
+        let (rows, _) = draw_std(&mut s);
+        find(&rows, "◂ (none) ▸  [Convert to group]");
+        click_text(&mut s, "[Convert to group]");
+        assert!(s.sched_editor.is_none(), "saved");
+        assert_eq!(s.schedule.groups()[0].name, "NAVTEX");
+        assert!(s.sched_group_editor.is_some(), "its editor, to name it");
     }
 
     #[test]
@@ -2453,8 +2769,9 @@ mod tests {
     #[test]
     fn clicking_a_module_header_focuses_it() {
         let mut s = AppState::with_mock_source();
-        click_text(&mut s, "] Bookmarks");
-        assert_eq!(s.nav.focus, Focus::Bookmarks);
+        assert_ne!(s.nav.focus, Focus::Radio);
+        click_text(&mut s, "] 1 Master");
+        assert_eq!(s.nav.focus, Focus::Radio);
     }
 
     #[test]
@@ -2771,6 +3088,7 @@ mod tests {
             audio_db: vec![-90.0; 512],
             level_db: -50.0,
             agc_gain_db: Some(30.0),
+            pilot: None,
         });
         assert_eq!(s.zoom_span_hz, 8_400.0, "+/-1.5 x 2800 Hz");
         let (rows, hits) = draw_std(&mut s);

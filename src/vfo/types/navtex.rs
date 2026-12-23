@@ -12,9 +12,8 @@ use super::{
     DataItem, DecoderMeter, NAVTEX, NativeOutput, ProcessorMeters, Schema, Settings, VfoProcessor,
     VfoType,
 };
-use crate::dsp::channelizer::Channelizer;
-use crate::dsp::nco::Nco;
 use crate::navtex::sitor::Receiver;
+use crate::vfo::front::{self, Conditioning, Front, FrontSpec};
 
 pub use super::dsc::{MESSAGE_DIR, message_dir};
 
@@ -50,11 +49,11 @@ impl VfoType for NavtexType {
     fn schema(&self, _: &Settings) -> Schema {
         serde_json::from_value(json!({
             "vfo_type": NAVTEX,
-            "fields": [
-                {"key": REVERSE, "label": "Reverse", "kind": "bool", "default": false,
-                 "bookmark": true},
-                {"key": MESSAGE_DIR, "label": "Messages", "kind": "path", "default": ""}
-            ]
+            "fields": front::with_fields(vec![
+                json!({"key": REVERSE, "label": "Reverse", "kind": "bool", "default": false,
+                 "bookmark": true}),
+                json!({"key": MESSAGE_DIR, "label": "Messages", "kind": "path", "default": ""})
+            ])
         }))
         .expect("navtex schema is valid")
     }
@@ -76,7 +75,7 @@ impl VfoType for NavtexType {
     }
 
     fn dsp_settings(&self, settings: &Settings) -> Settings {
-        let mut s = Settings::new();
+        let mut s = front::keys_of(settings);
         s.insert(REVERSE.into(), Value::from(reverse(settings)));
         s
     }
@@ -117,21 +116,20 @@ impl VfoType for NavtexType {
     ) -> Box<dyn VfoProcessor> {
         let mut p = NavtexProcessor::new(source_rate_hz, offset_hz);
         p.rx.set_reverse(reverse(settings));
+        p.set_conditioning(&Conditioning::for_decoder(settings));
         Box::new(p)
     }
 }
 
 /// The NAVTEX DSP: NCO -> channelizer -> SITOR-B receiver.
 pub struct NavtexProcessor {
-    nco: Nco,
-    chan: Channelizer,
+    front: Front,
     rate: f64,
     rx: Receiver,
     /// Channel samples fed so far, and when the last status went out.
     fed: u64,
     status_at: u64,
     power: f64,
-    last_chan: Vec<Complex32>,
     found: Vec<DataItem>,
 }
 
@@ -139,17 +137,20 @@ impl NavtexProcessor {
     /// For wideband IQ at `source_rate` with the NAVTEX frequency `offset`
     /// Hz from its centre.
     pub fn new(source_rate: f64, offset: f64) -> Self {
-        let chan = Channelizer::new(source_rate, MIN_IQ_RATE);
-        let rate = chan.out_rate();
+        let front = Front::new(FrontSpec {
+            source_rate_hz: source_rate,
+            center_hz: offset,
+            rate_hz: MIN_IQ_RATE,
+            dial_offset_hz: 0.0,
+        });
+        let rate = front.rate();
         Self {
-            nco: Nco::new(-offset, source_rate),
-            chan,
+            front,
             rate,
             rx: Receiver::new(rate),
             fed: 0,
             status_at: 0,
             power: 0.0,
-            last_chan: Vec::new(),
             found: Vec::new(),
         }
     }
@@ -158,19 +159,22 @@ impl NavtexProcessor {
     pub fn channel_rate(&self) -> f64 {
         self.rate
     }
+
+    /// The host's conditioning of the channel (spec 72.7), live.
+    pub fn set_conditioning(&mut self, c: &Conditioning) {
+        self.front.set_conditioning(c);
+    }
 }
 
 impl VfoProcessor for NavtexProcessor {
     fn process(&mut self, wideband: &[Complex32]) -> Vec<f32> {
-        let mut x = wideband.to_vec();
-        self.nco.mix(&mut x);
-        let y = self.chan.process(&x);
+        let y = self.front.process(wideband);
         if y.is_empty() {
             return Vec::new();
         }
         let block = y.iter().map(|z| f64::from(z.norm_sqr())).sum::<f64>() / y.len() as f64;
         self.power += (block - self.power) * (y.len() as f64 / self.rate).min(1.0);
-        let text = self.rx.process(&y);
+        let text = self.rx.process(y);
         self.fed += y.len() as u64;
         let due = (self.fed - self.status_at) as f64 >= self.rate * STATUS_EVERY_S;
         if !text.is_empty() || due {
@@ -183,16 +187,23 @@ impl VfoProcessor for NavtexProcessor {
                 sync: self.rx.in_sync(),
             });
         }
-        self.last_chan = y;
         Vec::new()
     }
 
     fn channel_iq(&self) -> (&[Complex32], f64) {
-        (&self.last_chan, self.rate)
+        (self.front.last_channel(), self.rate)
+    }
+
+    /// The tone sense and the conditioning are taken live.
+    fn update_settings(&mut self, settings: &Settings) -> bool {
+        self.rx.set_reverse(reverse(settings));
+        self.set_conditioning(&Conditioning::for_decoder(settings));
+        true
     }
 
     fn meters(&self) -> ProcessorMeters {
         ProcessorMeters {
+            pilot: None,
             level_db: if self.power > 0.0 {
                 (10.0 * self.power.log10()) as f32
             } else {
@@ -294,5 +305,46 @@ mod tests {
         assert!(t.native_always_on());
         assert_eq!(t.native_output(), NativeOutput::Data);
         assert_eq!(t.snap_hz(&s), 100);
+        // the blanker: offered, off, taken live; no IF NR for a decoder
+        let keys: Vec<String> = t.schema(&s).fields.iter().map(|f| f.key.clone()).collect();
+        assert!(
+            keys.contains(&"nb".to_string()) && !keys.contains(&"nr".to_string()),
+            "{keys:?}"
+        );
+        assert_eq!(t.defaults()["nb"], false);
+        s.insert("nb".into(), Value::from(true));
+        s.insert("nr".into(), Value::from(true));
+        assert_eq!(
+            t.dsp_settings(&s).len(),
+            3,
+            "the tone sense and the conditioning"
+        );
+        let mut p = NavtexProcessor::new(48_000.0, 0.0);
+        assert!(p.update_settings(&s), "taken live");
+    }
+
+    #[test]
+    fn the_blanker_takes_impulses_out_of_a_message() {
+        // a strong pulse every 50 ms, 0.2 ms long, 40 dB above the message
+        let rate = 48_000.0;
+        let mut iq = wideband(rate, 0.0);
+        for k in (0..iq.len()).step_by(2_400) {
+            for z in iq.iter_mut().skip(k + 700).take(10) {
+                *z += Complex32::new(20.0, -10.0);
+            }
+        }
+        let decode = |nb: bool| {
+            let mut s = NavtexType.defaults();
+            s.insert("nb".into(), Value::from(nb));
+            let mut p = NavtexProcessor::new(rate, 0.0);
+            p.set_conditioning(&Conditioning::for_decoder(&s));
+            run(&mut p, &iq, 4096).0
+        };
+        assert!(
+            !decode(false).contains("GALE WARNING NORTH SEA"),
+            "the pulses spoil it"
+        );
+        let text = decode(true);
+        assert!(text.contains("GALE WARNING NORTH SEA"), "{text:?}");
     }
 }

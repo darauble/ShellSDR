@@ -186,6 +186,15 @@ impl DrmLib {
     }
 }
 
+impl RawStatus {
+    /// The service's audio is stereo: true stereo or parametric stereo
+    /// (HE-AAC v2, the usual kind on short wave; the library's `is_stereo`
+    /// counts only the first).
+    pub fn stereo(&self) -> bool {
+        self.is_stereo != 0 || matches!(self.audio_mode, 1 | 2)
+    }
+}
+
 /// The library of this process, loaded once (or why it is unavailable).
 pub fn shared() -> Result<Arc<DrmLib>, String> {
     static LIB: OnceLock<Result<Arc<DrmLib>, String>> = OnceLock::new();
@@ -375,7 +384,7 @@ impl DrmInfo {
             }
             .to_string(),
             codec_supported: r.audio_codec_supported != 0,
-            stereo: r.is_stereo != 0,
+            stereo: r.stereo(),
             time,
             counts: [
                 r.fac_frames,

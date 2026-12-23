@@ -12,7 +12,7 @@ use crossbeam_channel::Sender;
 
 use super::opus;
 use super::wire::{Codec, Frame, Msg, PROTO, RemoteInput, StartReq, read_frame, write_frame};
-use crate::engine::{Command, EngineConfig, EngineHandle, Event, RecTaps};
+use crate::engine::{AudioBlock, AudioFrame, Command, EngineConfig, EngineHandle, Event, RecTaps};
 use crate::record::recorder::RecSink;
 use crate::source::Capabilities;
 
@@ -257,11 +257,11 @@ pub struct RemoteEngine {
     volume: Arc<AtomicU32>,
     native: Arc<Mutex<Option<RecSink>>>,
     /// A copy of the audio for a viewer of this screen (0.4.1).
-    tee: Arc<Mutex<Option<Sender<Vec<f32>>>>>,
+    tee: Arc<Mutex<Option<Sender<AudioBlock>>>>,
     /// The audio output (None with an audio tap).
     _audio: Option<crate::engine::audio::AudioOutput>,
     /// The audio tap's receiving end (`EngineConfig::audio_tap`).
-    tap: Option<crossbeam_channel::Receiver<f32>>,
+    tap: Option<crossbeam_channel::Receiver<AudioFrame>>,
     /// How the audio travels (0.4.3).
     link: Arc<LinkAudio>,
 }
@@ -290,6 +290,7 @@ impl RemoteEngine {
                 codec,
                 bitrate: target.bitrate,
                 vfo_name: cfg.vfo_name.clone(),
+                stereo: true,
             },
         })?;
         let codec = match c.wait(START_TIMEOUT, |m| {
@@ -306,7 +307,7 @@ impl RemoteEngine {
         };
         let mut decoder = decoder_for(codec)?;
         let volume = Arc::new(AtomicU32::new(1.0f32.to_bits()));
-        let (audio_tx, audio_rx) = crossbeam_channel::bounded::<f32>(48_000);
+        let (audio_tx, audio_rx) = crossbeam_channel::bounded::<AudioFrame>(48_000);
         let (audio, tap) = if cfg.audio_tap {
             (None, Some(audio_rx))
         } else {
@@ -322,7 +323,7 @@ impl RemoteEngine {
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let quitting = Arc::new(AtomicBool::new(false));
         let native: Arc<Mutex<Option<RecSink>>> = Arc::new(Mutex::new(None));
-        let tee: Arc<Mutex<Option<Sender<Vec<f32>>>>> = Arc::new(Mutex::new(None));
+        let tee: Arc<Mutex<Option<Sender<AudioBlock>>>> = Arc::new(Mutex::new(None));
         let Conn { w, mut rd, .. } = c;
         rd.set_read_timeout(None).map_err(|e| e.to_string())?;
         let reader = {
@@ -359,19 +360,27 @@ impl RemoteEngine {
                             }
                         };
                         match f {
-                            Frame::Audio(p) => {
-                                let samples = decode_audio(&mut decoder, &p);
+                            Frame::Audio(_) | Frame::AudioStereo(_) => {
+                                let stereo = matches!(f, Frame::AudioStereo(_));
+                                let (Frame::Audio(p) | Frame::AudioStereo(p)) = f else {
+                                    continue;
+                                };
+                                let frames = decode_audio(&mut decoder, &p, stereo);
+                                link.set_stereo(stereo);
                                 if let Ok(n) = native.lock()
                                     && let Some(sink) = n.as_ref()
                                 {
-                                    sink.push(samples.clone());
+                                    sink.push_frames(&frames);
                                 }
                                 if let Ok(t) = tee.lock()
                                     && let Some(tx) = t.as_ref()
                                 {
-                                    let _ = tx.try_send(samples.clone());
+                                    let _ = tx.try_send(AudioBlock {
+                                        stereo,
+                                        frames: frames.clone(),
+                                    });
                                 }
-                                jitter.feed(samples, &audio_tx);
+                                jitter.feed(frames, &audio_tx);
                             }
                             Frame::Spectrum(s) => push(Event::Spectrum(s)),
                             Frame::View(v) => push(Event::View(v)),
@@ -427,8 +436,14 @@ impl RemoteEngine {
         })
     }
 
-    /// Take the audio received since the last call (with an audio tap).
+    /// Take the audio received since the last call (with an audio tap),
+    /// as its mono mix.
     pub fn take_audio(&self) -> Vec<f32> {
+        crate::engine::mono_of(&self.take_frames())
+    }
+
+    /// Take the audio received since the last call (with an audio tap).
+    pub fn take_frames(&self) -> Vec<AudioFrame> {
         self.tap
             .as_ref()
             .map(|rx| rx.try_iter().collect())
@@ -503,7 +518,7 @@ impl EngineHandle for RemoteEngine {
         Ok(())
     }
 
-    fn set_audio_tee(&self, tx: Option<Sender<Vec<f32>>>) {
+    fn set_audio_tee(&self, tx: Option<Sender<AudioBlock>>) {
         if let Ok(mut t) = self.tee.lock() {
             *t = tx;
         }
@@ -546,7 +561,10 @@ pub(super) struct LinkAudio {
     server_version: String,
     /// The bit rate last asked for (0: PCM).
     asked: AtomicU32,
-    label: Mutex<String>,
+    /// What the server sends: codec, bit rate, why PCM.
+    now: Mutex<Option<(Codec, u32, Option<&'static str>)>>,
+    /// The last packet was stereo (0.6.6-b).
+    stereo: AtomicBool,
     /// Several VFOs were asked of a server that runs one.
     one_vfo: AtomicBool,
 }
@@ -557,7 +575,8 @@ impl LinkAudio {
             server_opus: info.opus,
             server_version: info.version.clone(),
             asked: AtomicU32::new(asked),
-            label: Mutex::new(String::new()),
+            now: Mutex::new(None),
+            stereo: AtomicBool::new(false),
             one_vfo: AtomicBool::new(false),
         }
     }
@@ -586,13 +605,25 @@ impl LinkAudio {
                 .1
                 .unwrap_or("Opus failed on the server")
         });
-        if let Ok(mut l) = self.label.lock() {
-            *l = super::wire::audio_label(codec, bitrate, why);
+        if let Ok(mut n) = self.now.lock() {
+            *n = Some((codec, bitrate, why));
         }
     }
 
+    /// The packets come in stereo or mono (0.6.6-b).
+    pub(super) fn set_stereo(&self, stereo: bool) {
+        self.stereo.store(stereo, Ordering::Relaxed);
+    }
+
     pub(super) fn label(&self) -> String {
-        let l = self.label.lock().map(|l| l.clone()).unwrap_or_default();
+        let stereo = self.stereo.load(Ordering::Relaxed);
+        let l = self
+            .now
+            .lock()
+            .ok()
+            .and_then(|n| *n)
+            .map(|(c, b, why)| super::wire::audio_label_now(c, b, stereo, why))
+            .unwrap_or_default();
         if self.one_vfo.load(Ordering::Relaxed) {
             format!("{l}; server {}: one VFO", self.server_version)
         } else {
@@ -622,11 +653,16 @@ pub(super) fn decoder_for(codec: Codec) -> Result<Option<opus::Decoder>, String>
     }
 }
 
-/// An audio packet's samples: Opus with a decoder, else 16-bit PCM.
-pub(super) fn decode_audio(dec: &mut Option<opus::Decoder>, p: &[u8]) -> Vec<f32> {
+/// An audio packet's frames: Opus with a decoder (mono or stereo), else
+/// 16-bit PCM (interleaved L, R when `stereo`).
+pub(super) fn decode_audio(
+    dec: &mut Option<opus::Decoder>,
+    p: &[u8],
+    stereo: bool,
+) -> Vec<AudioFrame> {
     match dec {
         Some(d) => d.decode(p),
-        None => super::wire::pcm16_decode(p),
+        None => crate::engine::frames_of(&super::wire::pcm16_decode(p), stereo),
     }
 }
 
@@ -634,12 +670,12 @@ pub(super) fn decode_audio(dec: &mut Option<opus::Decoder>, p: &[u8]) -> Vec<f32
 /// again whenever the output ran dry; drops it when too much waits.
 #[derive(Default)]
 pub(super) struct Jitter {
-    held: Vec<f32>,
+    held: Vec<AudioFrame>,
     primed: bool,
 }
 
 impl Jitter {
-    pub(super) fn feed(&mut self, samples: Vec<f32>, tx: &Sender<f32>) {
+    pub(super) fn feed(&mut self, samples: Vec<AudioFrame>, tx: &Sender<AudioFrame>) {
         if self.primed && tx.is_empty() {
             // ran dry: build the cushion again
             self.primed = false;
@@ -670,23 +706,23 @@ mod tests {
 
     #[test]
     fn the_jitter_buffer_waits_for_a_cushion_and_caps_the_latency() {
-        let (tx, rx) = crossbeam_channel::bounded::<f32>(48_000);
+        let (tx, rx) = crossbeam_channel::bounded::<AudioFrame>(48_000);
         let mut j = Jitter::default();
-        j.feed(vec![0.0; 960], &tx);
+        j.feed(vec![[0.0; 2]; 960], &tx);
         assert!(rx.is_empty(), "held back");
-        j.feed(vec![0.0; PREBUFFER], &tx);
+        j.feed(vec![[0.0; 2]; PREBUFFER], &tx);
         assert_eq!(rx.len(), 960 + PREBUFFER, "released at once");
-        j.feed(vec![0.0; 960], &tx);
+        j.feed(vec![[0.0; 2]; 960], &tx);
         assert_eq!(rx.len(), 960 * 2 + PREBUFFER, "then passed on");
         rx.try_iter().count();
-        j.feed(vec![0.0; 960], &tx);
+        j.feed(vec![[0.0; 2]; 960], &tx);
         assert!(rx.is_empty(), "ran dry: held back again");
         let mut j = Jitter {
             primed: true,
             ..Jitter::default()
         };
         for _ in 0..40 {
-            j.feed(vec![0.0; 960], &tx);
+            j.feed(vec![[0.0; 2]; 960], &tx);
         }
         assert!(rx.len() <= MAX_QUEUED + 960, "{}", rx.len());
     }

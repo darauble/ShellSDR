@@ -100,9 +100,11 @@ pub fn render_vfo_view(
                 crate::vfo::types::DSC,
                 crate::vfo::types::HFDL,
                 crate::vfo::types::ALE,
+                crate::vfo::types::WSJT,
                 crate::vfo::types::NAVTEX,
             ]
             .contains(&t.id())
+                && crate::vfo::types::plugin::lookup(t.id()).is_none()
         });
     let block = Block::default()
         .borders(Borders::ALL)
@@ -132,6 +134,9 @@ pub fn render_vfo_view(
         Some(t) if t.id() == crate::vfo::types::ALE => {
             crate::ui::ale_view::render_ale_view(frame, inner, state, theme, hits)
         }
+        Some(t) if t.id() == crate::vfo::types::WSJT => {
+            crate::ui::wsjt_view::render_wsjt_view(frame, inner, state, theme, hits)
+        }
         Some(t) if t.id() == crate::vfo::types::NAVTEX => {
             crate::ui::navtex_view::render_navtex_view(frame, inner, state, theme, hits)
         }
@@ -146,6 +151,26 @@ pub fn render_vfo_view(
         }
         Some(t) if t.id() == crate::vfo::types::RTTY => {
             crate::ui::rtty_view::render_rtty_view(frame, inner, state, theme, hits)
+        }
+        Some(t)
+            if t.availability() == crate::vfo::types::Availability::Ok
+                && crate::vfo::types::plugin::lookup(t.id()).is_some()
+                && state.plugin_svc().is_some() =>
+        {
+            crate::ui::plugin_view::render_plugin_view(frame, inner, state, theme, hits)
+        }
+        Some(t)
+            if t.availability() == crate::vfo::types::Availability::Ok
+                && let Some(p) = crate::vfo::types::plugin::lookup(t.id()) =>
+        {
+            // a plugin type without a service (a demodulator)
+            let file = p
+                .file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let text = format!("{} {} (plugin {file})", p.describe.name, p.describe.version);
+            note(frame, inner, theme, &text)
         }
         Some(t) => {
             let text = match t.availability() {
@@ -191,15 +216,33 @@ fn render_voice_view(
     theme: &Theme,
     hits: &mut HitMap,
 ) {
+    // WFM with RDS (0.6.7-b): smaller plots, the RDS lines and its log
+    let rds = state.rds_on();
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage(30),
-            Constraint::Percentage(25),
-            Constraint::Percentage(20),
-            Constraint::Length(1),
-            Constraint::Min(3),
-        ])
+        .constraints(if rds {
+            vec![
+                Constraint::Percentage(18),
+                Constraint::Percentage(12),
+                Constraint::Percentage(10),
+                Constraint::Length(1),
+                // the RDS lines under their rule, the log under its own,
+                // the recordings, the function keys at the bottom as the
+                // decoder views have them (0.6.10-b)
+                Constraint::Length(4),
+                Constraint::Min(5),
+                Constraint::Length(4),
+                Constraint::Length(1),
+            ]
+        } else {
+            vec![
+                Constraint::Percentage(30),
+                Constraint::Percentage(25),
+                Constraint::Percentage(20),
+                Constraint::Length(1),
+                Constraint::Min(3),
+            ]
+        })
         .split(inner);
     let running = state.run == crate::app::RunState::Running;
     let idle = |frame: &mut Frame, r: Rect| {
@@ -258,14 +301,392 @@ fn render_voice_view(
         rows[3],
     );
 
+    if rds {
+        let st = Block::default()
+            .borders(Borders::TOP)
+            .border_style(theme.border_style(false))
+            .title("RDS");
+        let status = st.inner(rows[4]);
+        frame.render_widget(st, rows[4]);
+        render_rds(frame, status, rows[5], state, theme, hits);
+        rds_fkeys(frame, rows[7], state, theme, hits);
+    }
+
     // ── Recordings ────────────────────────────────────────────────────────
     let rec_block = Block::default()
         .borders(Borders::TOP)
         .border_style(theme.border_style(false))
         .title("Recordings (this session)");
-    let rr = rec_block.inner(rows[4]);
-    frame.render_widget(rec_block, rows[4]);
+    let rec_row = rows[if rds { 6 } else { rows.len() - 1 }];
+    let rr = rec_block.inner(rec_row);
+    frame.render_widget(rec_block, rec_row);
     frame.render_widget(Paragraph::new(recording_lines(state, theme, rr)), rr);
+}
+
+/// The RDS lines and the current frequency's log (0.6.7-b, spec 65.3).
+fn render_rds(
+    frame: &mut Frame,
+    status: Rect,
+    area: Rect,
+    state: &AppState,
+    theme: &Theme,
+    hits: &mut HitMap,
+) {
+    use ratatui::style::{Color, Modifier};
+    let bold = Style::default()
+        .fg(theme.accent)
+        .add_modifier(Modifier::BOLD);
+    let mut lines: Vec<Line> = Vec::new();
+    match state.rds_now() {
+        Some(i) if i.pi.is_some() => {
+            let name = state
+                .rds
+                .current()
+                .and_then(|l| l.station_name())
+                .unwrap_or_else(|| i.ps.trim().to_string());
+            let mut head = format!(
+                "  PI {:04X} · {}",
+                i.pi.unwrap_or(0),
+                crate::rds::pty_name(i.pty)
+            );
+            if !i.ptyn.is_empty() {
+                head.push_str(&format!(" ({})", i.ptyn));
+            }
+            if i.tp {
+                head.push_str(" · TP");
+            }
+            if i.ta {
+                head.push_str(" · TA");
+            }
+            head.push_str(&format!("  RDS {:.0}%", 100.0 * i.quality));
+            if !i.synced {
+                head.push_str(" (lost)");
+            }
+            if let Some(d) = state.rds_clock_diff() {
+                let m = (d as f64 / 60.0).round() as i64;
+                head.push_str(&match m {
+                    0 => "  clock in step".to_string(),
+                    m => format!("  clock {m:+} min"),
+                });
+            }
+            let ps_style = if i.pty == crate::rds::PTY_ALARM {
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+            } else {
+                bold
+            };
+            lines.push(Line::from(vec![
+                Span::styled(if name.is_empty() { "?".into() } else { name }, ps_style),
+                Span::styled(head, theme.text_style()),
+            ]));
+            lines.push(Line::from(Span::styled(
+                format!("RT {}", i.rt),
+                theme.text_style(),
+            )));
+            // the song, then the alternative frequencies (each clickable)
+            let mut spans = Vec::new();
+            let mut col = status.x;
+            if let Some((a, t)) = &i.song {
+                let s = format!("♪ {a} — {t}  ");
+                col += s.chars().count() as u16;
+                spans.push(Span::styled(s, bold));
+            }
+            if !i.af.is_empty() {
+                let here = state.radio.active().frequency_hz;
+                spans.push(Span::styled("AF", theme.dim_style()));
+                col += 2;
+                for khz in &i.af {
+                    let hz = u64::from(*khz) * 1000;
+                    let heard = state
+                        .rds
+                        .log(hz)
+                        .is_some_and(|l| i.pi.is_some_and(|pi| l.heard(pi)));
+                    let label = format!(
+                        " {:.1}{}",
+                        f64::from(*khz) / 1000.0,
+                        if heard && hz.abs_diff(here) > 25_000 {
+                            "✓"
+                        } else {
+                            ""
+                        }
+                    );
+                    let w = label.chars().count() as u16;
+                    if col + w <= status.x + status.width {
+                        hits.push(
+                            Rect::new(col + 1, status.y + 2, w - 1, 1),
+                            HitTarget::RdsAf(*khz),
+                        );
+                    }
+                    col += w;
+                    let style = if hz.abs_diff(here) <= 25_000 {
+                        bold
+                    } else {
+                        theme.text_style()
+                    };
+                    spans.push(Span::styled(label, style));
+                }
+            }
+            lines.push(Line::from(spans));
+        }
+        Some(i) if i.synced => lines.push(Line::from(Span::styled(
+            "RDS: blocks received, no station yet",
+            theme.dim_style(),
+        ))),
+        _ => lines.push(Line::from(Span::styled(
+            "RDS: none received",
+            theme.dim_style(),
+        ))),
+    }
+    frame.render_widget(Paragraph::new(lines), status);
+
+    // ── The log ───────────────────────────────────────────────────────────
+    let freq = state.radio.active().frequency_hz;
+    use crate::rds_regulars_app::RdsPane;
+    if state.rds_ui.pane == RdsPane::Regulars {
+        render_rds_regulars(frame, area, state, theme, hits);
+        return;
+    }
+    let table = state.rds_ui.pane == RdsPane::Stations && state.fm_found.is_some();
+    let mut title = if let Some(res) = state.fm_found.as_ref().filter(|_| table) {
+        format!("FM stations {} (↑↓ select, Enter tune)", res.band)
+    } else {
+        format!(
+            "RDS log {} (↑↓ scroll)",
+            crate::rds::log::mhz(crate::rds::log::key_of(freq))
+        )
+    };
+    if let Some(p) = state.fm_scan_progress() {
+        title = p;
+    } else if let Some((n, _)) = &state.rds_ui.notice {
+        title = format!("RDS · {n}");
+    }
+    let block = Block::default()
+        .borders(Borders::TOP)
+        .border_style(theme.border_style(false))
+        .title(title);
+    let r = block.inner(area);
+    frame.render_widget(block, area);
+    hits.push(r, HitTarget::RdsLog);
+    if r.is_empty() {
+        return;
+    }
+    if let Some(res) = state.fm_found.as_ref().filter(|_| table) {
+        render_fm_table(
+            frame,
+            r,
+            res,
+            state.radio.active().frequency_hz,
+            theme,
+            hits,
+        );
+        return;
+    }
+    let all = state.rds_lines();
+    if all.is_empty() {
+        note(
+            frame,
+            r,
+            theme,
+            "(nothing received on this frequency yet; s scans the band)",
+        );
+        return;
+    }
+    let h = usize::from(r.height);
+    let back = state.rds_ui.back.min(all.len().saturating_sub(h));
+    let end = all.len() - back;
+    let start = end.saturating_sub(h);
+    let search = state.rds_ui.search.as_ref().map(|s| s.to_lowercase());
+    let shown: Vec<Line> = all[start..end]
+        .iter()
+        .map(|l| {
+            let mut style = if l.starts_with("==🔴") {
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+            } else if l.starts_with("==🟡") {
+                Style::default().fg(Color::Yellow)
+            } else if l.starts_with("# ") {
+                bold
+            } else if l.starts_with("## ") {
+                theme.text_style().add_modifier(Modifier::BOLD)
+            } else if l.starts_with('|') || l.starts_with('…') {
+                theme.dim_style()
+            } else {
+                theme.text_style()
+            };
+            if search
+                .as_ref()
+                .is_some_and(|q| l.to_lowercase().contains(q.as_str()))
+            {
+                style = style.add_modifier(Modifier::REVERSED);
+            }
+            Line::from(Span::styled(l.clone(), style))
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(shown), r);
+}
+
+/// The RDS window's function keys in the row `r`, the view's bottom (6.1:
+/// every action visible and clickable; as the decoder views' bars).
+fn rds_fkeys(frame: &mut Frame, r: Rect, state: &AppState, theme: &Theme, hits: &mut HitMap) {
+    use ratatui::style::Modifier;
+    if r.is_empty() {
+        return;
+    }
+    let keys = state.rds_fkeys();
+    let y = r.y;
+    let n = 8u16;
+    let cellw = (r.width / n).max(4);
+    let label_style = Style::default().fg(theme.editing_fg).bg(theme.editing_bg);
+    let mut spans = Vec::new();
+    for k in 1..=n {
+        let x = r.x + (k - 1) * cellw;
+        if x >= r.x + r.width {
+            break;
+        }
+        let w = if k == n {
+            r.x + r.width - x
+        } else {
+            cellw.min(r.x + r.width - x)
+        };
+        let num = k.to_string();
+        let room = (w as usize).saturating_sub(num.len());
+        let found = keys.iter().find(|f| u16::from(f.0) == k);
+        let label = found.map_or("", |f| f.1);
+        spans.push(Span::styled(
+            num,
+            theme.text_style().add_modifier(Modifier::BOLD),
+        ));
+        let mut text: String = label.chars().take(room).collect();
+        text.extend(std::iter::repeat_n(' ', room - text.chars().count()));
+        spans.push(Span::styled(text, label_style));
+        if let Some(f) = found {
+            hits.push(Rect::new(x, y, w, 1), HitTarget::RdsButton(f.2));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)),
+        Rect::new(r.x, y, r.width, 1),
+    );
+}
+
+/// The FM Regulars (0.6.8-b, spec 65.8): the list, the detail of the
+/// selected station below it when there is room.
+fn render_rds_regulars(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    theme: &Theme,
+    hits: &mut HitMap,
+) {
+    let detail = if area.height >= 14 {
+        state.rds_regs_detail().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let dh = (detail.len() as u16).min(area.height / 2);
+    let list = Rect::new(area.x, area.y, area.width, area.height - dh);
+    let cols = crate::ui::regulars_view::Columns {
+        id_head: "PI/MHZ",
+        id_w: 11,
+        what: "stations",
+        who: &crate::rds_regulars_app::regular_who,
+        watched: &|_| false,
+        hint: " Enter tune ",
+    };
+    let top = state
+        .rds_regs
+        .selected_row()
+        .unwrap_or(0)
+        .saturating_sub(usize::from(list.height.saturating_sub(4)));
+    crate::ui::regulars_view::render_list(
+        frame,
+        list,
+        &state.rds_regs,
+        &cols,
+        &crate::dsc::time::TimeZone::system(),
+        top,
+        true,
+        theme,
+        hits,
+        HitTarget::RdsLog,
+        HitTarget::RdsRegRow,
+    );
+    if dh > 0 {
+        let lines: Vec<Line> = detail
+            .iter()
+            .take(usize::from(dh))
+            .map(|(k, v)| {
+                Line::from(vec![
+                    Span::styled(format!("{k:>9}: "), theme.dim_style()),
+                    Span::styled(v.clone(), theme.text_style()),
+                ])
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(lines),
+            Rect::new(area.x, area.y + area.height - dh, area.width, dh),
+        );
+    }
+}
+
+/// The FM scan's station table (0.6.8-b): the selected row reversed, the
+/// tuned one bold.
+fn render_fm_table(
+    frame: &mut Frame,
+    r: Rect,
+    res: &crate::fm_scan_app::ScanResult,
+    tuned: u64,
+    theme: &Theme,
+    hits: &mut HitMap,
+) {
+    use ratatui::style::Modifier;
+    let mut lines = vec![Line::from(Span::styled(
+        format!(
+            "{:>7} {:<10} {:<4} {:<16} {:>4} {:>6} {:<2} RadioText",
+            "MHz", "Station", "PI", "Type", "RDS", "Level", "St"
+        ),
+        theme.dim_style(),
+    ))];
+    if res.found.is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!("(no station found yet in {})", res.band),
+            theme.dim_style(),
+        )));
+    }
+    let h = usize::from(r.height).saturating_sub(1).max(1);
+    let first = res.sel.saturating_sub(h - 1);
+    for (i, f) in res.found.iter().enumerate().skip(first).take(h) {
+        let (pi, ty, q) = match f.pi {
+            Some(pi) => (
+                format!("{pi:04X}"),
+                crate::rds::pty_name(f.pty).to_string(),
+                format!("{:.0}%", 100.0 * f.quality),
+            ),
+            None => (String::new(), String::new(), "none".into()),
+        };
+        let text = format!(
+            "{:>7} {:<10} {:<4} {:<16} {:>4} {:>+4.0}dB {:<2} {}",
+            crate::rds::scan::mhz_short(f.freq_hz),
+            f.name.chars().take(10).collect::<String>(),
+            pi,
+            ty.chars().take(16).collect::<String>(),
+            q,
+            f.level_db,
+            if f.stereo { "st" } else { "" },
+            f.rt
+        );
+        let mut style = theme.text_style();
+        if f.freq_hz == tuned {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        if i == res.sel {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
+        hits.push(
+            Rect::new(r.x, r.y + lines.len() as u16, r.width, 1),
+            HitTarget::RdsScanRow(i),
+        );
+        lines.push(Line::from(Span::styled(text, style)));
+    }
+    frame.render_widget(Paragraph::new(lines), r);
 }
 
 /// The channel view's title row with the Voice notches (0.4.14): the
@@ -447,6 +868,7 @@ pub fn render_channel(
             edges_hz: v.bandwidth(),
             vfos: Vec::new(),
             bookmarks: Vec::new(),
+            names: Vec::new(),
         });
         draw_filter_edges(
             frame,
@@ -535,7 +957,16 @@ pub fn meters_line(state: &AppState) -> String {
     let agc = f
         .agc_gain_db
         .map_or("off".to_string(), |g| format!("{g:+.0} dB"));
-    format!("Level {:.0} dBFS  SNR {snr}  AGC {agc}", f.level_db)
+    let mut line = format!("Level {:.0} dBFS  SNR {snr}  AGC {agc}", f.level_db);
+    // WFM with Stereo on (0.6.6-b): whether the pilot is locked
+    if let Some(p) = f.pilot {
+        if p.locked {
+            line.push_str(&format!("  Stereo ● pilot {:.0} dB", p.level_db));
+        } else {
+            line.push_str("  Stereo ○ no pilot: mono");
+        }
+    }
+    line
 }
 
 /// The recordings list, newest first: the running one (accent), then this
@@ -723,5 +1154,14 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(meters_line(&s), "Level -42 dBFS  SNR --  AGC +23 dB");
+        s.view = Some(crate::engine::VfoViewFrame {
+            level_db: -42.4,
+            pilot: Some(crate::dsp::stereo::PilotState {
+                locked: true,
+                level_db: -21.2,
+            }),
+            ..Default::default()
+        });
+        assert!(meters_line(&s).ends_with("Stereo ● pilot -21 dB"));
     }
 }

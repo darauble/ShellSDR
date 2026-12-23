@@ -12,16 +12,23 @@
 #![allow(dead_code)]
 
 pub mod agc;
+pub mod audio_nr;
 pub mod band;
+pub mod blanker;
 pub mod chain;
 pub mod channelizer;
 pub mod dc_blocker;
 pub mod decim_taps;
 pub mod deemphasis;
 pub mod demod;
+pub mod emnr;
 pub mod fft;
 pub mod fir;
+pub mod logmmse;
 pub mod nco;
 pub mod notch;
+pub mod omlsa;
 pub mod power_decimator;
 pub mod resampler;
+pub mod stereo;
+pub mod stft;

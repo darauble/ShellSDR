@@ -1,0 +1,9 @@
+# The example ShellSDR plugins (SPECIFICATION.md 47.13): a workspace of
+# their own, so they are built with panic = "unwind" (ShellSDR's release
+# profile aborts on a panic, which a plugin must not).
+#
+#   cargo build --release --manifest-path examples/plugins/Cargo.toml
+#   cp examples/plugins/target/release/libtone.so ~/.local/lib/shellsdr/plugins/
+[workspace]
+resolver = "3"
+members = ["tone", "beacon", "faulty"]

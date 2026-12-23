@@ -15,9 +15,11 @@ pub mod fax;
 pub mod hfdl;
 pub mod libs;
 pub mod navtex;
+pub mod plugin;
 pub mod rtty;
 pub mod schema;
 pub mod voice;
+pub mod wsjt;
 
 use num_complex::Complex32;
 
@@ -41,6 +43,8 @@ pub const NAVTEX: &str = "NAVTEX";
 pub const RTTY: &str = "RTTY";
 /// The id of the 2G ALE type (0.6.0).
 pub const ALE: &str = "ALE";
+/// The id of the FT8 / FT4 / WSPR type (0.6.21-b, spec 71).
+pub const WSJT: &str = "WSJT";
 
 /// What a type's native recording is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +72,8 @@ pub struct ProcessorMeters {
     pub agc_gain_db: Option<f32>,
     /// A decoder's state (None for a type without one).
     pub decoder: Option<DecoderMeter>,
+    /// The FM stereo pilot (WFM with Stereo on, 0.6.6-b).
+    pub pilot: Option<crate::dsp::stereo::PilotState>,
 }
 
 /// A data decoder's live state (DSC: seed 06-behaviour 2).
@@ -130,14 +136,39 @@ pub enum DataItem {
     AleStatus {
         channels: Vec<crate::ale::rx::ChannelStatus>,
     },
+    /// What an FM station's RDS says now and its changes (0.6.7-b, spec
+    /// 65), about twice a second while there is something.
+    Rds(Box<crate::rds::RdsReport>),
+    /// What a WSJT slot decoded to (0.6.21-b, spec 71): the decodes of one
+    /// channel's slot, its UTC and the decoding time.
+    WsjtDone(Box<crate::wsjt::worker::Done>),
+    /// A WSJT VFO's channels, levels and worker, about twice a second.
+    WsjtStatus(Box<crate::wsjt::Status>),
+    /// A frame of a plugin type's proc (0.6.2-b, spec 47.7), for the type's
+    /// service: its kind (`SSDR_FRAME_*`), id, bytes and time (UTC s).
+    PluginFrame {
+        plugin: String,
+        kind: u32,
+        id: String,
+        data: Vec<u8>,
+        t: f64,
+    },
 }
 
 /// A VFO type's DSP: consumes the wideband IQ (at the effective rate) and
 /// produces the native output.
 pub trait VfoProcessor: Send {
     /// Process a block of wideband IQ; returns 48 kHz audio for an `Audio`
-    /// type (empty for a `Data` type).
+    /// type (empty for a `Data` type): mono, or interleaved L, R when
+    /// [`Self::stereo`].
     fn process(&mut self, wideband: &[Complex32]) -> Vec<f32>;
+
+    /// Whether [`Self::process`] gives stereo (interleaved L, R; 0.6.6-b:
+    /// Voice WFM with Stereo on; DRM while the service is stereo, 0.6.12-b).
+    /// Asked after every block: it says how that block's audio is laid out.
+    fn stereo(&self) -> bool {
+        false
+    }
 
     /// The channel IQ of the last block (before the channel filter) and its
     /// rate, for the zoomed channel view. Empty when not available.
@@ -171,6 +202,18 @@ pub trait VfoProcessor: Send {
     fn update_settings(&mut self, _settings: &Settings) -> bool {
         false
     }
+
+    /// The VFO or the band's center moved: follow it without being rebuilt
+    /// (a plugin whose grant stays the same, 0.6.1-b). False: the engine
+    /// rebuilds the processor.
+    fn retune(&mut self, _vfo_hz: f64, _center_hz: f64) -> bool {
+        false
+    }
+
+    /// The next block's first sample is at `utc` (UTC seconds; a file's own
+    /// time in playback), and `gap`: samples were lost before it (a plugin
+    /// block's `t0` and `SSDR_GAP`, 0.6.1-b).
+    fn mark(&mut self, _utc: f64, _gap: bool) {}
 }
 
 /// A VFO type: its settings and how it processes a channel.
@@ -198,6 +241,12 @@ pub trait VfoType: Send + Sync {
 
     /// The native recording kind.
     fn native_output(&self) -> NativeOutput;
+
+    /// The channels of a native audio recording (0.6.6-b: Voice WFM is
+    /// stereo).
+    fn native_channels(&self, _settings: &Settings) -> u16 {
+        1
+    }
 
     /// Whether its processor's audio is played (the Audio and Mute rows):
     /// an `Audio` type, or a data type you can listen to (FAX).
@@ -257,11 +306,24 @@ static DRM_TYPE: drm::DrmType = drm::DrmType;
 static NAVTEX_TYPE: navtex::NavtexType = navtex::NavtexType;
 static RTTY_TYPE: rtty::RttyType = rtty::RttyType;
 static ALE_TYPE: ale::AleType = ale::AleType;
+static WSJT_TYPE: wsjt::WsjtType = wsjt::WsjtType;
 #[cfg(test)]
 static TEST_TYPE: test_type::TestType = test_type::TestType;
 
-/// The types compiled into this build, in menu order.
+/// The types of this build and the plugins loaded (spec 47.4: the
+/// built-ins first, then the plugins by file), in menu order.
 pub fn registry() -> Vec<&'static dyn VfoType> {
+    let mut v = builtin();
+    v.extend(
+        plugin::types()
+            .into_iter()
+            .map(|t| t as &'static dyn VfoType),
+    );
+    v
+}
+
+/// The types compiled into this build, in menu order.
+pub fn builtin() -> Vec<&'static dyn VfoType> {
     #[cfg(test)]
     {
         vec![
@@ -275,6 +337,7 @@ pub fn registry() -> Vec<&'static dyn VfoType> {
             &NAVTEX_TYPE,
             &RTTY_TYPE,
             &ALE_TYPE,
+            &WSJT_TYPE,
         ]
     }
     #[cfg(not(test))]
@@ -289,6 +352,7 @@ pub fn registry() -> Vec<&'static dyn VfoType> {
             &NAVTEX_TYPE,
             &RTTY_TYPE,
             &ALE_TYPE,
+            &WSJT_TYPE,
         ]
     }
 }
@@ -407,6 +471,7 @@ mod tests {
         assert!(lookup(NAVTEX).is_some());
         assert!(lookup(RTTY).is_some());
         assert!(lookup(ALE).is_some());
+        assert!(lookup(WSJT).is_some());
         assert!(
             lookup("CW Skimmer").is_none(),
             "not compiled into this build"

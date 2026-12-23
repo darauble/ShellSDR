@@ -27,7 +27,7 @@ pub const SECTIONS: &[HelpSection] = &[
         rows: &[
             ("?", "Show / hide this help"),
             ("q", "Quit (stop the source first)"),
-            ("Space", "Start / stop the source"),
+            ("Space", "Start / stop the source (asks to stop)"),
             ("m", "Mute / unmute the audio"),
             ("[", "Spectrum on / off"),
             ("]", "Waterfall on / off"),
@@ -36,7 +36,7 @@ pub const SECTIONS: &[HelpSection] = &[
             ("T", "Next waterfall colors"),
             ("w", "Work Area: Spectrum / VFO tab"),
             ("l", "Work Area: Tabs / Split layout"),
-            ("o", "Open the focused module's page"),
+            ("o", "Open the module's page or VFO's view"),
             ("v / V", "Next / previous VFO becomes active"),
             ("Ctrl+Shift+←/→", "Left panel narrower / wider"),
             ("A", "Arrange the left-panel modules"),
@@ -49,6 +49,7 @@ pub const SECTIONS: &[HelpSection] = &[
         title: "Arranging modules (A, [Arrange])",
         rows: &[
             ("Tab / Shift+Tab", "Next / previous module"),
+            ("Ctrl+1…7", "Pick module 1…7"),
             ("Up / Down", "Move the module up / down"),
             ("▲ / ▼", "The same with the mouse"),
             ("R", "The built-in order"),
@@ -60,6 +61,9 @@ pub const SECTIONS: &[HelpSection] = &[
         title: "Navigation",
         rows: &[
             ("Tab / Shift+Tab", "Next / previous region"),
+            ("Ctrl+1…9", "Go to module / VFO 1…9 from the top"),
+            ("Hold Ctrl", "Their numbers in the titles ([5])"),
+            ("Alt+1…9", "The same as Ctrl (any terminal)"),
             ("Up / Down", "Previous / next control in the region"),
             ("Left / Right", "Change the selected control"),
             ("Enter", "Activate: toggle, open a list, edit"),
@@ -172,7 +176,9 @@ pub const SECTIONS: &[HelpSection] = &[
             ("Up / Down", "Move between controls and jobs"),
             ("Home / End", "First / last job"),
             ("Enter", "Switch / open the job on the page"),
+            ("Enter, ▶ / ▼", "Fold / unfold a group"),
             ("Scheduler: [On]", "Also resumes the current job"),
+            ("F9", "Run Now: the selected job / group"),
         ],
     },
     HelpSection {
@@ -222,11 +228,18 @@ pub const SECTIONS: &[HelpSection] = &[
             ("Left / Right", "Switches, buttons; list elsewhere"),
             ("Enter", "Flip / press / edit the job"),
             ("[Activate]", "Only the active list (●) runs"),
-            ("F6", "Move the job to another list"),
+            ("F6", "Move the job or group to another list"),
             ("F2 / F3", "Add / edit, in the page"),
             ("F4", "A new job from the selected one"),
-            ("F5", "Switch the job off / on"),
-            ("F8 / Delete", "Remove the job (asks first)"),
+            ("F5", "Switch the job or group off / on"),
+            ("F7", "A new group (shares its time)"),
+            ("Convert to group", "In the job editor: a group of it"),
+            ("Enter, ▶ / ▼", "Fold / unfold a group"),
+            ("F2 on a group", "A new job in the group"),
+            ("Alt+↑ / Alt+↓", "A job's place in its group"),
+            ("F8 / Delete", "Remove (a group: ungroup or delete)"),
+            ("F9", "Run Now: the job / the group's jobs"),
+            ("Run Now", "Records for its length; Then after"),
             ("Esc", "Back to the VFO view"),
         ],
     },
@@ -243,6 +256,23 @@ pub const SECTIONS: &[HelpSection] = &[
             ("Enter, [Notch:ON]", "All notches on / off"),
             ("Channel click", "Select the notch there, or add one"),
             ("Wheel", "Wider / narrower"),
+        ],
+    },
+    HelpSection {
+        title: "Voice view in WFM with RDS: the RDS log",
+        rows: &[
+            ("Up / Down", "Scroll the log (notches: Shift/Alt+arrows)"),
+            ("PgUp / PgDn", "Scroll a page"),
+            ("Home / End", "Oldest / follow the newest"),
+            ("F2", "Save the log (Markdown)"),
+            ("F7 or /", "Search every frequency's log; goes there"),
+            ("F5 or c", "Copy the song (Artist — Title)"),
+            ("F6 or a", "Tune to the next alternative frequency"),
+            ("F4 or s", "Scan the FM band; again stops"),
+            ("F3 or t", "Log → station table → Regulars"),
+            ("F6-F8, o n p", "Regulars: sort / new or gone / period"),
+            ("F5 / F6, Enter b", "Table: tune / bookmark the station"),
+            ("AF click", "Tune to that frequency"),
         ],
     },
     HelpSection {
@@ -267,6 +297,26 @@ pub const SECTIONS: &[HelpSection] = &[
             ("b", "Alert sound on / off"),
             ("Esc", "Clear the search and the alerts filter"),
             ("Tuning", "The VFO on a band center (HFDL bookmarks)"),
+        ],
+    },
+    HelpSection {
+        title: "WSJT view (Work Area)",
+        rows: &[
+            ("F1", "This help"),
+            ("F3 / v", "Next tab: Decodes, Stations, Balloons..."),
+            ("F4", "Watch the call selected (bell when heard)"),
+            ("F4 (Balloons)", "Balloons to follow (CALL U4B CH)"),
+            ("e", "Edit the watch list"),
+            ("s / n / p", "Regulars: sort, new or gone, period"),
+            ("Enter", "Regulars: its decodes, day last heard"),
+            ("Esc", "All calls again (and today)"),
+            ("F7 / m", "Modes: all, FT8, FT4, WSPR..."),
+            ("F8 / f", "Follow the newest / hold the selection"),
+            ("Up/Down/PgUp/PgDn", "Move"),
+            ("Home / End", "First / newest"),
+            ("c", "CQs only"),
+            ("w", "Watched calls only"),
+            ("b", "Bell on / off"),
         ],
     },
     HelpSection {
@@ -411,7 +461,8 @@ pub enum HelpLine {
     Blank,
 }
 
-/// The help content flattened into lines (blank line between sections).
+/// The help content flattened into lines (blank line between sections),
+/// then the Plugins section (spec 47.5).
 pub fn lines() -> Vec<HelpLine> {
     let mut out = Vec::new();
     for (i, s) in SECTIONS.iter().enumerate() {
@@ -421,7 +472,71 @@ pub fn lines() -> Vec<HelpLine> {
         out.push(HelpLine::Heading(s.title));
         out.extend(s.rows.iter().map(|(k, d)| HelpLine::Row(k, d)));
     }
+    out.push(HelpLine::Blank);
+    out.push(HelpLine::Heading("Plugins"));
+    out.extend(plugin_rows().iter().map(|(k, d)| HelpLine::Row(k, d)));
     out
+}
+
+/// The widest description that fits the popup.
+const DESC_COLS: usize = WIDTH as usize - 2 - 1 - KEY_COL;
+
+/// `text` cut to `n` characters (an ellipsis marks the cut).
+fn fit(text: &str, n: usize) -> String {
+    if text.chars().count() <= n {
+        return text.to_string();
+    }
+    let mut t: String = text.chars().take(n.saturating_sub(1)).collect();
+    t.push('…');
+    t
+}
+
+/// The Plugins section's rows for `entries` (id, version, state; the name;
+/// the file): what `shellsdr --plugins` prints in full.
+pub fn plugin_rows_of(entries: &[crate::vfo::types::plugin::Entry]) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    for e in entries {
+        let id = if e.id.is_empty() { "?" } else { &e.id };
+        rows.push((
+            fit(id, KEY_COL),
+            fit(&format!("{} {}", e.version, e.state_text()), DESC_COLS),
+        ));
+        if !e.name.is_empty() {
+            rows.push((String::new(), fit(&e.name, DESC_COLS)));
+        }
+        let file = e.file.file_name().map_or_else(
+            || e.file.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        rows.push((String::new(), fit(&file, DESC_COLS)));
+        // the type's own keys in its view (0.6.2-b)
+        if let Ok(t) = &e.state {
+            for (k, d) in &t.describe.help {
+                rows.push((fit(&format!(" {k}"), KEY_COL), fit(d, DESC_COLS)));
+            }
+        }
+    }
+    if rows.is_empty() {
+        rows.push(("(none)".into(), "shellsdr --plugins: the folders".into()));
+    }
+    rows
+}
+
+/// This run's Plugins rows (the plugins are read once).
+fn plugin_rows() -> &'static [(&'static str, &'static str)] {
+    static ROWS: std::sync::OnceLock<Vec<(&'static str, &'static str)>> =
+        std::sync::OnceLock::new();
+    ROWS.get_or_init(|| {
+        plugin_rows_of(crate::vfo::types::plugin::entries())
+            .into_iter()
+            .map(|(k, d)| {
+                (
+                    &*Box::leak(k.into_boxed_str()),
+                    &*Box::leak(d.into_boxed_str()),
+                )
+            })
+            .collect()
+    })
 }
 
 /// The open help popup: its scroll position and the screen it was last
@@ -554,6 +669,22 @@ mod tests {
         ] {
             assert!(k.contains(&key), "help is missing {key:?}");
         }
+    }
+
+    #[test]
+    fn the_plugins_section_closes_the_help_and_says_where_to_look() {
+        let all = lines();
+        let at = all
+            .iter()
+            .position(|l| *l == HelpLine::Heading("Plugins"))
+            .unwrap();
+        assert_eq!(at, all.len() - 2, "the last section");
+        assert_eq!(
+            all[at + 1],
+            HelpLine::Row("(none)", "shellsdr --plugins: the folders")
+        );
+        assert_eq!(fit("abcdef", 4), "abc…");
+        assert_eq!(fit("abc", 4), "abc");
     }
 
     #[test]

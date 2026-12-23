@@ -123,7 +123,7 @@ pub struct Viewer {
     volume: Arc<AtomicU32>,
     reader: Option<JoinHandle<()>>,
     _audio: Option<crate::engine::audio::AudioOutput>,
-    tap: Option<crossbeam_channel::Receiver<f32>>,
+    tap: Option<crossbeam_channel::Receiver<crate::engine::AudioFrame>>,
     link: Arc<LinkAudio>,
     /// Bytes received from the server.
     received: Arc<AtomicU64>,
@@ -165,6 +165,7 @@ impl Viewer {
             bins: req.bins,
             codec,
             bitrate: req.bitrate,
+            stereo: true,
         })?;
         let codec = match c.wait(Duration::from_secs(5), |m| {
             matches!(m, Msg::Started { .. } | Msg::Refused { .. })
@@ -198,7 +199,7 @@ impl Pending {
         } = self;
         let mut decoder = decoder_for(codec)?;
         let volume = Arc::new(AtomicU32::new(1.0f32.to_bits()));
-        let (audio_tx, audio_rx) = crossbeam_channel::bounded::<f32>(48_000);
+        let (audio_tx, audio_rx) = crossbeam_channel::bounded::<crate::engine::AudioFrame>(48_000);
         let (audio, tap) = if audio_tap {
             (None, Some(audio_rx))
         } else {
@@ -256,7 +257,12 @@ impl Pending {
                                 }
                             }
                             Ok(Frame::Audio(p)) => {
-                                jitter.feed(decode_audio(&mut decoder, &p), &audio_tx);
+                                link2.set_stereo(false);
+                                jitter.feed(decode_audio(&mut decoder, &p, false), &audio_tx);
+                            }
+                            Ok(Frame::AudioStereo(p)) => {
+                                link2.set_stereo(true);
+                                jitter.feed(decode_audio(&mut decoder, &p, true), &audio_tx);
                             }
                             Ok(Frame::Control(Msg::AudioIs { codec, bitrate })) => {
                                 if let Ok(d) = decoder_for(codec) {
@@ -383,8 +389,13 @@ impl Viewer {
             .store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
-    /// The received audio (with an audio tap).
+    /// The received audio (with an audio tap), as its mono mix.
     pub fn take_audio(&self) -> Vec<f32> {
+        crate::engine::mono_of(&self.take_frames())
+    }
+
+    /// The received audio (with an audio tap).
+    pub fn take_frames(&self) -> Vec<crate::engine::AudioFrame> {
         self.tap
             .as_ref()
             .map(|rx| rx.try_iter().collect())

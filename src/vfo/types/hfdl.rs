@@ -12,6 +12,7 @@ use super::{
     VfoType,
 };
 use crate::hfdl::rx::{Receiver, channels_in_band};
+use crate::vfo::front::{self, BandBlanker, Conditioning};
 
 pub use super::dsc::{MESSAGE_DIR, message_dir};
 
@@ -61,7 +62,7 @@ impl VfoType for HfdlType {
     }
 
     fn schema(&self, _: &Settings) -> Schema {
-        serde_json::from_value(json!({
+        let mut schema = json!({
             "vfo_type": HFDL,
             "fields": [
                 {"key": SPAN_KHZ, "label": "Span", "kind": "number", "default": DEFAULT_SPAN_KHZ,
@@ -69,8 +70,10 @@ impl VfoType for HfdlType {
                  "bookmark": true},
                 {"key": MESSAGE_DIR, "label": "Messages", "kind": "path", "default": ""}
             ]
-        }))
-        .expect("hfdl schema is valid")
+        });
+        schema["fields"] =
+            front::with_fields(schema["fields"].as_array().cloned().unwrap_or_default());
+        serde_json::from_value(schema).expect("hfdl schema is valid")
     }
 
     fn normalize(&self, settings: &mut Settings, _: Option<&str>) {
@@ -92,6 +95,7 @@ impl VfoType for HfdlType {
     fn dsp_settings(&self, settings: &Settings) -> Settings {
         let mut s = Settings::new();
         s.insert(SPAN_KHZ.into(), json!(span_khz(settings)));
+        s.extend(front::keys_of(settings));
         s
     }
 
@@ -129,17 +133,26 @@ impl VfoType for HfdlType {
         let get = |k| settings.get(k).and_then(Value::as_f64);
         let center = get(CENTER_HZ_KEY).unwrap_or(0.0);
         let vfo = get(VFO_HZ_KEY).unwrap_or(center + offset_hz);
-        Box::new(HfdlProcessor::new(
+        let mut p = HfdlProcessor::new(
             source_rate_hz,
             center,
             &channels(vfo, span_khz(settings), center, source_rate_hz),
-        ))
+        );
+        p.built = front::without_keys(self.dsp_settings(settings));
+        p.blanker
+            .set_conditioning(&Conditioning::for_decoder(settings));
+        Box::new(p)
     }
 }
 
 /// The HFDL DSP: the band receiver over the chosen channels.
 pub struct HfdlProcessor {
     rx: Option<Receiver>,
+    /// The noise blanker on the whole band, before the receiver (72.12).
+    blanker: BandBlanker,
+    /// The settings it was built for, the conditioning's taken out: a
+    /// change of only the blanker is taken without a rebuild.
+    built: Settings,
     rate: f64,
     /// Input samples processed.
     fed: u64,
@@ -152,6 +165,8 @@ impl HfdlProcessor {
     pub fn new(rate: f64, center_hz: f64, channels_khz: &[u32]) -> Self {
         Self {
             rx: (!channels_khz.is_empty()).then(|| Receiver::new(rate, center_hz, channels_khz)),
+            blanker: BandBlanker::new(rate),
+            built: Settings::new(),
             rate,
             fed: 0,
             next_status: 0,
@@ -170,7 +185,7 @@ impl VfoProcessor for HfdlProcessor {
         let Some(rx) = self.rx.as_mut() else {
             return Vec::new();
         };
-        let frames = rx.process(wideband);
+        let frames = rx.process(self.blanker.process(wideband));
         self.fed += wideband.len() as u64;
         let now = self.fed as f64 / self.rate;
         for f in frames {
@@ -201,6 +216,7 @@ impl VfoProcessor for HfdlProcessor {
             .map(|c| c.level_db - c.noise_db)
             .fold(0.0f32, f32::max);
         ProcessorMeters {
+            pilot: None,
             level_db: level,
             agc_gain_db: None,
             decoder: Some(DecoderMeter {
@@ -208,6 +224,16 @@ impl VfoProcessor for HfdlProcessor {
                 decoding: st.iter().any(|c| c.decoding),
             }),
         }
+    }
+
+    /// The blanker is taken live; another span rebuilds.
+    fn update_settings(&mut self, settings: &Settings) -> bool {
+        if front::without_keys(HfdlType.dsp_settings(settings)) != self.built {
+            return false;
+        }
+        self.blanker
+            .set_conditioning(&Conditioning::for_decoder(settings));
+        true
     }
 
     fn take_data(&mut self) -> Vec<DataItem> {

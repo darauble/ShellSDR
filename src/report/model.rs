@@ -64,6 +64,39 @@ pub mod keys {
     pub const ALE_LQA: &str = "ale.lqa";
     pub const ALE_STATIONS: &str = "ale.stations";
     pub const ALE_CHANNELS: &str = "ale.channels";
+    /// WSJT (0.6.24-b, spec 71.6): decodes, of them each mode's, balloon
+    /// fixes and slots the worker dropped; the calls and the balloons heard
+    /// (maxima: distinct per day and month).
+    pub const WSJT_DECODES: &str = "wsjt.decodes";
+    pub const WSJT_FT8: &str = "wsjt.ft8";
+    pub const WSJT_FT4: &str = "wsjt.ft4";
+    pub const WSJT_WSPR: &str = "wsjt.wspr";
+    pub const WSJT_FIXES: &str = "wsjt.fixes";
+    pub const WSJT_DROPPED: &str = "wsjt.dropped";
+    pub const WSJT_STATIONS: &str = "wsjt.stations";
+    pub const WSJT_BALLOONS: &str = "wsjt.balloons";
+
+    /// A mode's decodes: `wsjt.<key>` (`wsjt.ft8`, `wsjt.jt9`...; each
+    /// later mode's since 0.6.39-b).
+    pub fn wsjt_mode(sub: crate::wsjt::dials::Sub) -> String {
+        format!("wsjt.{}", sub.key())
+    }
+
+    /// The decodes by mode for a line, from a counter getter: FT8, FT4 and
+    /// WSPR always, a later mode when it decoded any (`FT8 4, FT4 1, WSPR 2,
+    /// JT9 3`).
+    pub fn wsjt_modes_text(g: impl Fn(&str) -> u64) -> String {
+        use crate::wsjt::dials::Sub;
+        Sub::ALL
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &s)| {
+                let n = g(&wsjt_mode(s));
+                (i < 3 || n > 0).then(|| format!("{} {n}", s.name()))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
     pub const REC_FILES: &str = "rec.files";
     pub const REC_BYTES: &str = "rec.bytes";
     pub const SCHED_RUNS: &str = "sched.runs";
@@ -103,6 +136,12 @@ pub const HOURLY: [&str; 6] = [
     keys::DIGITAL_BYTES,
 ];
 
+/// Whether `key`'s hours are kept: the `HOURLY` counters and each plugin
+/// type's records (`plugin.<id>.records`, 0.6.3-b).
+pub fn is_hourly(key: &str) -> bool {
+    HOURLY.contains(&key) || (key.starts_with("plugin.") && key.ends_with(".records"))
+}
+
 /// One day (`2026-11-24`) or one month (`2026-11`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -131,6 +170,21 @@ impl Period {
 
     pub fn max_of(&self, key: &str) -> Option<u64> {
         self.maxima.get(key).copied()
+    }
+
+    /// The plugin types' counters (`plugin.<id>.<counter>`, 0.6.2-b):
+    /// (`<id>.<counter>`, live, from files), in key order.
+    pub fn plugin_counters(&self) -> Vec<(String, u64, u64)> {
+        let file = format!("{}plugin.", keys::FILE);
+        let mut out: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        for (k, v) in &self.counters {
+            if let Some(name) = k.strip_prefix("plugin.") {
+                out.entry(name.to_string()).or_default().0 += v;
+            } else if let Some(name) = k.strip_prefix(&file) {
+                out.entry(name.to_string()).or_default().1 += v;
+            }
+        }
+        out.into_iter().map(|(k, (l, f))| (k, l, f)).collect()
     }
 
     fn raise(&mut self, key: &str, v: u64) {
@@ -250,7 +304,7 @@ impl ReportDoc {
         }
         let day = period_mut(&mut self.days, &at.day);
         day.add(key, n);
-        if HOURLY.contains(&key) {
+        if is_hourly(key) {
             day.add_hour(key, at.hour, n);
         }
         period_mut(&mut self.months, &at.month).add(key, n);
@@ -484,11 +538,17 @@ pub enum Category {
     Digital,
     /// 2G ALE (0.6.0): watched addresses heard, AMD texts.
     Ale,
+    /// A plugin type's events (0.6.2-b): the text starts with its id.
+    Plugin,
+    /// WSJT (0.6.24-b): watched calls heard, followed balloons' fixes.
+    Wsjt,
     Health,
+    /// FM RDS (0.6.7-b): alarms (PTY 31).
+    Rds,
 }
 
 impl Category {
-    pub const ALL: [Category; 12] = [
+    pub const ALL: [Category; 15] = [
         Category::App,
         Category::Source,
         Category::User,
@@ -500,7 +560,10 @@ impl Category {
         Category::Fax,
         Category::Digital,
         Category::Ale,
+        Category::Wsjt,
+        Category::Plugin,
         Category::Health,
+        Category::Rds,
     ];
 
     pub fn label(self) -> &'static str {
@@ -516,7 +579,10 @@ impl Category {
             Category::Fax => "FAX",
             Category::Digital => "DIGITAL",
             Category::Ale => "ALE",
+            Category::Wsjt => "WSJT",
+            Category::Plugin => "PLUGIN",
             Category::Health => "HEALTH",
+            Category::Rds => "RDS",
         }
     }
 

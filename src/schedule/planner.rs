@@ -45,11 +45,27 @@
 //!   stopped it, the scheduler was switched off, or another job starts at
 //!   that tick (a Tune job of the same minute or the next Record job wins).
 //!   The source keeps running: it is the user's from then on.
+//! - Groups (0.6.5-b, spec 64): a job in a group fires with the group's
+//!   window and repeat (kept as copies in the job) and only while the
+//!   group is switched on. The group's Then applies to its Record jobs; a
+//!   Then naming a group (or a previous Tune job in a group) applies the
+//!   tunings of all its jobs, in order, on VFOs that do not record. Jobs
+//!   due at one tick start in list order across VFOs (a group's order). A
+//!   Once group switches itself off when its occurrence is over.
+//! - Run Now (0.6.16-b, spec 68.2): the user starts a job or a group's
+//!   jobs at once ([`Scheduler::run_now`]), switched on or not. A Record
+//!   job records from now for the length of its window, a Tune only or
+//!   Turn off job fires at the next tick. Such a run goes before the
+//!   scheduled ones of its VFO (a running one is stopped, its occurrence
+//!   skipped), starts the source whatever "Auto start/stop" says, and
+//!   leaves a Once job on. Its Then applies when it ends. A recording the
+//!   user started by hand still is never interrupted.
 //! - The master switch (`enabled`, the module's [On]/[Off]) keeps everything
 //!   from firing, e.g. while the user listens. Switching it off during a job
 //!   stops the recording and skips that occurrence; the source keeps running
 //!   and becomes the user's (they are evidently at the radio).
 
+use super::group::Group;
 use super::job::{After, Job, JobAction, MASTER, own_lane_job};
 use super::window::clock_valid;
 
@@ -188,6 +204,8 @@ struct Running {
     action: JobAction,
     vfo: String,
     name: String,
+    /// Started with Run Now: a Once job stays on after it.
+    forced: bool,
 }
 
 /// Scheduled jobs plus the scheduler's runtime state.
@@ -196,6 +214,8 @@ pub struct Scheduler {
     /// Master switch: when off, no job fires.
     pub enabled: bool,
     pub jobs: Vec<Job>,
+    /// The groups of the jobs (0.6.5-b, spec 64).
+    pub groups: Vec<Group>,
     /// Start the source for a job and stop it afterwards.
     pub auto_source: bool,
     current: Vec<Running>,
@@ -212,6 +232,12 @@ pub struct Scheduler {
     /// Due jobs with a VFO of their own that found no free VFO at the last
     /// tick.
     no_vfo: Vec<u64>,
+    /// Occurrences (group id, start) of Once groups seen open: the group
+    /// switches itself off when one is over.
+    group_seen: Vec<(u64, u64)>,
+    /// Occurrences (job id, start) the user started with Run Now: open
+    /// for the length of the job's window from the start.
+    forced: Vec<(u64, u64)>,
     /// Jobs changed by the scheduler itself (a Once job switched off).
     dirty: bool,
 }
@@ -221,6 +247,7 @@ impl Default for Scheduler {
         Self {
             enabled: true,
             jobs: Vec::new(),
+            groups: Vec::new(),
             auto_source: true,
             current: Vec::new(),
             owns_source: false,
@@ -229,6 +256,8 @@ impl Default for Scheduler {
             fired: Vec::new(),
             held: Vec::new(),
             no_vfo: Vec::new(),
+            group_seen: Vec::new(),
+            forced: Vec::new(),
             dirty: false,
         }
     }
@@ -280,13 +309,30 @@ impl Scheduler {
         std::mem::take(&mut self.dirty)
     }
 
-    /// An id not used by any job.
+    /// An id not used by any job or group.
     pub fn next_id(&self) -> u64 {
-        self.jobs.iter().map(|j| j.id).max().map_or(1, |m| m + 1)
+        self.jobs
+            .iter()
+            .map(|j| j.id)
+            .chain(self.groups.iter().map(|g| g.id))
+            .max()
+            .map_or(1, |m| m + 1)
     }
 
     fn job(&self, id: u64) -> Option<&Job> {
         self.jobs.iter().find(|j| j.id == id)
+    }
+
+    /// Whether `job` may fire: switched on, its type usable, its group (if
+    /// any) switched on.
+    pub fn fires(&self, job: &Job) -> bool {
+        super::group::fires(job, &self.groups)
+    }
+
+    /// What `job` leaves the radio on when it ends (its group's Then in a
+    /// group).
+    pub fn after_of(&self, job: &Job) -> After {
+        super::group::after_of(job, &self.groups)
     }
 
     /// A VFO was renamed: its jobs follow (spec 37.7).
@@ -300,13 +346,79 @@ impl Scheduler {
         }
     }
 
-    /// The open occurrence of an enabled Record job at `now` (Tune jobs
-    /// hold no window: see [`Self::tune_due`]).
+    /// The open occurrence of an enabled Record job at `now`, or of one
+    /// started with Run Now (Tune jobs hold no window: see
+    /// [`Self::tune_due`]).
     fn open(&self, job: &Job, now: u64) -> Option<u64> {
-        if !job.can_fire() || !job.records() {
+        if !job.records() {
+            return None;
+        }
+        if let Some(occ) = self.forced_open(job, now) {
+            return Some(occ);
+        }
+        if !self.fires(job) {
             return None;
         }
         job.window.occurrence_at(now)
+    }
+
+    /// The Run Now occurrence of Record job `job` open at `now`.
+    fn forced_open(&self, job: &Job, now: u64) -> Option<u64> {
+        self.forced
+            .iter()
+            .find(|&&(id, s)| id == job.id && now < job.window.end_of(s))
+            .map(|&(_, s)| s)
+            .filter(|_| runnable(job))
+    }
+
+    fn is_forced(&self, job: &Job, occ: u64) -> bool {
+        self.forced.contains(&(job.id, occ))
+    }
+
+    /// Run Now (spec 68.2): start jobs `ids` at `now`, in that order. A
+    /// Record job without a length, or of a type this build lacks, is
+    /// passed over. A job that already runs goes on. What runs on the VFOs
+    /// of the Record jobs is stopped (its occurrence skipped): the effects
+    /// to apply now. The jobs start at the next tick. Returns the effects
+    /// and the jobs taken.
+    pub fn run_now(&mut self, ids: &[u64], now: u64) -> (Vec<Effect>, Vec<u64>) {
+        let mut fx = Vec::new();
+        let mut taken = Vec::new();
+        if !self.enabled || !clock_valid(now) {
+            return (fx, taken);
+        }
+        for &id in ids {
+            let Some(job) = self.job(id).cloned() else {
+                continue;
+            };
+            if !runnable(&job) || (job.records() && job.window.duration_min() <= 0) {
+                continue;
+            }
+            taken.push(id);
+            if self.current.iter().any(|r| r.job_id == id) {
+                continue;
+            }
+            self.skipped.retain(|&(j, _)| j != id);
+            self.fired.retain(|&(j, _)| j != id);
+            self.forced.retain(|&(j, _)| j != id);
+            self.forced.push((id, now));
+            if !job.records() {
+                continue;
+            }
+            // the VFO's running job gives way (the user wins)
+            let lane = job.lane();
+            for r in self.current.clone() {
+                if r.vfo == lane && !ids.contains(&r.job_id) {
+                    fx.push(Effect::StopJob(r.action, r.vfo.clone()));
+                    self.current.retain(|c| c.vfo != lane);
+                    self.skipped.push((r.job_id, r.occ));
+                    if !r.forced {
+                        self.finish(r.job_id);
+                    }
+                }
+            }
+        }
+        (fx, taken)
     }
 
     fn is_skipped(&self, job: &Job, occ: u64) -> bool {
@@ -322,17 +434,31 @@ impl Scheduler {
             .filter(|(_, j)| j.lane() == vfo)
             .filter_map(|(i, j)| self.open(j, now).map(|occ| (i, occ)))
             .filter(|&(i, occ)| !self.is_skipped(&self.jobs[i], occ))
-            .min_by_key(|&(i, occ)| (occ, i))
+            // a Run Now occurrence first
+            .min_by_key(|&(i, occ)| (!self.is_forced(&self.jobs[i], occ), occ, i))
     }
 
     /// Enabled Tune jobs on `vfo` in their start minute that have not
     /// fired: (index, occurrence start), in list order.
+    /// Run Now's Tune and Turn off jobs too (their minute from the press).
     fn tune_due(&self, vfo: &str, now: u64) -> Vec<(usize, u64)> {
         self.jobs
             .iter()
             .enumerate()
-            .filter(|(_, j)| j.lane() == vfo && j.can_fire() && !j.records())
-            .filter_map(|(i, j)| j.fire_window().occurrence_at(now).map(|o| (i, o)))
+            .filter(|(_, j)| j.lane() == vfo && !j.records())
+            .filter_map(|(i, j)| {
+                let forced = self
+                    .forced
+                    .iter()
+                    .find(|&&(id, s)| id == j.id && now < s + 60 && runnable(j))
+                    .map(|&(_, s)| s);
+                let due = || {
+                    self.fires(j)
+                        .then(|| j.fire_window().occurrence_at(now))
+                        .flatten()
+                };
+                forced.or_else(due).map(|o| (i, o))
+            })
             .filter(|&(i, o)| !self.fired.contains(&(self.jobs[i].id, o)))
             .collect()
     }
@@ -351,28 +477,60 @@ impl Scheduler {
 
     /// The job `job` (whose occurrence started at `occ`) leaves the radio
     /// on: the Tune only job of the same VFO that fired last at or before
-    /// `occ`, or the chosen job (not itself; its type usable).
+    /// `occ`, or the chosen job (not itself; its type usable). The first of
+    /// [`Self::then_targets`].
     pub fn then_target(&self, job: &Job, occ: u64) -> Option<Job> {
-        match job.after() {
-            After::None => None,
-            After::PrevTune => self
-                .jobs
+        self.then_targets(job, occ).into_iter().next()
+    }
+
+    /// What `job` leaves the radio on, in order: one job, or a group's jobs
+    /// (spec 64: a Then naming a group, or a previous Tune job in a group,
+    /// applies the group's jobs that tune; not `job` itself, not a Turn off
+    /// job, not a job of a type this build lacks).
+    pub fn then_targets(&self, job: &Job, occ: u64) -> Vec<Job> {
+        let usable = |j: &&Job| j.id != job.id && !j.turns_off() && j.tuning.usable();
+        let group = |gid: u64| -> Vec<Job> {
+            self.jobs
                 .iter()
-                .filter(|j| j.vfo == job.vfo && j.can_fire() && j.tunes())
-                .filter_map(|j| j.fire_window().last_start_at_or_before(occ).map(|s| (j, s)))
-                .max_by_key(|(_, s)| *s)
-                .map(|(j, _)| j.clone()),
+                .filter(|j| j.group == Some(gid) && j.enabled)
+                .filter(usable)
+                .cloned()
+                .collect()
+        };
+        match self.after_of(job) {
+            After::None => Vec::new(),
+            After::PrevTune => {
+                let prev = self
+                    .jobs
+                    .iter()
+                    .filter(|j| j.vfo == job.vfo && self.fires(j) && j.tunes())
+                    .filter_map(|j| j.fire_window().last_start_at_or_before(occ).map(|s| (j, s)))
+                    .max_by_key(|(_, s)| *s)
+                    .map(|(j, _)| j);
+                match prev {
+                    Some(p) if p.group.is_some() && p.group != job.group => {
+                        group(p.group.unwrap_or_default())
+                    }
+                    Some(p) => vec![p.clone()],
+                    None => Vec::new(),
+                }
+            }
+            After::Job(id) if self.groups.iter().any(|g| g.id == id) => group(id),
             After::Job(id) => self
                 .jobs
                 .iter()
-                .find(|j| j.id == id && id != job.id && j.tuning.usable())
-                .cloned(),
+                .filter(|j| j.id == id)
+                .filter(usable)
+                .cloned()
+                .collect(),
         }
     }
 
-    /// An occurrence is over: a Once job switches itself off.
+    /// An occurrence is over: a Once job switches itself off (a job in a
+    /// group: the group does, when its occurrence is over).
     fn finish(&mut self, job_id: u64) {
         if let Some(j) = self.jobs.iter_mut().find(|j| j.id == job_id)
+            && j.group.is_none()
             && j.repeat == super::job::Repeat::Once
             && j.enabled
         {
@@ -404,20 +562,29 @@ impl Scheduler {
             let tunes = self
                 .jobs
                 .iter()
-                .filter(|j| j.lane() == lane && j.can_fire() && !j.records())
+                .filter(|j| j.lane() == lane && self.fires(j) && !j.records())
                 .filter_map(|j| j.fire_window().last_start_at_or_before(now).map(|s| (j, s)))
                 .map(|(j, s)| (s, 1, Some(j.clone()), None));
             let ends = self
                 .jobs
                 .iter()
                 .filter(|j| {
-                    j.lane() == lane && j.can_fire() && j.records() && j.after() != After::None
+                    j.lane() == lane
+                        && self.fires(j)
+                        && j.records()
+                        && self.after_of(j) != After::None
                 })
                 .filter_map(|j| {
                     let occ = j.window.last_start_at_or_before(now)?;
                     let end = j.window.end_of(occ);
-                    (end <= now)
-                        .then(|| (end, 0, self.then_target(j, occ), Some(j.name().to_string())))
+                    // this VFO's target (a group's: the one on this VFO)
+                    let targets = self.then_targets(j, occ);
+                    let t = targets
+                        .iter()
+                        .find(|t| t.lane() == lane)
+                        .or(targets.first())
+                        .cloned();
+                    (end <= now).then(|| (end, 0, t, Some(j.name().to_string())))
                 });
             let Some((at, kind, Some(job), after)) =
                 tunes.chain(ends).max_by_key(|(t, k, ..)| (*t, *k))
@@ -466,6 +633,11 @@ impl Scheduler {
                 .is_some_and(|j| now < j.window.end_of(occ))
         });
         self.fired.retain(|&(_, occ)| now < occ + 60);
+        self.forced.retain(|&(id, s)| {
+            jobs.iter()
+                .find(|j| j.id == id)
+                .is_some_and(|j| now < j.window.end_of(s).max(s + 60))
+        });
 
         if !self.enabled {
             // Master switch off: stop the running jobs (skipping their
@@ -473,8 +645,11 @@ impl Scheduler {
             for r in std::mem::take(&mut self.current) {
                 fx.push(Effect::StopJob(r.action, r.vfo.clone()));
                 self.skipped.push((r.job_id, r.occ));
-                self.finish(r.job_id);
+                if !r.forced {
+                    self.finish(r.job_id);
+                }
             }
+            self.forced.clear();
             self.retry_at = None;
             self.owns_source = false;
             return fx;
@@ -493,23 +668,28 @@ impl Scheduler {
             if !still_open {
                 fx.push(Effect::StopJob(r.action, r.vfo.clone()));
                 // Its window ended (not a stop): what it leaves the radio on.
-                if let Some(t) = self
-                    .job(r.job_id)
-                    .filter(|_| inp.has(&r.vfo))
-                    .and_then(|j| Some((self.then_target(j, r.occ)?, j.name().to_string())))
-                {
-                    thens.push(t);
+                if let Some(j) = self.job(r.job_id).filter(|_| inp.has(&r.vfo)) {
+                    for t in self.then_targets(j, r.occ) {
+                        // A group's jobs ending together: each target once.
+                        if !thens.iter().any(|(o, _)| o.id == t.id) {
+                            thens.push((t, j.name().to_string()));
+                        }
+                    }
                 }
                 // The job's own recording ends now: it is not a manual one.
                 recording.retain(|v| *v != r.vfo);
                 self.current.retain(|c| c.vfo != r.vfo);
-                self.finish(r.job_id);
+                if !r.forced {
+                    self.finish(r.job_id);
+                }
             } else if user_stopped {
                 // The user pressed Stop (recording or source), or the
                 // recording could not be written: skip this occurrence.
                 self.skipped.push((r.job_id, r.occ));
                 self.current.retain(|c| c.vfo != r.vfo);
-                self.finish(r.job_id);
+                if !r.forced {
+                    self.finish(r.job_id);
+                }
             } else if !running {
                 failing = true;
             }
@@ -550,7 +730,20 @@ impl Scheduler {
             h
         };
 
-        for lane in self.lanes() {
+        // The VFOs in the list order of the jobs due on them, so jobs
+        // starting together start in list order (a group's order, spec 64).
+        let mut lanes = self.lanes();
+        let first_due = |s: &Self, lane: &str| -> usize {
+            s.tune_due(lane, now)
+                .first()
+                .map(|d| d.0)
+                .into_iter()
+                .chain(s.due_on(lane, now).map(|d| d.0))
+                .min()
+                .unwrap_or(usize::MAX)
+        };
+        lanes.sort_by_cached_key(|l| first_due(self, l));
+        for lane in lanes {
             if !inp.has(&lane) || self.current.iter().any(|r| r.vfo == lane) {
                 continue;
             }
@@ -564,6 +757,7 @@ impl Scheduler {
             };
             for (n, &(i, occ)) in tunes.iter().enumerate() {
                 let job = self.jobs[i].clone();
+                let forced = self.is_forced(&job, occ);
                 self.fired.push((job.id, occ));
                 // Several in one minute: only the last one's tuning would
                 // stay, so only that one tunes.
@@ -573,7 +767,7 @@ impl Scheduler {
                     } else if let Some(why) = held(&job, &holders(self, &recording, &lane)) {
                         fx.push(Effect::Missed(job.clone(), why));
                     } else {
-                        if !running && self.auto_source {
+                        if !running && (self.auto_source || forced) {
                             fx.push(Effect::StartSource);
                             running = true;
                         }
@@ -582,10 +776,13 @@ impl Scheduler {
                         fx.push(Effect::StartJob(job.clone()));
                     }
                 }
-                self.finish(job.id);
+                if !forced {
+                    self.finish(job.id);
+                }
             }
             if let Some((i, occ)) = self.due_on(&lane, now) {
-                let can_start = !lane_recording && (running || self.auto_source);
+                let forced = self.is_forced(&self.jobs[i], occ);
+                let can_start = !lane_recording && (running || self.auto_source || forced);
                 if !can_start {
                     continue;
                 }
@@ -612,6 +809,7 @@ impl Scheduler {
                     action: job.action,
                     vfo: lane.clone(),
                     name: job.name().to_string(),
+                    forced,
                 });
                 recording.push(lane.clone());
                 fx.push(Effect::StartJob(job));
@@ -623,12 +821,16 @@ impl Scheduler {
             let started_there = fx
                 .iter()
                 .any(|e| matches!(e, Effect::StartJob(j) if j.lane() == target.lane()));
-            if !started_there && inp.has(&target.lane()) {
+            // Never retune a VFO that records (a group's other VFOs).
+            let busy = recording.contains(&target.lane()) || target.is_own();
+            if !started_there && !busy && inp.has(&target.lane()) {
                 // Tuned in: the source is the user's from now on.
                 self.owns_source = false;
                 fx.push(Effect::Then(target, after));
             }
         }
+
+        self.track_once_groups(now);
 
         // Release a source the scheduler started once no job needs it. A
         // recording the user started on it makes it the user's.
@@ -641,16 +843,48 @@ impl Scheduler {
         fx
     }
 
+    /// A Once group switches itself off when an occurrence it was seen in
+    /// is over (spec 64).
+    fn track_once_groups(&mut self, now: u64) {
+        for g in &self.groups {
+            if g.enabled
+                && g.repeat == super::job::Repeat::Once
+                && let Some(occ) = g.fire_window().occurrence_at(now)
+                && !self.group_seen.contains(&(g.id, occ))
+            {
+                self.group_seen.push((g.id, occ));
+            }
+        }
+        let mut over = Vec::new();
+        self.group_seen.retain(|&(id, occ)| {
+            let Some(g) = self.groups.iter().find(|g| g.id == id) else {
+                return false;
+            };
+            let done = now >= g.fire_window().end_of(occ);
+            if done {
+                over.push(id);
+            }
+            !done
+        });
+        for g in self.groups.iter_mut().filter(|g| over.contains(&g.id)) {
+            if g.enabled {
+                g.enabled = false;
+                self.dirty = true;
+            }
+        }
+    }
+
     /// The state of job `idx` at `inp.now` for display, given the app's
     /// switches.
     pub fn job_state(&self, idx: usize, inp: &Inputs) -> JobState {
         let Some(job) = self.jobs.get(idx) else {
             return JobState::Idle { next: None };
         };
-        if !job.enabled {
+        let forced = self.forced_open(job, inp.now).is_some();
+        if !forced && (!job.enabled || !self.fires(job) && job.can_fire()) {
             return JobState::Off;
         }
-        if !job.can_fire() {
+        if !forced && !job.can_fire() {
             return JobState::Unavailable;
         }
         if !inp.has(&job.lane()) {
@@ -711,7 +945,7 @@ impl Scheduler {
     /// on the same VFO in time (one runs at a time on a VFO, so one of
     /// them would wait). Tune jobs hold no time.
     pub fn conflicts(&self, idx: usize) -> bool {
-        let active = |j: &&Job| j.can_fire() && j.records();
+        let active = |j: &&Job| self.fires(j) && j.records();
         let Some(a) = self.jobs.get(idx).filter(active) else {
             return false;
         };
@@ -726,10 +960,16 @@ impl Scheduler {
         self.jobs
             .iter()
             .enumerate()
-            .filter(|(_, j)| j.can_fire())
+            .filter(|(_, j)| self.fires(j))
             .filter_map(|(i, j)| j.fire_window().next_start_after(now).map(|t| (i, t)))
             .min_by_key(|&(i, t)| (t, i))
     }
+}
+
+/// Whether `job` can run at all, switched on or not: its type is in this
+/// build (a Turn off job needs none).
+fn runnable(job: &Job) -> bool {
+    job.turns_off() || job.tuning.usable()
 }
 
 #[cfg(test)]
@@ -826,6 +1066,103 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn run_now_records_for_the_jobs_length_and_leaves_a_once_job_on() {
+        let mut j = job(1, 600, 630);
+        j.repeat = Repeat::Once;
+        j.enabled = false; // switched off: Run Now runs it all the same
+        let mut s = Scheduler::new(vec![j], false);
+        let now = MON + 12 * H;
+        assert!(s.tick(inputs(now, false, &[])).is_empty(), "not due");
+        let (fx, taken) = s.run_now(&[1], now);
+        assert!(fx.is_empty());
+        assert_eq!(taken, vec![1]);
+        // without Auto start/stop it starts the source all the same
+        let fx = s.tick(inputs(now + 1, false, &[]));
+        assert_eq!(fx[0], Effect::StartSource);
+        assert_eq!(started(&fx), vec![(1, "Master".into())]);
+        assert_eq!(
+            s.job_state(0, &inputs(now + 2, true, &["Master"])),
+            JobState::Active {
+                until: now + 30 * M
+            }
+        );
+        assert!(s.tick(inputs(now + 29 * M, true, &["Master"])).is_empty());
+        let fx = s.tick(inputs(now + 30 * M, true, &["Master"]));
+        assert!(fx.contains(&Effect::StopJob(JobAction::Record, "Master".into())));
+        assert!(fx.contains(&Effect::StopSource), "the source it started");
+        assert!(!s.jobs[0].enabled, "as it was");
+        assert!(!s.take_dirty(), "a Once job is not used up");
+        // and it does not run again
+        assert!(started(&s.tick(inputs(now + 31 * M, false, &[]))).is_empty());
+    }
+
+    #[test]
+    fn run_now_takes_the_vfo_from_a_running_job_and_a_stop_skips_it() {
+        let mut s = Scheduler::new(vec![job(1, 600, 800), job(2, 1200, 1300)], true);
+        let now = MON + 6 * H;
+        assert_eq!(
+            started(&s.tick(inputs(now, false, &[]))),
+            vec![(1, "Master".into())]
+        );
+        let (fx, _) = s.run_now(&[2], now + M);
+        assert_eq!(
+            fx,
+            vec![Effect::StopJob(JobAction::Record, "Master".into())]
+        );
+        assert!(matches!(
+            s.job_state(0, &inputs(now + M, true, &[])),
+            JobState::Skipped { .. }
+        ));
+        assert_eq!(
+            started(&s.tick(inputs(now + M + 1, true, &[]))),
+            vec![(2, "Master".into())]
+        );
+        // the user stops it: skipped, job 1 stays skipped too
+        assert!(
+            s.tick(inputs(now + 2 * M, true, &[]))
+                .iter()
+                .all(|e| !matches!(e, Effect::StartJob(_)))
+        );
+        assert!(matches!(
+            s.job_state(1, &inputs(now + 2 * M, true, &[])),
+            JobState::Skipped { .. }
+        ));
+        // a job already running goes on
+        let mut s = Scheduler::new(vec![job(1, 600, 800)], true);
+        s.tick(inputs(now, false, &[]));
+        let (fx, taken) = s.run_now(&[1], now + M);
+        assert!(fx.is_empty() && taken == vec![1]);
+        assert!(s.tick(inputs(now + M, true, &["Master"])).is_empty());
+    }
+
+    #[test]
+    fn run_now_tunes_a_groups_jobs_in_order_once() {
+        let mut t1 = on(job(1, 600, 600), "B");
+        t1.action = JobAction::Tune;
+        let mut t2 = job(2, 600, 600);
+        t2.action = JobAction::Tune;
+        let mut off = on(job(3, 600, 600), "B");
+        off.action = JobAction::Off;
+        let mut s = Scheduler::new(vec![t1, t2, off, job(4, 600, 600)], true);
+        let now = MON + 12 * H;
+        let (_, taken) = s.run_now(&[2, 1, 4], now);
+        assert_eq!(taken, vec![2, 1], "no length: passed over");
+        let fx = s.tick(inputs(now, true, &[]));
+        assert_eq!(started(&fx), vec![(1, "B".into()), (2, "Master".into())]);
+        assert!(
+            started(&s.tick(inputs(now + 10, true, &[]))).is_empty(),
+            "once"
+        );
+        let (_, taken) = s.run_now(&[3], now + 20);
+        assert_eq!(taken, vec![3]);
+        let fx = s.tick(inputs(now + 21, true, &[]));
+        assert!(matches!(&fx[..], [Effect::TurnOff(j)] if j.id == 3));
+        // the scheduler switched off: nothing runs
+        s.enabled = false;
+        assert!(s.run_now(&[1], now + 30).1.is_empty());
     }
 
     #[test]
@@ -1545,5 +1882,177 @@ mod tests {
         let fx = s.tick_with(&inp, &|_, _| None);
         assert!(fx.contains(&Effect::StopJob(JobAction::Record, "(own) 2".into())));
         assert!(!fx.iter().any(|e| matches!(e, Effect::Then(..))));
+    }
+
+    // ── Groups (0.6.5-b, spec 64) ────────────────────────────────────────
+
+    fn group(id: u64, start: u16, end: Option<u16>) -> Group {
+        Group {
+            id,
+            name: format!("g{id}"),
+            window: match end {
+                Some(e) => Window::new(start, e, [true; 7]),
+                None => Window::new(start, start, [true; 7]).first_minute(),
+            },
+            has_end: end.is_some(),
+            ..Group::default()
+        }
+    }
+
+    fn member(mut j: Job, g: &Group) -> Job {
+        g.mirror(&mut j);
+        j
+    }
+
+    fn with_groups(jobs: Vec<Job>, groups: Vec<Group>) -> Scheduler {
+        let mut s = Scheduler::new(jobs, true);
+        s.groups = groups;
+        s
+    }
+
+    #[test]
+    fn a_groups_jobs_start_together_in_its_order_across_vfos() {
+        // An earlier job on B would put B's lane first; the group's order
+        // (Master first: it sets the center) wins at the group's start.
+        let g = group(10, 600, Some(700));
+        let tune_b = Job {
+            action: JobAction::Tune,
+            ..on(job(1, 300, 301), "B")
+        };
+        let mut s = with_groups(
+            vec![
+                tune_b,
+                member(job(2, 0, 0), &g),
+                member(on(job(3, 0, 0), "B"), &g),
+            ],
+            vec![g],
+        );
+        let fx = s.tick_with(&inputs(MON + 6 * H, true, &[]), &|_, _| None);
+        assert_eq!(
+            started(&fx),
+            vec![(2, "Master".to_string()), (3, "B".to_string())]
+        );
+        // Swapped in the list: B first.
+        let g = group(10, 600, Some(700));
+        let mut s = with_groups(
+            vec![member(on(job(3, 0, 0), "B"), &g), member(job(2, 0, 0), &g)],
+            vec![g],
+        );
+        let fx = s.tick_with(&inputs(MON + 6 * H, true, &[]), &|_, _| None);
+        assert_eq!(
+            started(&fx),
+            vec![(3, "B".to_string()), (2, "Master".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_switched_off_group_fires_none_of_its_jobs() {
+        let mut g = group(10, 600, Some(700));
+        g.enabled = false;
+        let mut sim = Sim::new(vec![member(job(1, 0, 0), &g)], true);
+        sim.s.groups = vec![g];
+        assert!(sim.tick(MON + 6 * H).is_empty());
+        assert_eq!(sim.state(0, MON + 6 * H), JobState::Off);
+        assert_eq!(sim.s.next_start(MON), None);
+        sim.s.groups[0].enabled = true;
+        assert!(
+            !sim.tick(MON + 6 * H + M).is_empty(),
+            "on again: it records"
+        );
+    }
+
+    #[test]
+    fn a_once_group_switches_itself_off_when_it_is_over_not_its_jobs() {
+        let mut g = group(10, 600, Some(630));
+        g.repeat = Repeat::Once;
+        let tune = Job {
+            action: JobAction::Tune,
+            ..job(2, 0, 0)
+        };
+        let mut sim = Sim::new(
+            vec![member(tune, &g), member(on(job(1, 0, 0), "B"), &g)],
+            true,
+        );
+        sim.s.groups = vec![g];
+        sim.tick(MON + 6 * H);
+        assert!(sim.s.groups[0].enabled, "the tune fired: the group goes on");
+        assert!(sim.s.jobs.iter().all(|j| j.enabled));
+        sim.tick(MON + 6 * H + 30 * M);
+        assert!(!sim.s.groups[0].enabled, "its occurrence is over");
+        assert!(sim.s.jobs.iter().all(|j| j.enabled), "the jobs keep theirs");
+        assert!(sim.s.take_dirty());
+    }
+
+    #[test]
+    fn the_groups_then_runs_once_for_its_record_jobs_and_spares_recording_vfos() {
+        // A watch group of two Tune jobs (Master, B); a group of two
+        // recordings 0700-0730 whose Then is the watch group.
+        let watch = group(10, 600, None);
+        let mut rec = group(20, 700, Some(730));
+        rec.after = After::Job(10);
+        let tune = |id, vfo: &str| Job {
+            action: JobAction::Tune,
+            ..on(job(id, 0, 0), vfo)
+        };
+        let jobs = vec![
+            member(tune(1, "Master"), &watch),
+            member(tune(2, "B"), &watch),
+            member(job(3, 0, 0), &rec),
+            member(on(job(4, 0, 0), "B"), &rec),
+        ];
+        let mut s = with_groups(jobs, vec![watch, rec]);
+        let none = |_: &Job, _: &[Held]| None;
+        s.tick_with(&inputs(MON + 6 * H, true, &[]), &none);
+        let thens = |fx: &[Effect]| -> Vec<u64> {
+            fx.iter()
+                .filter_map(|e| match e {
+                    Effect::Then(j, _) => Some(j.id),
+                    _ => None,
+                })
+                .collect()
+        };
+        let fx = s.tick_with(&inputs(MON + 7 * H, true, &[]), &none);
+        assert_eq!(started(&fx).len(), 2);
+        let fx = s.tick_with(&inputs(MON + 7 * H + 30 * M, true, &["Master", "B"]), &none);
+        assert_eq!(
+            thens(&fx),
+            [1, 2],
+            "the watch group again, each job once, in order"
+        );
+        // The next day the user records on B by hand: only Master's job
+        // ran, and B is not retuned when it ends.
+        s.tick_with(&inputs(MON + 30 * H, true, &[]), &none);
+        s.tick_with(&inputs(MON + 31 * H, true, &["B"]), &none);
+        let fx = s.tick_with(
+            &inputs(MON + 31 * H + 30 * M, true, &["Master", "B"]),
+            &none,
+        );
+        assert_eq!(thens(&fx), [1], "B records: left alone");
+    }
+
+    #[test]
+    fn previous_tune_in_a_group_applies_the_whole_group() {
+        let watch = group(10, 600, None);
+        let tune = |id, vfo: &str| Job {
+            action: JobAction::Tune,
+            ..on(job(id, 0, 0), vfo)
+        };
+        let fax = then(job(5, 700, 730), After::PrevTune);
+        let s = with_groups(
+            vec![
+                member(tune(1, "Master"), &watch),
+                member(tune(2, "B"), &watch),
+                fax.clone(),
+            ],
+            vec![watch],
+        );
+        let ids: Vec<u64> = s
+            .then_targets(&fax, MON + 7 * H)
+            .iter()
+            .map(|j| j.id)
+            .collect();
+        assert_eq!(ids, [1, 2]);
+        assert_eq!(s.then_target(&fax, MON + 7 * H).map(|j| j.id), Some(1));
+        assert!(s.next_id() > 10, "ids are shared with the groups");
     }
 }

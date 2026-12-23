@@ -30,6 +30,8 @@ pub enum PosSource {
     Csv,
     Dsc,
     AprsFi,
+    /// The ITU's list of coast stations (MARS): a fixed position.
+    Itu,
 }
 
 impl PosSource {
@@ -39,6 +41,18 @@ impl PosSource {
             PosSource::Csv => "csv",
             PosSource::Dsc => "dsc",
             PosSource::AprsFi => "aprs.fi",
+            PosSource::Itu => "itu",
+        }
+    }
+
+    /// The source a file names; anything else is a user CSV.
+    pub fn from_name(name: Option<&str>) -> PosSource {
+        match name {
+            Some("builtin") => PosSource::Builtin,
+            Some("dsc") => PosSource::Dsc,
+            Some("aprs.fi") => PosSource::AprsFi,
+            Some("itu") => PosSource::Itu,
+            _ => PosSource::Csv,
         }
     }
 }

@@ -8,6 +8,7 @@
 #   tools/dev shell [x64|arm64]                       interactive shell in the build container
 #   tools/dev libfax [x64|arm64|all]                  build libfax.so.1 only (into assets/lib/<arch>/)
 #   tools/dev libdbldrm [x64|arm64|all]               build libdbldrm.so.1 only (into assets/lib/<arch>/)
+#   tools/dev plugins [x64|arm64|all]                 build the external plugins (plugins.list) into dist/
 #
 #   x64     Ubuntu 24.04 and newer (also Debian 13), x86_64
 #   arm64   Debian 13 Trixie / Raspberry Pi OS 13 64-bit and newer
@@ -21,7 +22,8 @@
 # display libraries only when it opens, and the network client bin/shellsdr-client.
 # Output: dist/shellsdr-<version>-<arch>[-debug].tar.gz with bin/shellsdr,
 # share/shellsdr/themes/*.json, share/shellsdr/bandplans/*.json,
-# share/doc/shellsdr/ (licence notices), the icon and menu entries
+# share/doc/shellsdr/ (licence notices: GPL-3, THIRD-PARTY.md of the Rust crates from
+# tools/third-party, DejaVu-LICENSE of the window's font, the type libraries'), the icon and menu entries
 # (share/icons/hicolor/scalable/apps/shellsdr.svg, share/applications/) and lib/shellsdr/
 # (VFO-type libraries, loaded at runtime: assets/lib/<arch>/*.so*). libfax.so.1 (the FAX
 # type) is built first from the FAX source in $FAX_DIR (default ../FAX), and
@@ -35,10 +37,13 @@
 # or in assets/lib/<arch>/. Depends from dpkg-shlibdeps (tools/mkdeb); Recommends the
 # SoapySDR modules, Opus and the window's display libraries. Install with its dependencies:
 # sudo apt install ./dist/shellsdr_<version>-1_<arch>.deb
+# plugins: for each owner/<name> in plugins.list, ../<name>/tools/dev build release <arch> and
+# deb <arch> with this checkout's plugin-sdk/ (SDK_DIR), then its .tar.gz and .deb copied into
+# dist/ (the same files ShellSDR's GitHub release takes from the plugin's latest release).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-usage() { sed -n '2,25p' "$0"; exit 2; }
+usage() { sed -n '2,27p' "$0"; exit 2; }
 FAX_DIR=${FAX_DIR:-$HERE/../FAX}
 DRM_DIR=${DRM_DIR:-$HERE/../DBL-DRM}
 
@@ -196,6 +201,9 @@ build_win64() {
         sed 's/\$/\r/' COPYING > \$STAGE/COPYING.txt
         sed 's/\$/\r/' /opt/win64/opus-COPYING > \$STAGE/licenses/opus-COPYING.txt
         sed 's/\$/\r/' assets/fonts/DejaVu-LICENSE > \$STAGE/licenses/DejaVu-fonts-LICENSE.txt
+        # the Rust crates compiled in (tools/third-party) and MinGW-w64's runtime, linked in
+        sed 's/\$/\r/' assets/licenses/THIRD-PARTY.md > \$STAGE/licenses/THIRD-PARTY.md
+        sed 's/\$/\r/' /usr/share/doc/mingw-w64-x86-64-dev/copyright > \$STAGE/licenses/mingw-w64-runtime-copyright.txt
         file \$STAGE/shellsdr-client.exe | sed 's/^.*: //'
         echo -n 'needs: '; x86_64-w64-mingw32-objdump -p \$STAGE/shellsdr-client.exe | awk '/DLL Name/{printf \"%s \", \$3}'; echo
         echo -n 'opus.dll needs: '; x86_64-w64-mingw32-objdump -p \$STAGE/opus.dll | awk '/DLL Name/{printf \"%s \", \$3}'; echo
@@ -241,6 +249,21 @@ case "$CMD" in
         for ARCH in ${ARCHES/win64/}; do ensure_image "$ARCH"; build_libfax "$ARCH"; done ;;
     libdbldrm)
         for ARCH in ${ARCHES/win64/}; do ensure_image "$ARCH"; build_libdbldrm "$ARCH"; done ;;
+    plugins)
+        mkdir -p "$HERE/dist"
+        for REPO in $(sed 's/#.*//' "$HERE/plugins.list"); do
+            DIR=$HERE/../${REPO#*/}
+            if [ ! -x "$DIR/tools/dev" ]; then echo "=== $REPO: no $DIR/tools/dev, skipped"; continue; fi
+            PKG=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$DIR/Cargo.toml" | head -1)
+            PVER=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$DIR/Cargo.toml" | head -1)
+            for ARCH in ${ARCHES/win64/}; do
+                DEB_ARCH=amd64; [ "$ARCH" = arm64 ] && DEB_ARCH=arm64
+                SDK_DIR=$HERE/plugin-sdk "$DIR/tools/dev" build release "$ARCH"
+                SDK_DIR=$HERE/plugin-sdk "$DIR/tools/dev" deb "$ARCH"
+                cp "$DIR/dist/$PKG-$PVER-$ARCH.tar.gz" "$DIR/dist/${PKG}_${PVER//-/\~}-1_$DEB_ARCH.deb" "$HERE/dist/"
+            done
+        done
+        ls -l "$HERE"/dist/ | grep -v shellsdr ;;
     build|deb)
         TASK=$CMD; [ "$CMD" = deb ] && PROFILE=release
         mkdir -p "$HERE/dist"
@@ -277,6 +300,10 @@ case "$CMD" in
                 if compgen -G 'assets/lib/$ARCH/*.so*' > /dev/null; then
                     cp assets/lib/$ARCH/*.so* \$STAGE/lib/shellsdr/
                 fi
+                # always: the GPL text, the Rust crates compiled in (tools/third-party) and the
+                # licence of the font built into the window
+                cp assets/licenses/GPL-3 assets/licenses/THIRD-PARTY.md \$STAGE/share/doc/shellsdr/
+                case '$FEATURES' in *gui*) cp assets/fonts/DejaVu-LICENSE \$STAGE/share/doc/shellsdr/ ;; esac
                 if [ -f \$STAGE/lib/shellsdr/libfax.so.1 ]; then
                     cp assets/licenses/libfax-NOTICE assets/licenses/GPL-3 \$STAGE/share/doc/shellsdr/
                 fi

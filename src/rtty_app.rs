@@ -31,6 +31,8 @@ pub enum RttyCmd {
     Follow,
     Clear,
     About,
+    /// Save the live text: what is open goes to the list (0.6.38-b).
+    SaveLive,
     /// Messages / Live (0.4.31).
     Mode,
     PrevDay,
@@ -77,6 +79,7 @@ pub const MENUS: [(&str, &[MenuItem]); 4] = [
             item("Save the text", "F2", RttyCmd::Save),
             item("Follow the newest", "End", RttyCmd::Follow),
             item("Clear the live text", "c", RttyCmd::Clear),
+            item("Save live text to the list", "", RttyCmd::SaveLive),
             item("Regulars / Messages", "r", RttyCmd::Regulars),
             item("Regulars: sort", "s", RttyCmd::RegularsSort),
             item("Regulars: all/new/gone", "n", RttyCmd::RegularsShow),
@@ -462,6 +465,21 @@ impl AppState {
                 self.rtty_ui.back = 0;
             }
             RttyCmd::About => self.rtty_notice(about_text()),
+            RttyCmd::SaveLive => {
+                let n = self.rtty_log.as_mut().map_or(0, |l| l.save_live());
+                // the screen is kept when nothing was saved (0.6.40-b)
+                if n > 0 {
+                    if let Some(s) = self.rtty.as_mut() {
+                        s.clear();
+                    }
+                    self.rtty_ui.back = 0;
+                }
+                self.rtty_notice(if n == 0 {
+                    "nothing new to save: the text is in the list already".into()
+                } else {
+                    "the live text is saved to the list".into()
+                });
+            }
         }
     }
 

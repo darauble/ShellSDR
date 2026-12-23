@@ -16,8 +16,12 @@
 //! previous Tune only job, or another job of the list (Left/Right cycle,
 //! ENTER opens a picker). `( ) Turn VFO off` (0.4.38) switches the job's
 //! VFO off at its start: it needs no bookmark, and Bookmark, Center, End,
-//! the outputs, Mute and Then are disabled.
+//! the outputs, Mute and Then are disabled. `Group` (0.6.5-b, spec 64)
+//! puts the job in a group of the list: Start, End, Days, Repeat and Then
+//! are then the group's (shown, not used); leaving the group fills them
+//! with the group's.
 
+use super::group::Group;
 use super::job::{After, BookmarkRef, Job, JobAction, OWN, Repeat, Tuning};
 use super::window::Window;
 use crate::bookmarks::editor::EditorButton;
@@ -36,6 +40,8 @@ pub enum SchedEditorField {
     CenterAt,
     /// `[Fit] [Bookmark]`.
     CenterTools,
+    /// The group it belongs to (spec 64).
+    Group,
     Start,
     End,
     Days,
@@ -61,12 +67,13 @@ pub enum SchedEditorField {
 }
 
 impl SchedEditorField {
-    pub const ALL: [SchedEditorField; 18] = [
+    pub const ALL: [SchedEditorField; 19] = [
         SchedEditorField::Bookmark,
         SchedEditorField::Vfo,
         SchedEditorField::Center,
         SchedEditorField::CenterAt,
         SchedEditorField::CenterTools,
+        SchedEditorField::Group,
         SchedEditorField::Start,
         SchedEditorField::End,
         SchedEditorField::Days,
@@ -90,6 +97,7 @@ impl SchedEditorField {
             SchedEditorField::Center => "Center",
             SchedEditorField::CenterAt => "  at",
             SchedEditorField::CenterTools => "",
+            SchedEditorField::Group => "Group",
             SchedEditorField::Start if local => "Start loc",
             SchedEditorField::Start => "Start UTC",
             SchedEditorField::End if local => "End local",
@@ -164,8 +172,12 @@ pub enum SchedEditorOutcome {
     PickVfo,
     /// Fill the center with one that fits (the app computes it).
     Fit,
+    /// Open the group picker.
+    PickGroup,
     /// Ask for the job's recordings folder (a prompt with `[Browse…]`).
     PickFolder,
+    /// Save the job and make a group of it (`[Convert to group]`, spec 64).
+    ToGroup,
 }
 
 /// The job editor form.
@@ -207,6 +219,10 @@ pub struct ScheduleEditor {
     pub center_tool: CenterTool,
     /// The VFOs it may run on, in panel order: (name, type).
     pub vfos: Vec<(String, String)>,
+    /// The group it belongs to (spec 64).
+    pub group: Option<u64>,
+    /// The groups of the list.
+    pub groups: Vec<Group>,
     /// Displayed clock's offset from UTC in minutes (0 = UTC).
     pub offset_min: i32,
     /// Whether times are shown in local time.
@@ -247,6 +263,8 @@ impl ScheduleEditor {
             center_at: TextInput::digits("", 10),
             center_tool: CenterTool::Fit,
             vfos: Vec::new(),
+            group: None,
+            groups: Vec::new(),
             offset_min: if local { offset_min } else { 0 },
             local,
             enabled: true,
@@ -278,6 +296,7 @@ impl ScheduleEditor {
         e.center = job.center;
         e.set_center_hz(job.center_hz);
         e.enabled = job.enabled;
+        e.group = job.group;
         e.set_window(job.window);
         if !e.is_enabled(e.field) {
             e.field = SchedEditorField::Vfo;
@@ -337,6 +356,103 @@ impl ScheduleEditor {
         if let Some(n) = self.vfo_options().get(i) {
             self.vfo = n.clone();
         }
+    }
+
+    /// The chosen group, if it is still in the list.
+    pub fn group_def(&self) -> Option<&Group> {
+        let id = self.group?;
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    /// The Group choices: none, then the list's groups.
+    pub fn group_options(&self) -> Vec<Option<u64>> {
+        let mut v = vec![None];
+        v.extend(self.groups.iter().map(|g| Some(g.id)));
+        v
+    }
+
+    /// Put the job in group `g` (None: out of its group, which fills the
+    /// times, the repeat and a Record job's Then with the group's).
+    pub fn set_group(&mut self, g: Option<u64>) {
+        if g == self.group {
+            return;
+        }
+        if g.is_none()
+            && let Some(old) = self.group_def().cloned()
+        {
+            self.set_window(old.window);
+            self.repeat = old.repeat;
+            self.after = old.after;
+        }
+        self.group = g;
+        if !self.is_enabled(self.field) {
+            self.field = SchedEditorField::Group;
+        }
+        self.error = None;
+    }
+
+    /// Choose option `i` of [`Self::group_options`] (the picker); the one
+    /// after them is "Convert to a new group" when [`Self::can_convert`].
+    pub fn set_group_index(&mut self, i: usize) -> SchedEditorOutcome {
+        let opts = self.group_options();
+        match opts.get(i) {
+            Some(g) => self.set_group(*g),
+            None if i == opts.len() && self.can_convert() => return self.convert(),
+            None => {}
+        }
+        SchedEditorOutcome::Open
+    }
+
+    /// Whether `[Convert to group]` is offered: the job is in no group.
+    pub fn can_convert(&self) -> bool {
+        self.group.is_none()
+    }
+
+    /// `[Convert to group]`: the app saves the job and makes a group of it.
+    pub fn convert(&mut self) -> SchedEditorOutcome {
+        if !self.can_convert() {
+            return SchedEditorOutcome::Open;
+        }
+        self.finish_edit();
+        self.field = SchedEditorField::Group;
+        SchedEditorOutcome::ToGroup
+    }
+
+    fn cycle_group(&mut self, dir: i32) {
+        let opts = self.group_options();
+        let i = opts.iter().position(|g| *g == self.group).unwrap_or(0) as i32;
+        self.set_group(opts[(i + dir).rem_euclid(opts.len() as i32) as usize]);
+    }
+
+    /// The name of option `g` ("(none)" for no group).
+    pub fn group_option_label(&self, g: Option<u64>) -> String {
+        match g {
+            None => "(none)".to_string(),
+            Some(id) => self
+                .groups
+                .iter()
+                .find(|x| x.id == id)
+                .map_or("(group gone)".to_string(), |x| x.name.clone()),
+        }
+    }
+
+    /// What a field the group decides shows (`0600 (group)`), None when
+    /// the job has no group or `f` is not such a field.
+    pub fn group_note(&self, f: SchedEditorField) -> Option<String> {
+        let g = self.group_def()?;
+        let w = g.window.shifted(self.offset_min);
+        Some(match f {
+            SchedEditorField::Start => format!("{:04} (the group's)", w.start),
+            SchedEditorField::End if g.has_end => format!("{:04} (the group's)", w.end),
+            SchedEditorField::End => "none (the group's)".to_string(),
+            SchedEditorField::Days => match w.days_label() {
+                d if d.is_empty() => "every day (the group's)".to_string(),
+                d => format!("{d} (the group's)"),
+            },
+            SchedEditorField::Repeat => format!("{} (the group's)", g.repeat.label()),
+            SchedEditorField::Then => format!("the group's: {}", self.after_option_label(g.after)),
+            _ => return None,
+        })
     }
 
     /// Fill Start/End/Days from a UTC window, in the displayed clock.
@@ -420,6 +536,19 @@ impl ScheduleEditor {
             return false;
         }
         if self.vfo == OWN && f == SchedEditorField::Then {
+            return false;
+        }
+        // In a group: its times, repeat and Then (spec 64).
+        if self.group.is_some()
+            && matches!(
+                f,
+                SchedEditorField::Start
+                    | SchedEditorField::End
+                    | SchedEditorField::Days
+                    | SchedEditorField::Repeat
+                    | SchedEditorField::Then
+            )
+        {
             return false;
         }
         if self.action == JobAction::Off
@@ -514,6 +643,7 @@ impl ScheduleEditor {
             | SchedEditorField::Center) => self.activate(f),
             SchedEditorField::Then => self.cycle_after(dir),
             SchedEditorField::Vfo => self.cycle_vfo(dir),
+            SchedEditorField::Group => self.cycle_group(dir),
             SchedEditorField::CenterTools => {
                 self.center_tool = match self.center_tool {
                     CenterTool::Fit => CenterTool::Bookmark,
@@ -578,6 +708,7 @@ impl ScheduleEditor {
             }
             SchedEditorField::Then => format!("◂ {} ▸", self.after_label()),
             SchedEditorField::Vfo => format!("◂ {} ▸", self.vfo_label()),
+            SchedEditorField::Group => format!("◂ {} ▸", self.group_option_label(self.group)),
             SchedEditorField::Center if self.center => "[x] set when it starts".into(),
             SchedEditorField::Center => "[ ] keep (moves only if it does not fit)".into(),
             _ => String::new(),
@@ -641,6 +772,7 @@ impl ScheduleEditor {
             SchedEditorField::Bookmark => return SchedEditorOutcome::PickBookmark,
             SchedEditorField::Then => return SchedEditorOutcome::PickThen,
             SchedEditorField::Vfo => return SchedEditorOutcome::PickVfo,
+            SchedEditorField::Group => return SchedEditorOutcome::PickGroup,
             SchedEditorField::RecDir => return SchedEditorOutcome::PickFolder,
             SchedEditorField::CenterTools => return self.press_center(self.center_tool),
             SchedEditorField::Days => self.days[self.day_cursor] = !self.days[self.day_cursor],
@@ -790,11 +922,32 @@ impl ScheduleEditor {
                 .filter(|v| time_valid(*v))
                 .ok_or(format!("{what} must be a time HHMM (0000..2359)"))
         };
-        let start = time(&self.start, "Start")?;
         // A "Tune only" or "Turn VFO off" job has no end: it is kept as its
         // start minute.
         let tune = self.action != JobAction::Record;
-        let end = if tune {
+        // In a group: the group's times (spec 64).
+        let group = match self.group {
+            Some(_) => {
+                let g = self
+                    .group_def()
+                    .ok_or("Its group is gone: choose another or none")?;
+                if !tune && !g.has_end {
+                    return Err(format!(
+                        "Group \"{}\" has no End: a Record job needs one",
+                        g.name
+                    ));
+                }
+                Some(g)
+            }
+            None => None,
+        };
+        let start = match group {
+            Some(g) => g.window.shifted(self.offset_min).start,
+            None => time(&self.start, "Start")?,
+        };
+        let end = if let Some(g) = group {
+            g.window.shifted(self.offset_min).end
+        } else if tune {
             Window::new(start, start, self.days).first_minute().end
         } else {
             time(&self.end, "End")?
@@ -802,7 +955,7 @@ impl ScheduleEditor {
         if start == end && start != 0 {
             return Err("Start and end must differ (0000-0000 = all day)".into());
         }
-        if !self.days.iter().any(|d| *d) {
+        if group.is_none() && !self.days.iter().any(|d| *d) {
             return Err("Check at least one day".into());
         }
         let record_native = self.record_native || self.native_locked();
@@ -817,7 +970,7 @@ impl ScheduleEditor {
             return Err(format!("VFO {} is gone: choose a VFO", self.vfo));
         }
         let shown = Window::new(start, end, self.days);
-        Ok(Job {
+        let mut job = Job {
             id: 0,
             enabled: self.enabled,
             bookmark,
@@ -842,7 +995,12 @@ impl ScheduleEditor {
             vfo: self.vfo.clone(),
             center: self.center || off,
             center_hz: self.center_hz().filter(|_| self.center && !off),
-        })
+            group: None,
+        };
+        if let Some(g) = group {
+            g.mirror(&mut job);
+        }
+        Ok(job)
     }
 }
 
@@ -926,6 +1084,8 @@ mod tests {
         e.select_field(SchedEditorField::Center);
         e.enter();
         assert!(!e.is_enabled(SchedEditorField::CenterAt));
+        e.down();
+        assert_eq!(e.field(), SchedEditorField::Group);
         e.down();
         assert_eq!(e.field(), SchedEditorField::Start);
         let j = e.build().unwrap();
@@ -1255,5 +1415,77 @@ mod tests {
             e.choice_label(SchedEditorField::RecNative),
             "    [x] Native (always)"
         );
+    }
+
+    #[test]
+    fn a_job_in_a_group_takes_its_times_and_leaving_fills_them() {
+        let g = Group {
+            id: 9,
+            name: "Watch".into(),
+            window: Window::new(800, 900, [true; 7]),
+            has_end: true,
+            repeat: Repeat::Once,
+            after: After::PrevTune,
+            ..Group::default()
+        };
+        let mut e = ScheduleEditor::new_add(false, 0);
+        e.set_bookmark("General", &navtex());
+        e.groups = vec![g.clone()];
+        assert_eq!(e.group_options(), vec![None, Some(9)]);
+        e.select_field(SchedEditorField::Group);
+        e.horizontal(1);
+        assert_eq!(e.group, Some(9));
+        assert_eq!(e.choice_label(SchedEditorField::Group), "◂ Watch ▸");
+        assert_eq!(e.enter(), SchedEditorOutcome::PickGroup);
+        for f in [
+            SchedEditorField::Start,
+            SchedEditorField::End,
+            SchedEditorField::Days,
+            SchedEditorField::Repeat,
+            SchedEditorField::Then,
+        ] {
+            assert!(!e.is_enabled(f), "{f:?} is the group's");
+        }
+        assert_eq!(
+            e.group_note(SchedEditorField::Start).as_deref(),
+            Some("0800 (the group's)")
+        );
+        e.down();
+        assert_eq!(
+            e.field(),
+            SchedEditorField::TuneOnly,
+            "the group's rows skipped"
+        );
+        let j = e.build().unwrap();
+        assert_eq!(
+            (j.group, j.window, j.repeat),
+            (Some(9), g.window, Repeat::Once)
+        );
+        assert_eq!(j.after, After::None, "its Then is the group's");
+        // A group without an end takes no Record job.
+        e.groups[0].has_end = false;
+        assert_eq!(
+            e.build().unwrap_err(),
+            "Group \"Watch\" has no End: a Record job needs one"
+        );
+        e.activate(SchedEditorField::TuneOnly);
+        assert!(e.build().is_ok(), "a Tune only job is fine");
+        e.activate(SchedEditorField::Record);
+        e.groups[0].has_end = true;
+        // Out of the group: the form takes its times, repeat and Then.
+        e.set_group(None);
+        assert_eq!((e.start.text(), e.end.text()), ("0800", "0900"));
+        let j = e.build().unwrap();
+        assert_eq!(
+            (j.group, j.repeat, j.after),
+            (None, Repeat::Once, After::PrevTune)
+        );
+        // An edited job in a group opens in it.
+        let mut in_g = j.clone();
+        g.mirror(&mut in_g);
+        let mut e2 = ScheduleEditor::new_edit(0, &in_g, false, 0);
+        e2.groups = vec![g];
+        assert_eq!(e2.group, Some(9));
+        assert_eq!(e2.build().unwrap().group, Some(9));
     }
 }

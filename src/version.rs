@@ -23,6 +23,10 @@ pub const NETWORK_MIN_VERSION: &str = "0.4.0";
 /// its files read-only for the builds between.
 pub const MULTI_VFO_MIN_VERSION: &str = "0.5.0";
 
+/// The `min_version` of a schedule with a group of jobs (0.6.5-b, spec
+/// 64): an older build would drop the groups when it saves.
+pub const GROUPS_MIN_VERSION: &str = "0.6.5";
+
 /// The version assumed for a file without `min_version`.
 pub const LEGACY_VERSION: &str = "0.1.0";
 

@@ -37,6 +37,8 @@ pub enum NavtexCmd {
     RegularsSort,
     RegularsShow,
     RegularsPeriod,
+    /// Save the live text: what is open goes to the list (0.6.38-b).
+    SaveLive,
 }
 
 /// The function-key bar, left to right.
@@ -84,6 +86,7 @@ pub const MENUS: [(&str, &[MenuItem]); 4] = [
         &[
             item("Detail", "F6", NavtexCmd::Detail),
             item("Live text", "F3 v", NavtexCmd::Live),
+            item("Save live text to the list", "", NavtexCmd::SaveLive),
             item("Follow / Hold", "F8 f", NavtexCmd::Follow),
             item("Previous day", "p", NavtexCmd::PrevDay),
             item("Next day", "n", NavtexCmd::NextDay),
@@ -223,6 +226,15 @@ impl AppState {
                 if s.dir() != dir {
                     s.set_dir(dir, now);
                 }
+                // a VFO turned off or away closes what it had open
+                let on: Vec<(String, f64)> = self
+                    .radio
+                    .vfos()
+                    .iter()
+                    .filter(|v| v.enabled && v.vfo_type == NAVTEX)
+                    .map(|v| (v.name.clone(), v.frequency_hz as f64 / 1000.0))
+                    .collect();
+                s.keep_vfos(&on);
                 if s.prefs() != &prefs {
                     s.set_prefs(prefs);
                 }
@@ -250,6 +262,28 @@ impl AppState {
             .is_some_and(|(_, until)| (now.max(0) as u64) >= *until)
         {
             self.navtex_ui.notice = None;
+        }
+    }
+
+    /// Reception stopped (0.6.38-b): what the NAVTEX and RTTY VFOs have
+    /// open goes to the lists as it is.
+    pub fn close_open_texts(&mut self) {
+        if let Some(n) = self.navtex.as_mut() {
+            n.close_open();
+        }
+        if let Some(r) = self.rtty_log.as_mut() {
+            r.flush();
+        }
+    }
+
+    /// The program ends, however (0.6.38-b): whatever is still open is
+    /// written; again after a clean quit it does nothing.
+    pub fn flush_texts(&mut self) {
+        if let Some(n) = self.navtex.as_mut() {
+            n.flush();
+        }
+        if let Some(r) = self.rtty_log.as_mut() {
+            r.flush();
         }
     }
 
@@ -463,6 +497,14 @@ impl AppState {
             }
             NavtexCmd::Ack => svc.acknowledge_alert(),
             NavtexCmd::About => self.navtex_notice(about_text()),
+            NavtexCmd::SaveLive => {
+                let n = svc.save_live();
+                self.navtex_notice(if n == 0 {
+                    "nothing new to save: the live text is in the list already".into()
+                } else {
+                    "the live text is saved to the list".into()
+                });
+            }
         }
     }
 

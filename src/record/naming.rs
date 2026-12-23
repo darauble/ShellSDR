@@ -1,7 +1,7 @@
 //! Recording file names: SDR++'s recorder template plus a UTC clock.
 //!
 //! Tokens (SDR++ `RecorderModule::genFileName`): `$t` type (the VFO type's
-//! native token, `audio` for Voice, or `baseband`), `$f` frequency as `%.0fHz` (the VFO frequency for audio, the
+//! native token, `audio` for Voice, or `baseband`), `$f` frequency with its unit (`freq_label`: `7MHz`, `13264kHz`, `13264500Hz`; SDR++ writes `%.0fHz`) (the VFO frequency for audio, the
 //! source center for baseband), `$h` `$m` `$s` hour/minute/second, `$d` `$M`
 //! `$y` day/month/year, `$r` mode (`IQ` for baseband). ShellSDR adds `$n`, the
 //! VFO name (spec 8). Unknown `$x` sequences are kept literally. Times are UTC
@@ -78,6 +78,72 @@ pub struct NameFields<'a> {
     /// Demod mode label (ignored for baseband, which is `IQ`).
     pub mode: &'a str,
     pub vfo_name: &'a str,
+    /// `$ps` and `$pi` (0.6.7-b): the RDS station name and PI of a WFM
+    /// VFO; empty when not known (written `noPS` / `noPI`).
+    pub ps: &'a str,
+    pub pi: &'a str,
+}
+
+/// The file name prompt's help (`?`, 0.6.15-b): each placeholder and what
+/// it becomes; an empty token continues the line above.
+pub const TOKEN_HELP: &[(&str, &str)] = &[
+    (
+        "$t",
+        "what is recorded: the VFO type's token for the native",
+    ),
+    (
+        "",
+        "recording (audio for Voice, dsc, navtex, fax...), baseband for IQ",
+    ),
+    (
+        "$f",
+        "the frequency: the VFO's for a native recording, the center for",
+    ),
+    (
+        "",
+        "a baseband; in the largest unit that keeps it whole, rounded to",
+    ),
+    ("", "the Hz first: 7000000 -> 7MHz, 13264000 -> 13264kHz,"),
+    ("", "13264500 -> 13264500Hz"),
+    (
+        "$r",
+        "the mode: the demodulator (USB, AM, WFM...), IQ for a baseband",
+    ),
+    ("$n", "the VFO's name"),
+    ("$h $m $s", "hour, minute, second (UTC, two digits)"),
+    (
+        "$d $M $y",
+        "day, month (two digits), year (four digits), UTC",
+    ),
+    (
+        "$ps",
+        "the RDS station name of a WFM VFO, noPS when not known",
+    ),
+    ("$pi", "the RDS PI code of a WFM VFO, noPI when not known"),
+    ("", ""),
+    (
+        "Notes",
+        "other text stays as written (add Z after the time for UTC);",
+    ),
+    (
+        "",
+        "without $t, _n (native) or _b (baseband) is added at the end;",
+    ),
+    ("", "a name already taken gets _2, _3...; / and \\ become _"),
+];
+
+/// `$f`: the frequency in the largest unit that keeps it whole (0.6.14-b):
+/// `7MHz`, `13264kHz`, `13264500Hz`. ShellSDR, SDR++ and others read all
+/// three back from a name (`source::file::center_from_name`).
+pub fn freq_label(hz: f64) -> String {
+    let hz = hz.round().max(0.0) as u64;
+    if hz != 0 && hz.is_multiple_of(1_000_000) {
+        format!("{}MHz", hz / 1_000_000)
+    } else if hz != 0 && hz.is_multiple_of(1000) {
+        format!("{}kHz", hz / 1000)
+    } else {
+        format!("{hz}Hz")
+    }
 }
 
 /// Expand `template` with `f`. Path separators coming from values (a VFO name)
@@ -107,7 +173,7 @@ fn expand_tokens(template: &str, f: &NameFields) -> String {
                 RecKind::Native => clean(f.native_token),
                 RecKind::Baseband => "baseband".to_string(),
             }),
-            Some('f') => Some(format!("{:.0}Hz", f.freq_hz)),
+            Some('f') => Some(freq_label(f.freq_hz)),
             Some('h') => Some(format!("{:02}", t.hour)),
             Some('m') => Some(format!("{:02}", t.minute)),
             Some('s') => Some(format!("{:02}", t.second)),
@@ -119,6 +185,28 @@ fn expand_tokens(template: &str, f: &NameFields) -> String {
                 RecKind::Native => clean(f.mode),
             }),
             Some('n') => Some(clean(f.vfo_name)),
+            // `$ps`, `$pi`: two letters
+            Some('p') => {
+                let mut ahead = chars.clone();
+                ahead.next();
+                match ahead.peek() {
+                    Some('s') | Some('i') => {
+                        let which = *ahead.peek().unwrap_or(&'s');
+                        chars.next();
+                        let (v, none) = if which == 's' {
+                            (f.ps, "noPS")
+                        } else {
+                            (f.pi, "noPI")
+                        };
+                        Some(if v.trim().is_empty() {
+                            none.to_string()
+                        } else {
+                            clean(v.trim())
+                        })
+                    }
+                    _ => None,
+                }
+            }
             _ => None,
         };
         match rep {
@@ -184,6 +272,8 @@ mod tests {
             time: UtcDateTime::from_unix(1_793_886_029),
             mode: "USB",
             vfo_name: "Master",
+            ps: "",
+            pi: "",
         }
     }
 
@@ -191,12 +281,21 @@ mod tests {
     fn sdrpp_default_template_expands_like_sdrpp() {
         assert_eq!(
             expand(DEFAULT_TEMPLATE, &fields(RecKind::Baseband)),
-            "baseband_13264000Hz_13-40-29_05-11-2026"
+            "baseband_13264kHz_13-40-29_05-11-2026"
         );
         assert_eq!(
             expand(DEFAULT_TEMPLATE, &fields(RecKind::Native)),
-            "audio_13264000Hz_13-40-29_05-11-2026"
+            "audio_13264kHz_13-40-29_05-11-2026"
         );
+    }
+
+    #[test]
+    fn rds_station_tokens() {
+        let mut f = fields(RecKind::Native);
+        assert_eq!(expand("$t_$ps_$pi_$p", &f), "audio_noPS_noPI_$p");
+        f.ps = "LRT/OPUS ";
+        f.pi = "5201";
+        assert_eq!(expand("$t_$ps_$pi", &f), "audio_LRT_OPUS_5201");
     }
 
     #[test]
@@ -218,7 +317,7 @@ mod tests {
     #[test]
     fn a_literal_z_marks_the_utc_time() {
         let name = expand("$y$M$d-$h$m$sZ_$t_$f", &fields(RecKind::Baseband));
-        assert_eq!(name, "20261105-134029Z_baseband_13264000Hz");
+        assert_eq!(name, "20261105-134029Z_baseband_13264kHz");
         assert_eq!(
             crate::source::file::center_from_name(&format!("{name}.wav")),
             Some(13_264_000)
@@ -231,6 +330,25 @@ mod tests {
     }
 
     #[test]
+    fn the_frequency_takes_the_largest_whole_unit_and_reads_back() {
+        for (hz, label) in [
+            (7_000_000.0, "7MHz"),
+            (100_000_000.0, "100MHz"),
+            (13_264_000.0, "13264kHz"),
+            (225_648_000.0, "225648kHz"),
+            (13_264_500.0, "13264500Hz"),
+            (518_000.4, "518kHz"),
+            (0.0, "0Hz"),
+        ] {
+            assert_eq!(freq_label(hz), label);
+            assert_eq!(
+                crate::source::file::center_from_name(&format!("x_{label}.wav")),
+                Some(hz.round() as u64)
+            );
+        }
+    }
+
+    #[test]
     fn unknown_tokens_and_trailing_dollar_stay_literal() {
         assert_eq!(expand("x$q$$t", &fields(RecKind::Native)), "x$q$audio");
     }
@@ -239,11 +357,11 @@ mod tests {
     fn a_template_without_t_gets_the_kind_suffix() {
         assert_eq!(
             expand("$f_$h-$m-$s", &fields(RecKind::Native)),
-            "13264000Hz_13-40-29_n"
+            "13264kHz_13-40-29_n"
         );
         assert_eq!(
             expand("$f_$h-$m-$s", &fields(RecKind::Baseband)),
-            "13264000Hz_13-40-29_b"
+            "13264kHz_13-40-29_b"
         );
         assert_eq!(expand("$r_$n", &fields(RecKind::Native)), "USB_Master_n");
         let mut f = fields(RecKind::Native);

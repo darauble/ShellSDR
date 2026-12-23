@@ -788,10 +788,12 @@ mod tests {
         e.horizontal(1);
         assert_eq!(e.settings["mode"], "Cw");
         assert_eq!(e.setting_display(1), "200 Hz", "CW default bandwidth");
-        assert!(e.visible_fields().contains(&EditorField::CW_TONE));
+        let has_tone =
+            |e: &BookmarkEditor| e.setting_fields().iter().any(|f| f.key == "cw_tone_hz");
+        assert!(has_tone(&e));
         assert_eq!(e.label(EditorField::CW_TONE), "CW tone");
         e.horizontal(1);
-        assert!(!e.visible_fields().contains(&EditorField::CW_TONE));
+        assert!(!has_tone(&e));
         assert!(
             !e.settings.contains_key("snap_hz"),
             "only bookmark settings"

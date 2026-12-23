@@ -75,6 +75,21 @@ pub fn key(k: egui::Key, m: egui::Modifiers) -> Option<Event> {
     Some(Event::Key(KeyEvent::new(code, mods)))
 }
 
+/// Ctrl pressed or released alone, as a terminal with the kitty keyboard
+/// protocol reports it (spec 68).
+pub fn ctrl(pressed: bool) -> Event {
+    use crossterm::event::{KeyEventKind, ModifierKeyCode};
+    Event::Key(KeyEvent::new_with_kind(
+        KeyCode::Modifier(ModifierKeyCode::LeftControl),
+        KeyModifiers::CONTROL,
+        if pressed {
+            KeyEventKind::Press
+        } else {
+            KeyEventKind::Release
+        },
+    ))
+}
+
 /// Typed text as terminal keys (one per character).
 pub fn text(s: &str) -> Vec<Event> {
     s.chars()

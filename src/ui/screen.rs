@@ -31,6 +31,7 @@ pub struct ScreenLocal {
     rtty_back_max: usize,
     rtty_rows: usize,
     pixel_pictures: bool,
+    module_numbers: bool,
 }
 
 impl ScreenLocal {
@@ -58,6 +59,7 @@ impl ScreenLocal {
         swap(&mut self.fax_kitty_allowed, &mut s.fax_ui.kitty_allowed);
         swap(&mut self.fax_cell, &mut s.fax_ui.cell);
         swap(&mut self.pixel_pictures, &mut s.pixel_pictures);
+        swap(&mut self.module_numbers, &mut s.module_numbers);
         swap(&mut self.fax_blocks, s.fax_ui.blocks.get_mut());
         let b = s.digital_ui.back_max.get();
         s.digital_ui.back_max.set(self.digital_back_max);
@@ -123,6 +125,13 @@ pub fn prepare(state: &mut AppState, full: Rect) {
                 .len();
         state.reconcile_ale(l.list_rows(), l.detail_rows(), lines);
     }
+    if state.plugin_view_shown() {
+        let l = crate::ui::plugin_view::layout_for(inner, state);
+        let lines =
+            crate::ui::plugin_view::detail_lines(state, l.detail.width.saturating_sub(2) as usize)
+                .len();
+        state.reconcile_plugin(l.list_rows(), l.detail_rows(), lines);
+    }
     if state.navtex_view_shown() {
         let l = crate::ui::navtex_view::layout_for(inner, state);
         let lines =
@@ -150,19 +159,40 @@ pub fn handle_event(
     hits: &crate::ui::mouse::HitMap,
     ev: crossterm::event::Event,
 ) -> bool {
-    use crossterm::event::{Event, KeyEventKind};
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, ModifierKeyCode};
     match ev {
-        Event::Key(key) if key.kind == KeyEventKind::Press => {
-            crate::ui::run::apply_key(state, key);
+        Event::Key(key) => {
+            let key = crate::ui::run::normalize_key(key);
+            // Ctrl held: the modules show their numbers (spec 68). Only the
+            // kitty protocol reports Ctrl alone; any key or click without
+            // Ctrl clears it (Ctrl released unseen, the window left).
+            match key.code {
+                KeyCode::Modifier(ModifierKeyCode::LeftControl | ModifierKeyCode::RightControl) => {
+                    state.module_numbers = key.kind != KeyEventKind::Release;
+                }
+                _ if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    state.module_numbers = false;
+                }
+                _ => {}
+            }
+            // a held key repeats (the kitty protocol tells repeats apart)
+            if key.kind != KeyEventKind::Release && !matches!(key.code, KeyCode::Modifier(_)) {
+                crate::ui::run::apply_key(state, key);
+            }
             false
         }
-        Event::Mouse(m) => match crate::ui::mouse::MouseInput::from_crossterm(m) {
-            Some(input) => {
-                crate::ui::mouse::apply_mouse(state, hits, input);
-                true
+        Event::Mouse(m) => {
+            if !m.modifiers.contains(KeyModifiers::CONTROL) {
+                state.module_numbers = false;
             }
-            None => false, // motion/drag/release: ignored
-        },
+            match crate::ui::mouse::MouseInput::from_crossterm(m) {
+                Some(input) => {
+                    crate::ui::mouse::apply_mouse(state, hits, input);
+                    true
+                }
+                None => false, // motion/drag/release: ignored
+            }
+        }
         _ => false,
     }
 }
@@ -184,6 +214,80 @@ pub fn render_offscreen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_held_numbers_the_modules_and_a_held_key_repeats() {
+        use crossterm::event::{
+            Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode,
+        };
+        let mut s = AppState::with_mock_source();
+        let hits = crate::ui::mouse::HitMap::default();
+        let ctrl = |kind| {
+            Event::Key(KeyEvent::new_with_kind(
+                KeyCode::Modifier(ModifierKeyCode::LeftControl),
+                KeyModifiers::CONTROL,
+                kind,
+            ))
+        };
+        let screen = |s: &mut AppState| {
+            prepare(s, Rect::new(0, 0, 160, 120));
+            let (buf, _) = render_offscreen(s, 160, 120);
+            buf.content.iter().map(|c| c.symbol()).collect::<String>()
+        };
+        // a second VFO, folded, and Master active: each VFO is a place
+        s.nav.focus = crate::ui::nav::Focus::Radio;
+        s.open_add_vfo();
+        s.prompt_confirm();
+        s.radio.set_collapsed(1, true);
+        s.focus_vfo(0);
+        s.nav.collapsed.bookmarks = true;
+        handle_event(&mut s, &hits, ctrl(KeyEventKind::Press));
+        assert!(s.module_numbers);
+        let shown = screen(&mut s);
+        for t in [
+            "[1] Source",
+            "[2] 1 Master",
+            "[3] 2 VFO 2",
+            "[4] Bookmarks",
+            "[6] Schedule",
+        ] {
+            assert!(shown.contains(t), "{t:?}");
+        }
+        // Ctrl+3: the folded VFO becomes active
+        let ctrl_n = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+        handle_event(&mut s, &hits, ctrl_n('3'));
+        assert_eq!(s.nav.focus, crate::ui::nav::Focus::Radio);
+        assert_eq!(s.radio.active_index(), 1);
+        // Ctrl+4: the folded Bookmarks; Ctrl+6 keeps the numbers while
+        // Ctrl is down
+        handle_event(&mut s, &hits, ctrl_n('4'));
+        assert_eq!(s.nav.focus, crate::ui::nav::Focus::Bookmarks);
+        handle_event(&mut s, &hits, ctrl_n('6'));
+        assert_eq!(s.nav.focus, crate::ui::nav::Focus::Schedule);
+        assert!(s.module_numbers);
+        handle_event(&mut s, &hits, ctrl(KeyEventKind::Release));
+        assert!(!s.module_numbers);
+        assert!(screen(&mut s).contains("[-] Schedule"));
+        // a key without Ctrl clears numbers left behind
+        s.module_numbers = true;
+        let tab = |kind| {
+            Event::Key(KeyEvent::new_with_kind(
+                KeyCode::Tab,
+                KeyModifiers::NONE,
+                kind,
+            ))
+        };
+        handle_event(&mut s, &hits, tab(KeyEventKind::Repeat));
+        assert!(!s.module_numbers);
+        let after = s.nav.focus;
+        assert_ne!(
+            after,
+            crate::ui::nav::Focus::Schedule,
+            "a repeat is a press"
+        );
+        handle_event(&mut s, &hits, tab(KeyEventKind::Release));
+        assert_eq!(s.nav.focus, after, "a release does nothing");
+    }
 
     #[test]
     fn two_screens_keep_their_own_scroll_and_visibility() {

@@ -1403,6 +1403,12 @@ mod tests {
         assert_eq!(r.field(), RadioField::MODE);
         r.field_next();
         assert_eq!(r.field(), RadioField::BANDWIDTH);
+        // the front end's Noise blanker, Noise reduction (spec 72.7) and
+        // Audio NR (72.9)
+        r.field_next();
+        r.field_next();
+        r.field_next();
+        assert_eq!(r.field(), RadioField::Setting(4));
         r.field_next();
         assert_eq!(r.field(), RadioField::Step);
         r.field_next();
@@ -1440,8 +1446,10 @@ mod tests {
     #[test]
     fn cw_tone_field_only_present_in_cw() {
         let mut r = RadioModule::new(100_000_000);
-        assert!(!r.visible_fields().contains(&RadioField::CW_TONE));
+        let has_tone = |r: &RadioModule| r.setting_fields().iter().any(|f| f.key == "cw_tone_hz");
+        assert!(!has_tone(&r));
         r.set_mode(Mode::Cw);
+        assert!(has_tone(&r));
         assert!(r.visible_fields().contains(&RadioField::CW_TONE));
     }
 
@@ -1722,7 +1730,7 @@ mod tests {
         assert_eq!(r.type_label(), "Voice");
         // FAX and DRM are listed only where libfax.so.1 / libdbldrm.so.1 load
         let mut opts = r.type_options();
-        for t in ["ALE", "RTTY", "NAVTEX", "DRM"] {
+        for t in ["WSJT", "ALE", "RTTY", "NAVTEX", "DRM"] {
             if opts.last().is_some_and(|o| o == t) {
                 opts.pop();
             }

@@ -173,6 +173,8 @@ pub struct Config {
     pub device_args: Option<String>,
     /// Selected source kind (SoapySDR or a baseband File).
     pub source_kind: crate::source::model::SourceKind,
+    /// The Source's `Ask to stop` checkbox: Stop asks first (default on).
+    pub ask_to_stop: bool,
     /// The baseband file of the File source (spec 7.2).
     pub file_path: Option<String>,
     /// Where playback of the File source's file stood on exit, kept with the
@@ -313,6 +315,7 @@ impl Default for Config {
             panel_order: Vec::new(),
             device_args: None,
             source_kind: Default::default(),
+            ask_to_stop: true,
             file_path: None,
             file_position: None,
             source_devices: BTreeMap::new(),

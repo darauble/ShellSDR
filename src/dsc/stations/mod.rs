@@ -61,12 +61,17 @@ pub struct Stations {
     cache: Option<PathBuf>,
 }
 
+/// The ITU coast stations the Tools menu's update looked up (MARS), in
+/// `<message dir>/stations/`. Loaded last: its positions win.
+pub const ITU_FILE: &str = "itu_stations.csv";
+
 /// The files loaded from `<message dir>/stations/`, in order.
-pub const FILES: [&str; 4] = [
+pub const FILES: [&str; 5] = [
     "ships.csv",
     "shore_stations.csv",
     "stations.csv",
     "positions_cache.csv",
+    ITU_FILE,
 ];
 
 impl Stations {
@@ -115,12 +120,7 @@ impl Stations {
                     Some(StationPos {
                         lat,
                         lon,
-                        source: match field(columns.source).as_deref() {
-                            Some("builtin") => PosSource::Builtin,
-                            Some("dsc") => PosSource::Dsc,
-                            Some("aprs.fi") => PosSource::AprsFi,
-                            _ => PosSource::Csv,
-                        },
+                        source: PosSource::from_name(field(columns.source).as_deref()),
                         time: field(columns.time)
                             .and_then(|t| t.parse::<i64>().ok())
                             .filter(|&t| t != 0),
@@ -203,7 +203,11 @@ impl Stations {
             ..pos
         };
         let e = self.entries.entry(mmsi.to_string()).or_default();
-        e.position = Some(pos);
+        // An ITU position is the station's registered one: kept (ENR-06
+        // still caches what was observed).
+        if e.position.is_none_or(|p| p.source != PosSource::Itu) {
+            e.position = Some(pos);
+        }
         if let Some(n) = name.map(clean).filter(|n| !n.trim().is_empty()) {
             e.name = Some(n);
         }
@@ -229,10 +233,10 @@ impl Stations {
     }
 
     /// Whether the identity's position is fresh for a message at `utc`
-    /// (LKP-02): from a user CSV, or observed within 1 h.
+    /// (LKP-02): from a user CSV or the ITU, or observed within 1 h.
     pub fn is_fresh(&self, mmsi: &str, utc: i64) -> bool {
         match self.entries.get(mmsi).and_then(|e| e.position) {
-            Some(p) if p.source == PosSource::Csv => true,
+            Some(p) if matches!(p.source, PosSource::Csv | PosSource::Itu) => true,
             Some(StationPos { time: Some(t), .. }) => (utc - t).abs() <= 3600,
             _ => false,
         }
@@ -242,7 +246,7 @@ impl Stations {
 const CACHE_HEADER: &str = "mmsi,name,callsign,country,type,lat,lon,pos_source,pos_time\n";
 
 /// Appends a line under a lock; a new file gets the header first.
-fn append_line(path: &Path, line: &str) -> Result<(), String> {
+pub(crate) fn append_line(path: &Path, line: &str) -> Result<(), String> {
     use std::io::Write;
     let err = |e: std::io::Error| format!("{}: {e}", path.display());
     if let Some(d) = path.parent() {
@@ -453,5 +457,49 @@ mod tests {
         assert!(s.is_fresh("222222222", 10000 + 600));
         assert!(!s.is_fresh("222222222", 10000 + 3601));
         assert!(!s.is_fresh("333333333", 10000));
+    }
+
+    #[test]
+    fn an_itu_position_wins_over_the_cache_and_later_observations() {
+        let d = temp_dir("itu");
+        std::fs::write(
+            d.join("stations/positions_cache.csv"),
+            "mmsi,name,callsign,country,type,lat,lon,pos_source,pos_time\n\
+             002241022,,,Spain,,40.000000,-3.000000,dsc,1792498000\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("stations/itu_stations.csv"),
+            "mmsi,name,callsign,country,type,lat,lon,pos_source,pos_time\n\
+             002241022,CORUNA RADIO / RCC CORUNA,,Spain,coast,43.452778,-8.283333,itu,1797000000\n",
+        )
+        .unwrap();
+        let mut s = Stations::load_dir(&d);
+        assert_eq!(
+            pos(&s, "002241022"),
+            Some((43.452778, -8.283333, PosSource::Itu, Some(1797000000)))
+        );
+        assert_eq!(
+            s.info("002241022", None).name.as_deref(),
+            Some("CORUNA RADIO / RCC CORUNA")
+        );
+        // A fixed position: never stale, so never looked up again.
+        assert!(s.is_fresh("002241022", 1797000000 + 10 * 365 * 86400));
+        // A position the station sends is cached, but the ITU one is kept.
+        let sent = StationPos {
+            lat: 1.0,
+            lon: 2.0,
+            source: PosSource::Dsc,
+            time: Some(1797000100),
+        };
+        s.observe("002241022", None, sent).unwrap();
+        assert_eq!(pos(&s, "002241022").map(|p| p.2), Some(PosSource::Itu));
+        let cache = std::fs::read_to_string(d.join("stations/positions_cache.csv")).unwrap();
+        assert!(cache.ends_with("002241022,,,Spain,,1.000000,2.000000,dsc,1797000100\n"));
+        assert_eq!(
+            pos(&Stations::load_dir(&d), "002241022").map(|p| p.2),
+            Some(PosSource::Itu)
+        );
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

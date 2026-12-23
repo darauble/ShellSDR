@@ -35,6 +35,9 @@ pub enum ShareEvent {
     },
     /// The viewer changed how its audio travels (0.4.3).
     Audio(String),
+    /// The audio turned stereo or mono (the same codec and rate; not
+    /// worth a Report line: a weak pilot comes and goes).
+    AudioNow(String),
     Resize {
         cols: u16,
         rows: u16,
@@ -73,13 +76,13 @@ struct Inner {
     quit: AtomicBool,
     token: Option<String>,
     /// The engine's audio (48 kHz, before the volume) for the viewer.
-    audio_rx: Receiver<Vec<f32>>,
+    audio_rx: Receiver<crate::engine::AudioBlock>,
 }
 
 /// A running share.
 pub struct ShareServer {
     inner: Arc<Inner>,
-    audio_tx: Sender<Vec<f32>>,
+    audio_tx: Sender<crate::engine::AudioBlock>,
     local: SocketAddr,
     accept: Option<JoinHandle<()>>,
 }
@@ -186,7 +189,7 @@ impl ShareServer {
     }
 
     /// Where the engine puts its audio for the viewer.
-    pub fn audio_sender(&self) -> Sender<Vec<f32>> {
+    pub fn audio_sender(&self) -> Sender<crate::engine::AudioBlock> {
         self.audio_tx.clone()
     }
 
@@ -341,12 +344,13 @@ fn window(
         bins,
         codec,
         bitrate,
+        stereo,
     })) = read_frame(rd)
     else {
         return "no window request".into();
     };
     let _ = rd.set_read_timeout(None);
-    let mut packer = opus::Packer::new(codec, bitrate);
+    let mut packer = opus::Packer::for_peer(codec, bitrate, stereo);
     let (codec, bitrate) = (packer.codec(), packer.bitrate());
     if write_frame(w, &Frame::Control(Msg::Started { codec, bitrate })).is_err() {
         return "the viewer left".into();
@@ -391,6 +395,9 @@ fn window(
     });
     // stale audio from before the viewer came
     while inner.audio_rx.try_recv().is_ok() {}
+    // whether the last packet was stereo: the status line's label follows it
+    // (0.6.10-b; a stereo WFM VFO doubles the bit rate)
+    let mut was_stereo = false;
     let reason = loop {
         if inner.quit.load(Ordering::Relaxed) {
             break "sharing stopped".to_string();
@@ -424,18 +431,32 @@ fn window(
         }
         // the viewer changed how its audio travels: from the next packet on
         while let Ok((codec, bitrate)) = set_rx.try_recv() {
-            packer = opus::Packer::new(codec, bitrate);
+            packer = opus::Packer::for_peer(codec, bitrate, stereo);
             let (codec, bitrate) = (packer.codec(), packer.bitrate());
             let _ = write_frame(w, &Frame::Control(Msg::AudioIs { codec, bitrate }));
             push(
                 inner,
-                ShareEvent::Audio(super::wire::audio_label(codec, bitrate, None)),
+                ShareEvent::Audio(super::wire::audio_label_now(
+                    codec, bitrate, was_stereo, None,
+                )),
             );
             sent = true;
         }
         while let Ok(a) = inner.audio_rx.try_recv() {
-            for p in packer.pack(&a) {
-                let _ = write_frame(w, &Frame::Audio(p));
+            for (st, p) in packer.pack_block(&a) {
+                if st != was_stereo {
+                    was_stereo = st;
+                    push(
+                        inner,
+                        ShareEvent::AudioNow(super::wire::audio_label_now(
+                            packer.codec(),
+                            packer.bitrate(),
+                            st,
+                            None,
+                        )),
+                    );
+                }
+                let _ = write_frame(w, &super::wire::audio_frame(st, p));
             }
             sent = true;
         }

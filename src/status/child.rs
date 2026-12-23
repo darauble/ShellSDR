@@ -533,7 +533,7 @@ mod tests {
             .find(|l| l.starts_with("const ACTIVITY = ["))
             .unwrap();
         let labels: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
-        assert_eq!(labels.len(), 5, "{line}");
+        assert_eq!(labels.len(), 6, "{line}");
         for l in labels {
             assert!(
                 crate::report::model::Category::ALL

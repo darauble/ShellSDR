@@ -18,6 +18,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -30,7 +31,7 @@ use super::stations::Stations;
 use super::store::{dayfile, ndjson};
 use super::time::{self, TimeZone};
 use super::view::ListView;
-use super::{alert, enrich, lookup};
+use super::{alert, enrich, itu, lookup};
 
 /// The name used for saved message texts (seed EXP-01).
 pub const PROJECT: &str = "shellsdr-dsc";
@@ -301,6 +302,19 @@ pub struct DscService {
     notifier: fn(&str, &str, bool),
     /// The Regulars view's counts (SPECIFICATION.md 61).
     regulars: crate::regulars::RegularsBook,
+    /// The ITU update, while it runs (SPECIFICATION.md 69).
+    itu: Option<ItuRun>,
+}
+
+/// A running ITU update: its messages, and its stop.
+struct ItuRun {
+    rx: Receiver<ItuMsg>,
+    cancel: Arc<AtomicBool>,
+}
+
+enum ItuMsg {
+    Progress(usize, usize),
+    Done(itu::Summary),
 }
 
 fn desktop_notify(summary: &str, body: &str, critical: bool) {
@@ -353,6 +367,7 @@ impl DscService {
             effects: Effects::default(),
             notifier: desktop_notify,
             regulars: crate::regulars::RegularsBook::new("dsc", super::regulars::sightings),
+            itu: None,
         };
         s.open_day(now);
         s
@@ -441,6 +456,91 @@ impl DscService {
         ));
     }
 
+    /// Look up the heard coast stations on the ITU's MARS (Tools menu), on
+    /// a worker; `tick` reports and reloads the stations when it is done.
+    pub fn start_itu_update(&mut self, now: i64) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let web = itu::Web::new(cancel.clone());
+        self.start_itu(now, web, cancel);
+    }
+
+    /// The ITU update with another MARS (tests).
+    #[cfg(test)]
+    fn start_itu_with(&mut self, now: i64, mars: impl itu::Mars + Send + 'static) {
+        self.start_itu(now, mars, Arc::new(AtomicBool::new(false)));
+    }
+
+    fn start_itu(
+        &mut self,
+        now: i64,
+        mut mars: impl itu::Mars + Send + 'static,
+        cancel: Arc<AtomicBool>,
+    ) {
+        if self.itu.is_some() {
+            self.notice("the ITU update is already running".into());
+            return;
+        }
+        let (tx, rx) = unbounded();
+        let dir = self.dir.clone();
+        let stop = cancel.clone();
+        let spawned = std::thread::Builder::new()
+            .name("dsc-itu".into())
+            .spawn(move || {
+                let progress_tx = tx.clone();
+                let mut progress = |n, of| {
+                    let _ = progress_tx.send(ItuMsg::Progress(n, of));
+                };
+                let s = itu::update_with(&dir, &mut mars, now, &stop, &mut progress);
+                let _ = tx.send(ItuMsg::Done(s));
+            });
+        match spawned {
+            Ok(_) => self.itu = Some(ItuRun { rx, cancel }),
+            Err(e) => self.notice(format!("cannot start the ITU update: {e}")),
+        }
+    }
+
+    /// Whether the ITU update runs.
+    pub fn itu_running(&self) -> bool {
+        self.itu.is_some()
+    }
+
+    fn poll_itu(&mut self) {
+        let Some(run) = &self.itu else { return };
+        let msgs: Vec<ItuMsg> = run.rx.try_iter().collect();
+        for m in msgs {
+            match m {
+                ItuMsg::Progress(0, 0) => {}
+                ItuMsg::Progress(0, total) => {
+                    // A search, then a page or two: about 25 s each.
+                    let min = (total as u64 * 25).div_ceil(60);
+                    let what = if total == 1 { "station" } else { "stations" };
+                    self.notice(format!(
+                        "ITU update: {total} coast {what} to look up (about {min} min)"
+                    ));
+                }
+                ItuMsg::Progress(n, total) => self.notice(format!("ITU update: {n}/{total}")),
+                ItuMsg::Done(s) => {
+                    self.itu = None;
+                    let text = if s.total == 0 {
+                        "ITU update: no coast station heard that is not looked up yet".to_string()
+                    } else {
+                        format!(
+                            "ITU update: {} looked up, {} in MARS, {} with a position",
+                            s.done, s.found, s.positioned
+                        )
+                    };
+                    self.notice(match s.failure {
+                        Some(f) => format!("{text}; stopped: {f}"),
+                        None => text,
+                    });
+                    if s.done > 0 {
+                        self.stations = Stations::load_dir(&self.dir);
+                    }
+                }
+            }
+        }
+    }
+
     fn local_date(&self, utc: i64) -> String {
         time::local_date(utc, time::offset_at(&self.tz, utc))
     }
@@ -469,6 +569,7 @@ impl DscService {
         while let Ok(e) = self.write_errors.try_recv() {
             self.notice(e);
         }
+        self.poll_itu();
     }
 
     /// Read what was appended to today's file since the last read: whole
@@ -712,6 +813,9 @@ impl DscService {
     /// Quitting: records still waiting for a lookup are written without its
     /// result (LKP-05), then everything is flushed.
     pub fn shutdown(&mut self) {
+        if let Some(run) = &self.itu {
+            run.cancel.store(true, Ordering::Relaxed);
+        }
         let pending: Vec<Pending> = self.pending.drain().map(|(_, p)| p).collect();
         for p in pending {
             let dir = std::mem::replace(&mut self.dir, p.dir);
@@ -1085,7 +1189,10 @@ mod tests {
         // kept in the VFO's settings
         let mut t = serde_json::Map::new();
         prefs.write_to(&mut t);
-        assert_eq!(DscPrefs::from_settings(&t).watch, std::slice::from_ref(&mmsi));
+        assert_eq!(
+            DscPrefs::from_settings(&t).watch,
+            std::slice::from_ref(&mmsi)
+        );
         s.set_prefs(prefs.clone());
         s.take_effects();
         s.accept(rx(&samples::SAFETY, NOON + 60), NOON + 60);
@@ -1233,5 +1340,37 @@ mod tests {
         assert_eq!(s.count(), 0);
         s.set_dir(b.0.clone(), NOON);
         assert_eq!(s.count(), 2);
+    }
+
+    #[test]
+    fn the_itu_update_runs_on_a_worker_and_its_stations_are_used_at_once() {
+        let d = Dir::new("itu");
+        std::fs::write(d.0.join("2026-11-14.ndjson"), crate::dsc::itu::fake::HEARD).unwrap();
+        let mut s = service(&d, DscPrefs::default(), NOON);
+        while s.take_notice().is_some() {}
+        s.start_itu_with(NOON, crate::dsc::itu::fake::Fake::default());
+        assert!(s.itu_running());
+        // A second start while it runs only says so.
+        s.start_itu_with(NOON, crate::dsc::itu::fake::Fake::default());
+        let t0 = std::time::Instant::now();
+        while s.itu_running() && t0.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(10));
+            s.tick(NOON);
+        }
+        assert!(!s.itu_running());
+        let notices: Vec<String> = std::iter::from_fn(|| s.take_notice()).collect();
+        assert_eq!(
+            notices,
+            [
+                "the ITU update is already running",
+                "ITU update: 2 coast stations to look up (about 1 min)",
+                "ITU update: 1/2",
+                "ITU update: 2/2",
+                "ITU update: 2 looked up, 1 in MARS, 1 with a position",
+            ]
+        );
+        let p = s.stations.info("002241022", None).position.unwrap();
+        assert_eq!(p.source, PosSource::Itu);
+        assert!((p.lat - 43.452_778).abs() < 1e-6);
     }
 }

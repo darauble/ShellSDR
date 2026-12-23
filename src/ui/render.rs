@@ -20,10 +20,26 @@ use crate::ui::nav::Focus;
 use crate::ui::theme::Theme;
 use crate::vfo::radio::{RadioField, RadioModule};
 
+/// The glyph at a block title's start: `[+]` folded, `[-]` unfolded, or
+/// its place from the top while Ctrl is held (`[5]`, spec 68).
+fn fold_glyph(state: &AppState, slot: crate::ui::panel::Slot, collapsed: bool) -> String {
+    match crate::ui::panel::slot_number(state, slot) {
+        Some(n) if state.module_numbers => format!("[{n}]"),
+        _ if collapsed => "[+]".into(),
+        _ => "[-]".into(),
+    }
+}
+
 /// A bordered block whose title shows a collapse glyph, with border
 /// highlighted when focused. A folded module is its title line alone
 /// (0.4.16): `─[+] Bookmarks [General]─────`, no frame below.
-fn module_block<'a>(title: &str, focused: bool, collapsed: bool, theme: &Theme) -> Block<'a> {
+fn module_block<'a>(
+    title: &str,
+    glyph: &str,
+    focused: bool,
+    collapsed: bool,
+    theme: &Theme,
+) -> Block<'a> {
     let border = theme.border_style(focused);
     if collapsed {
         return Block::default()
@@ -31,13 +47,13 @@ fn module_block<'a>(title: &str, focused: bool, collapsed: bool, theme: &Theme) 
             .border_style(border)
             .title(Line::from(vec![
                 Span::styled("─", border),
-                Span::raw(format!("[+] {title}")),
+                Span::raw(format!("{glyph} {title}")),
             ]));
     }
     Block::default()
         .borders(Borders::ALL)
         .border_style(border)
-        .title(format!("[-] {title}"))
+        .title(format!("{glyph} {title}"))
 }
 
 /// Column of the `[x]` in the Bookmarks module's title (`[-] Bookmarks `
@@ -308,6 +324,18 @@ pub fn render_with_hits(frame: &mut Frame, state: &AppState) -> HitMap {
             &mut hits,
         );
     }
+    if let Some(ed) = &state.sched_group_editor
+        && !(state.page_shown() && state.work_owner == crate::ui::page::WorkOwner::Schedule)
+    {
+        let full = frame.area();
+        crate::ui::schedule_view::render_group_editor(
+            ed,
+            full,
+            &theme,
+            frame.buffer_mut(),
+            &mut hits,
+        );
+    }
     if let Some(b) = &state.file_browser {
         let full = frame.area();
         crate::ui::file_browser::render_browser(b, full, &theme, frame.buffer_mut(), &mut hits);
@@ -346,7 +374,23 @@ pub fn render_with_hits(frame: &mut Frame, state: &AppState) -> HitMap {
         let rect = crate::ui::help::render_help(h, full, &theme, frame.buffer_mut());
         hits.push(rect, HitTarget::HelpFrame);
     }
+    apply_background(frame.buffer_mut(), &theme);
     hits
+}
+
+/// Paint the theme's background (and text color) into every cell that has
+/// none of its own: the frame's empty space, cleared popups and the
+/// off-screen panel. Cells that set a color keep it.
+fn apply_background(buf: &mut ratatui::buffer::Buffer, theme: &Theme) {
+    use ratatui::style::Color;
+    for cell in buf.content.iter_mut() {
+        if cell.bg == Color::Reset {
+            cell.bg = theme.background;
+        }
+        if cell.fg == Color::Reset {
+            cell.fg = theme.text;
+        }
+    }
 }
 
 /// A span tagged with the hit target its cells belong to (if clickable).
@@ -673,6 +717,7 @@ fn render_spectrum_region(
     // A click on a VFO's label makes it active (spec 37.4); a graphical
     // viewer draws the labels where the terminal does (0.5.11).
     let mut labels = Vec::new();
+    let mut station_names = Vec::new();
     if inner.height >= 3 + band_rows {
         let plot_x = inner.x + PLOT_LEFT_COLS.min(inner.width);
         let plot_h = inner.height.saturating_sub(1 + band_rows);
@@ -684,6 +729,40 @@ fn render_spectrum_region(
                 ratatui::layout::Rect::new(plot_x + l.col as u16, inner.y + l.row as u16, w, 1),
                 HitTarget::VfoBlock(l.index as u8),
             );
+        }
+        // RDS (0.6.7-b): the stations' names where they were heard, in the
+        // plot's bottom row
+        let cols = plot_columns(inner.width);
+        let mut next_free = 0usize;
+        let mut names: Vec<(f64, String)> = state
+            .rds
+            .logs()
+            .iter()
+            .filter_map(|l| Some((l.freq_hz() as f64, l.station_name()?)))
+            .collect();
+        names.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let y = inner.y + plot_h.saturating_sub(1);
+        for (hz, name) in names {
+            let off = hz - view.center_hz;
+            if off.abs() > view.span_hz / 2.0 {
+                continue;
+            }
+            let c = crate::ui::spectrum::freq_to_col(off, view.span_hz, cols);
+            let w = name.chars().count();
+            let start = c.saturating_sub(w / 2);
+            if start < next_free || start + w > cols {
+                continue;
+            }
+            station_names.push((y - inner.y, start as u16, name.clone(), rgb(theme.accent)));
+            frame.buffer_mut().set_string(
+                plot_x + start as u16,
+                y,
+                &name,
+                ratatui::style::Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(ratatui::style::Modifier::BOLD),
+            );
+            next_free = start + w + 1;
         }
     }
     if let Some(plan) = plan {
@@ -723,6 +802,7 @@ fn render_spectrum_region(
         edges_hz: 0.0,
         vfos: overlay_vfos(state, &view.vfos, &labels),
         bookmarks: view.bookmarks.clone(),
+        names: station_names,
     });
 }
 
@@ -971,6 +1051,10 @@ fn render_source_contents(
             }
         }
     }
+    lines.push(Line::from(Span::styled(
+        format!("[{}] Ask to stop", if src.ask_to_stop { "x" } else { " " }),
+        fstyle(crate::source::model::SourceField::AskToStop),
+    )));
     lines.extend(share_rows(src, inner.width as usize, &fstyle, theme));
     Paragraph::new(lines).render(inner, buf);
 }
@@ -1417,7 +1501,7 @@ fn vfo_block<'a>(
     } else {
         theme.dim_style()
     };
-    let glyph = if v.collapsed { "[+]" } else { "[-]" };
+    let glyph = fold_glyph(state, crate::ui::panel::Slot::Vfo(i), v.collapsed);
     let active = if i == r.active_index() && r.vfos().len() > 1 {
         " ●"
     } else {
@@ -2028,7 +2112,8 @@ fn render_left_panel(
         let rect = ratatui::layout::Rect::new(0, starts[i], content_w, heights[i]);
         if state.arrange.is_some() {
             // spec 55: a title line each, ▲ ▼ at its end
-            module_block(&titles[i], focused[i], true, theme).render(rect, &mut vbuf);
+            let glyph = fold_glyph(state, crate::ui::panel::Slot::Module(regions[i]), true);
+            module_block(&titles[i], &glyph, focused[i], true, theme).render(rect, &mut vbuf);
             vhits.push(rect, HitTarget::ModuleHeader(regions[i]));
             if content_w >= 8 {
                 let x = content_w - 6;
@@ -2053,7 +2138,12 @@ fn render_left_panel(
             render_vfo_blocks(&mut vbuf, rect, state, theme, &mut vhits);
             continue;
         }
-        module_block(&titles[i], focused[i], collapsed[i], theme).render(rect, &mut vbuf);
+        let glyph = fold_glyph(
+            state,
+            crate::ui::panel::Slot::Module(regions[i]),
+            collapsed[i],
+        );
+        module_block(&titles[i], &glyph, focused[i], collapsed[i], theme).render(rect, &mut vbuf);
         // Whole module (focus), header row (focus), and the `[+]`/`[-]`
         // glyph drawn by `module_block` at the title start (collapse).
         vhits.push(rect, HitTarget::ModuleBody(regions[i]));
@@ -2204,6 +2294,120 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    fn bg_of(state: &AppState) -> Vec<ratatui::style::Color> {
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| render(f, state)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.bg)
+            .collect()
+    }
+
+    #[test]
+    fn the_theme_background_fills_every_unset_cell() {
+        use ratatui::style::Color;
+        let mut s = AppState::with_mock_source();
+        assert!(
+            bg_of(&s).contains(&Color::Reset),
+            "the terminal's own background by default"
+        );
+        // a white-background theme
+        let mut spec =
+            crate::ui::theme_spec::ThemeSpec::from_json(crate::ui::theme::EMBEDDED_DEFAULT)
+                .unwrap();
+        spec.name = "White".into();
+        spec.background = "#FFFFFF".into();
+        s.set_theme_registry(crate::ui::theme::ThemeRegistry::from_themes(vec![
+            spec.to_theme().unwrap(),
+        ]));
+        let white = bg_of(&s);
+        assert!(white.contains(&Color::Rgb(255, 255, 255)));
+        // transparent: the terminal's own background is left alone
+        spec.name = "Clear".into();
+        spec.background = "transparent".into();
+        s.set_theme_registry(crate::ui::theme::ThemeRegistry::from_themes(vec![
+            spec.to_theme().unwrap(),
+        ]));
+        assert!(bg_of(&s).contains(&Color::Reset));
+    }
+
+    #[test]
+    fn a_wfm_vfo_shows_its_rds_lines_and_log() {
+        use crate::rds::{RdsEvent, RdsInfo, RdsReport};
+        let mut s = AppState::with_mock_source();
+        s.radio.set_mode(crate::vfo::model::Mode::Wfm);
+        s.radio.active_mut_freq(102_600_000);
+        s.select_work_tab(crate::config::WorkAreaTab::Vfo);
+        s.vfo_view_visible = true;
+        s.run = crate::app::RunState::Running;
+        let info = RdsInfo {
+            pi: Some(0x5201),
+            ps: "LRT RAD".into(),
+            pty: 1,
+            rt: "Žinios kas valandą".into(),
+            song: Some(("Foje".into(), "Laikas".into())),
+            af: vec![99_100, 102_600],
+            synced: true,
+            quality: 0.98,
+            ..RdsInfo::default()
+        };
+        let t = 1_797_000_000.0;
+        s.rds_receive(
+            vec![crate::vfo::types::DataItem::Rds(Box::new(RdsReport {
+                info,
+                events: vec![
+                    (t, RdsEvent::Pi(0x5201)),
+                    (t + 1.0, RdsEvent::Ps("LRT RAD".into())),
+                    (t + 9.0, RdsEvent::Rt("Žinios kas valandą".into())),
+                ],
+                stereo: true,
+                freq_hz: 0,
+            }))],
+            t + 9.0,
+        );
+        let screen = render_to_string(&s);
+        assert!(screen.contains("LRT RAD  PI 5201 · News"), "{screen}");
+        assert!(screen.contains("RDS 98%"), "{screen}");
+        assert!(screen.contains("RT Žinios kas valandą"), "{screen}");
+        assert!(screen.contains("♪ Foje — Laikas"), "{screen}");
+        assert!(screen.contains("AF 99.1"), "{screen}");
+        assert!(screen.contains("RDS log 102.6 MHz"), "{screen}");
+        assert!(screen.contains("# LRT RAD"), "{screen}");
+        // 6.1: the window's actions are function keys at the bottom, as the
+        // decoder views' bars
+        assert!(
+            !screen.contains("[Scan band]"),
+            "no button row above any more"
+        );
+        let bar = screen
+            .lines()
+            .rev()
+            .find(|l| l.contains("1Help"))
+            .unwrap_or("")
+            .to_string();
+        for b in [
+            "1Help", "2Save", "3View", "4Scan", "5Copy", "6NextAF", "7Search",
+        ] {
+            assert!(bar.contains(b), "{b}: {bar}");
+        }
+        s.rds_fkey(3);
+        assert_eq!(s.rds_ui.pane, crate::rds_regulars_app::RdsPane::Regulars);
+        let screen = render_to_string(&s);
+        assert!(screen.contains("Regulars:"), "{screen}");
+        for b in ["5Tune", "6Sort", "7Show", "8Period"] {
+            assert!(screen.contains(b), "{b}: {screen}");
+        }
+        s.rds_fkey(4);
+        assert!(s.fm_scanning());
+        let screen = render_to_string(&s);
+        assert!(screen.contains("4Stop"), "{screen}");
+        s.rds_fkey(4);
+        assert!(!s.fm_scanning());
     }
 
     #[test]
@@ -2867,6 +3071,170 @@ mod tests {
         let screen = render_to_string(&s);
         assert!(screen.contains("Emergency keywords"), "{screen}");
         s.hfdl = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_wsjt_view_shows_the_channels_the_decodes_and_the_clock() {
+        use crate::vfo::types::DataItem;
+        use crate::wsjt::worker::{Decode, Done};
+        use crate::wsjt::{Dial, Status, Sub};
+        let dir = std::env::temp_dir().join(format!("shellsdr-wsjtview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = AppState::with_mock_source();
+        s.center_freq.retune(14_150_000);
+        s.radio.set_type(crate::vfo::types::WSJT);
+        let mut st = s.radio.active().type_settings();
+        st.insert(
+            "message_dir".into(),
+            dir.to_string_lossy().into_owned().into(),
+        );
+        s.radio.set_active_type_settings(&st);
+        s.radio.active_mut_freq(14_100_000);
+        s.select_work_tab(crate::config::WorkAreaTab::Vfo);
+        s.vfo_view_visible = true;
+        s.location = Some((54.687, 25.28));
+        s.sync_wsjt(1_800_000_000);
+        let screen = render_to_string(&s);
+        assert!(screen.contains("Waiting for the receiver"), "{screen}");
+        let name = s.radio.active().name.clone();
+        let ft8 = Dial::new(14_074_000.0, Sub::Ft8);
+        let status = Status {
+            channels: vec![(ft8, -60.0)],
+            depth: vec![(Sub::Ft8, "Normal".into())],
+            threads: 1,
+            ..Default::default()
+        };
+        let decode = |text: &str, dt| Decode {
+            text: text.into(),
+            af_hz: 1234.0,
+            snr_db: -7.0,
+            dt_s: dt,
+            drift_hz: None,
+            wspr: None,
+        };
+        let done = Done {
+            owner: 1,
+            dial: ft8,
+            period: 120_000_001,
+            utc: Some(1_800_000_015),
+            decodes: (0..5)
+                .map(|i| {
+                    decode(
+                        if i == 0 {
+                            "CQ DL1ABC JO62"
+                        } else {
+                            "OH2XYZ DL1ABC -12"
+                        },
+                        1.8,
+                    )
+                })
+                .collect(),
+            depth: "Normal".into(),
+            ms: 300.0,
+        };
+        s.wsjt_receive(
+            vec![
+                DataItem::WsjtStatus(Box::new(status)),
+                DataItem::WsjtDone(Box::new(done)),
+            ],
+            1_800_000_031.0,
+        );
+        let screen = render_to_string(&s);
+        assert!(screen.contains("1 channel: FT8 14074"), "{screen}");
+        assert!(screen.contains("CQ DL1ABC JO62"), "{screen}");
+        assert!(screen.contains("km"), "the distance to JO62\n{screen}");
+        assert!(screen.contains("Clock off by +1.8 s"), "{screen}");
+        // the day file holds the five decodes
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(files.len(), 1);
+        let text = std::fs::read_to_string(files[0].path()).unwrap();
+        assert_eq!(text.lines().count(), 5);
+        assert!(text.contains(&format!("\"vfo\":\"{name}\"")), "{text}");
+        assert!(
+            screen.contains("[Decodes (5)]") && screen.contains("4Watch"),
+            "{screen}"
+        );
+        // Stations: DL1ABC heard five times; F4 watches it, kept in the settings
+        s.wsjt_fkey(3);
+        let screen = render_to_string(&s);
+        assert!(screen.contains("[Stations (1)]"), "{screen}");
+        assert!(
+            screen.contains("DL1ABC") && screen.contains("JO62"),
+            "{screen}"
+        );
+        s.wsjt_fkey(4);
+        assert_eq!(s.radio.active().type_settings()["watch"], "DL1ABC");
+        let screen = render_to_string(&s);
+        assert!(screen.contains("watched"), "{screen}");
+        // the next call from DL1ABC rings the bell
+        let again = Done {
+            owner: 1,
+            dial: ft8,
+            period: 120_000_002,
+            utc: Some(1_800_000_030),
+            decodes: vec![decode("CQ DL1ABC JO62", 1.8)],
+            depth: "Normal".into(),
+            ms: 250.0,
+        };
+        s.wsjt_receive(vec![DataItem::WsjtDone(Box::new(again))], 1_800_000_046.0);
+        assert!(s.wsjt_take_bell());
+        // Balloons: none yet; F4 opens the list to follow
+        assert!(s.wsjt_key(crate::ui::run::Action::Char('v')));
+        let screen = render_to_string(&s);
+        assert!(
+            screen.contains("[Balloons (0)]") && screen.contains("4Balloons"),
+            "{screen}"
+        );
+        s.wsjt_fkey(4);
+        assert!(s.prompt.is_some());
+        assert_eq!(
+            s.wsjt_prompt_confirm(crate::app::PromptTarget::WsjtBalloons, "LY2BOS U4B"),
+            Err("`LY2BOS U4B`: U4B needs its channel (0 to 599)".into())
+        );
+        assert_eq!(
+            s.wsjt_prompt_confirm(crate::app::PromptTarget::WsjtBalloons, "ly2bos u4b 347"),
+            Ok(())
+        );
+        s.prompt_cancel();
+        assert_eq!(
+            s.radio.active().type_settings()["balloons"],
+            "LY2BOS U4B 347"
+        );
+        // Channels: the slots of FT8 14074
+        assert!(s.wsjt_key(crate::ui::run::Action::Char('v')));
+        let screen = render_to_string(&s);
+        assert!(screen.contains("[Channels]"), "{screen}");
+        assert!(
+            screen.contains("FT8 14074") && screen.contains("FT8 6 decodes in 2 slots"),
+            "{screen}"
+        );
+        // Regulars: today's calls counted from the day file
+        s.wsjt_fkey(3);
+        s.wsjt.as_mut().unwrap().regulars_mut().wait();
+        assert!(s.wsjt_key(crate::ui::run::Action::Char('s')), "sort");
+        let screen = render_to_string(&s);
+        assert!(
+            screen.contains("[Regulars]")
+                && screen.contains("Regulars:")
+                && screen.contains("DL1ABC"),
+            "{screen}"
+        );
+        // back to the decodes: the CQ filter, then held by moving up
+        s.wsjt_fkey(3);
+        assert!(s.wsjt_key(crate::ui::run::Action::Char('c')));
+        let screen = render_to_string(&s);
+        assert!(
+            screen.contains("[Decodes (2)]") && screen.contains("CQs only"),
+            "{screen}"
+        );
+        s.wsjt_key(crate::ui::run::Action::Up);
+        let screen = render_to_string(&s);
+        assert!(
+            screen.contains("held") && screen.contains("8Follow"),
+            "{screen}"
+        );
+        s.wsjt = None;
         let _ = std::fs::remove_dir_all(&dir);
     }
 

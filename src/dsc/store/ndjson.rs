@@ -169,12 +169,7 @@ fn lat_lon(v: &Value) -> Option<(f64, f64)> {
 
 fn read_station(v: &Value) -> Option<StationInfo> {
     let o: &Map<String, Value> = v.as_object()?;
-    let source = match o.get("psrc").and_then(Value::as_str) {
-        Some("builtin") => PosSource::Builtin,
-        Some("dsc") => PosSource::Dsc,
-        Some("aprs.fi") => PosSource::AprsFi,
-        _ => PosSource::Csv,
-    };
+    let source = PosSource::from_name(o.get("psrc").and_then(Value::as_str));
     let position = lat_lon(v).map(|(lat, lon)| StationPos {
         lat,
         lon,

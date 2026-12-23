@@ -12,10 +12,9 @@ use super::{
     DataItem, DecoderMeter, NativeOutput, ProcessorMeters, RTTY, Schema, Settings, VfoProcessor,
     VfoType,
 };
-use crate::dsp::channelizer::Channelizer;
-use crate::dsp::nco::Nco;
 use crate::rtty::decoder::{Config, Receiver, min_rate};
 use crate::rtty::pairs::{self, Pair};
+use crate::vfo::front::{self, Conditioning, Front, FrontSpec};
 
 /// Settings keys.
 pub const PAIR: &str = "pair";
@@ -87,7 +86,7 @@ impl VfoType for RttyType {
             .iter()
             .map(|p| json!({"value": p.name(), "label": format!("{} Bd {} Hz", p.name().split('/').next().unwrap_or(""), p.name().split('/').nth(1).unwrap_or(""))}))
             .collect();
-        serde_json::from_value(json!({
+        let mut schema = json!({
             "vfo_type": RTTY,
             "fields": [
                 {"key": PAIR, "label": "Pair", "kind": "choice", "default": pairs::DEFAULT.name(),
@@ -101,8 +100,10 @@ impl VfoType for RttyType {
                  "bookmark": true},
                 {"key": MESSAGE_DIR, "label": "Messages", "kind": "path", "default": ""}
             ]
-        }))
-        .expect("rtty schema is valid")
+        });
+        schema["fields"] =
+            front::with_fields(schema["fields"].as_array().cloned().unwrap_or_default());
+        serde_json::from_value(schema).expect("rtty schema is valid")
     }
 
     fn normalize(&self, settings: &mut Settings, _: Option<&str>) {
@@ -178,40 +179,39 @@ impl VfoType for RttyType {
         source_rate_hz: f64,
         offset_hz: f64,
     ) -> Box<dyn VfoProcessor> {
-        Box::new(RttyProcessor::new(
-            source_rate_hz,
-            offset_hz,
-            config(settings),
-        ))
+        let mut p = RttyProcessor::new(source_rate_hz, offset_hz, config(settings));
+        p.set_conditioning(&Conditioning::for_decoder(settings));
+        Box::new(p)
     }
 }
 
 /// The RTTY DSP: NCO -> channelizer -> receiver.
 pub struct RttyProcessor {
-    nco: Nco,
-    chan: Channelizer,
+    front: Front,
     rate: f64,
     rx: Receiver,
     fed: u64,
     status_at: u64,
     power: f64,
-    last_chan: Vec<Complex32>,
     found: Vec<DataItem>,
 }
 
 impl RttyProcessor {
     pub fn new(source_rate: f64, offset: f64, cfg: Config) -> Self {
-        let chan = Channelizer::new(source_rate, min_rate(cfg.pair));
-        let rate = chan.out_rate();
+        let front = Front::new(FrontSpec {
+            source_rate_hz: source_rate,
+            center_hz: offset,
+            rate_hz: min_rate(cfg.pair),
+            dial_offset_hz: 0.0,
+        });
+        let rate = front.rate();
         Self {
-            nco: Nco::new(-offset, source_rate),
-            chan,
+            front,
             rate,
             rx: Receiver::new(rate, cfg),
             fed: 0,
             status_at: 0,
             power: 0.0,
-            last_chan: Vec::new(),
             found: Vec::new(),
         }
     }
@@ -219,19 +219,22 @@ impl RttyProcessor {
     pub fn channel_rate(&self) -> f64 {
         self.rate
     }
+
+    /// The host's conditioning of the channel (spec 72.7), live.
+    pub fn set_conditioning(&mut self, c: &Conditioning) {
+        self.front.set_conditioning(c);
+    }
 }
 
 impl VfoProcessor for RttyProcessor {
     fn process(&mut self, wideband: &[Complex32]) -> Vec<f32> {
-        let mut x = wideband.to_vec();
-        self.nco.mix(&mut x);
-        let y = self.chan.process(&x);
+        let y = self.front.process(wideband);
         if y.is_empty() {
             return Vec::new();
         }
         let block = y.iter().map(|z| f64::from(z.norm_sqr())).sum::<f64>() / y.len() as f64;
         self.power += (block - self.power) * (y.len() as f64 / self.rate).min(1.0);
-        let text = self.rx.process(&y);
+        let text = self.rx.process(y);
         self.fed += y.len() as u64;
         let due = (self.fed - self.status_at) as f64 >= self.rate * STATUS_EVERY_S;
         if !text.is_empty() || due {
@@ -243,16 +246,16 @@ impl VfoProcessor for RttyProcessor {
                 sync: self.rx.in_sync(),
             });
         }
-        self.last_chan = y;
         Vec::new()
     }
 
     fn channel_iq(&self) -> (&[Complex32], f64) {
-        (&self.last_chan, self.rate)
+        (self.front.last_channel(), self.rate)
     }
 
     fn meters(&self) -> ProcessorMeters {
         ProcessorMeters {
+            pilot: None,
             level_db: if self.power > 0.0 {
                 (10.0 * self.power.log10()) as f32
             } else {
@@ -278,6 +281,7 @@ impl VfoProcessor for RttyProcessor {
             return false;
         }
         self.rx.set_config(c);
+        self.set_conditioning(&Conditioning::for_decoder(settings));
         true
     }
 }
@@ -356,6 +360,12 @@ mod tests {
         assert!(p.update_settings(&s), "reverse: live");
         s.insert(PAIR.into(), json!("50/85"));
         assert!(!p.update_settings(&s), "another pair: rebuilt");
+        let keys: Vec<String> = t.schema(&s).fields.iter().map(|f| f.key.clone()).collect();
+        assert!(
+            keys.contains(&"nb_level".to_string()) && !keys.contains(&"nr".to_string()),
+            "{keys:?}"
+        );
+        assert_eq!(t.defaults()["nb"], false, "the blanker off by default");
         assert!(t.native_always_on());
         assert!(!t.dsp_settings(&s).contains_key(MESSAGE_DIR));
         let rec = std::path::Path::new("/rec");

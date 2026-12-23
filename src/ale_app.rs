@@ -196,16 +196,10 @@ impl AppState {
     }
 
     /// The messages folder of the ALE VFOs: the Messages setting, else the
-    /// recordings folder of ALE when one is set, else `ale` in the
-    /// recordings folder.
+    /// recordings folder of ALE (`Dir:`) as it is, no subfolder.
     fn ale_dir(&self, settings: &crate::vfo::types::Settings) -> std::path::PathBuf {
         let rec = std::path::PathBuf::from(crate::app::expand_home(self.rec_dir_of(ALE)));
-        let default = if self.rec_dirs.contains_key(ALE) {
-            rec
-        } else {
-            rec.join("ale")
-        };
-        crate::vfo::types::ale::message_dir(settings, &default)
+        crate::vfo::types::ale::message_dir(settings, &rec)
     }
 
     /// Keep the service in step with the ALE VFOs: start it when one is,

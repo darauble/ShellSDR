@@ -69,6 +69,8 @@ impl RecNaming {
                 time,
                 mode: &self.mode,
                 vfo_name: &self.vfo_name,
+                ps: "",
+                pi: "",
             },
         )
     }
@@ -751,21 +753,21 @@ mod tests {
             ]
         );
         let st = s.stop_recording().unwrap();
-        assert_eq!(st.file, "20261118-185120_digital_15770000Hz.md");
+        assert_eq!(st.file, "20261118-185120_digital_15770kHz.md");
         assert_eq!(st.pictures, 1);
-        let md = std::fs::read_to_string(d.join("20261118-185120_digital_15770000Hz.md")).unwrap();
+        let md = std::fs::read_to_string(d.join("20261118-185120_digital_15770kHz.md")).unwrap();
         assert_eq!(
             md,
             "Hello\nworld\n\n\
              ==🔵*Before RSID: <<2026-11-18T18:51Z MFSK-32 @ 15770000+1496>>*==\n\n\
              ==🔵*New RSID: <<2026-11-18T18:51Z MFSK-64 @ 15770000+1500>>*==\n\n\
              \\# Sending Pic:2x1C;\n\n\
-             ![Pic:2x1C](pictures/pic_20261118-185127_digital_15770000Hz.png)\n\n\
+             ![Pic:2x1C](pictures/pic_20261118-185127_digital_15770kHz.png)\n\n\
              after\n\n\
              ==🔵*RSID: BPSK31, not decoded here: <<2026-11-18T18:51Z BPSK31 @ 15770000+1000>>*==\n\n"
         );
         assert!(
-            d.join("pictures/pic_20261118-185127_digital_15770000Hz.png")
+            d.join("pictures/pic_20261118-185127_digital_15770kHz.png")
                 .is_file()
         );
         // F2 Save writes the same document elsewhere, with its own pictures
@@ -774,7 +776,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(p).unwrap(), md);
         assert!(
             other
-                .join("pictures/pic_20261118-185127_digital_15770000Hz.png")
+                .join("pictures/pic_20261118-185127_digital_15770kHz.png")
                 .is_file()
         );
         std::fs::remove_dir_all(d).unwrap();

@@ -144,7 +144,7 @@ const S = {
   filter: "all", logLevels: { info: false, warning: true, error: true }, logBack: 0,
   logDay: null, logEvents: [], picture: null, seen: 0,
 };
-const ACTIVITY = ["DSC", "HFDL", "NAVTEX", "FAX", "DIGITAL"];
+const ACTIVITY = ["DSC", "HFDL", "NAVTEX", "WSJT", "FAX", "DIGITAL"];
 const store = {
   get(k) { try { return localStorage.getItem("shellsdr." + k); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem("shellsdr." + k, v); } catch (e) {} },
@@ -353,6 +353,8 @@ function renderNow(m) {
     if (!v.enabled) bits.push("off");
     else if (!v.in_span) bits.push("out of span");
     if (v.mode) bits.push(esc(v.mode));
+    if (v.ps) bits.push(`<b>${esc(v.ps)}</b>`);
+    if (v.song) bits.push(`♪ ${esc(v.song)}`);
     if (v.level != null && v.enabled) bits.push(`<span class="lvl"><i style="width:${Math.round(Math.min(1, v.level) * 100)}%"></i></span>${v.decoding ? " decoding" : ""}`);
     if (v.muted) bits.push("muted");
     if (v.recording) bits.push(`<span class="rec">● REC</span>`);
@@ -387,11 +389,11 @@ function itemHtml(e) {
 
 function renderActivity(m) {
   if (S.events.length) { S.seen = Math.max(S.seen, S.events[S.events.length - 1].seq); store.set("seen", S.seen); renderTop(); }
-  const chips = [["all", "All"], ["DSC", "DSC"], ["NAVTEX", "NAVTEX"], ["HFDL", "HFDL"], ["pictures", "Pictures"]];
+  const chips = [["all", "All"], ["DSC", "DSC"], ["NAVTEX", "NAVTEX"], ["HFDL", "HFDL"], ["WSJT", "WSJT"], ["pictures", "Pictures"]];
   const keep = e => ACTIVITY.includes(e.cat) && (S.filter === "all" || (S.filter === "pictures" ? !!e.file : e.cat === S.filter));
   const list = S.events.filter(keep).slice(-300).reverse();
   m.innerHTML = `<div class="chips">${chips.map(([k, l]) => `<button class="chip${S.filter === k ? " on" : ""}" data-f="${k}">${l}</button>`).join("")}</div>
-    <div class="feed">${list.map(itemHtml).join("") || `<div class="empty">Nothing decoded yet. DSC distress and urgency, HFDL and NAVTEX alerts and every finished picture come here.</div>`}</div>`;
+    <div class="feed">${list.map(itemHtml).join("") || `<div class="empty">Nothing decoded yet. DSC distress and urgency, HFDL and NAVTEX alerts, WSJT watched calls and balloons, and every finished picture come here.</div>`}</div>`;
   for (const b of m.querySelectorAll(".chip")) b.onclick = () => { S.filter = b.dataset.f; store.set("filter", S.filter); render(); };
   for (const i of m.querySelectorAll("img[data-seq]")) i.onclick = () => openPicture(+i.dataset.seq);
 }
@@ -434,7 +436,7 @@ function renderSchedule(m) {
     const when = j.running ? "▶ now" : j.enabled && j.next ? (dayOf(j.next) === dayOf(s.now) ? clock(j.next) : dayOf(j.next).slice(5)) : "off";
     const what = j.action === "Off" ? "Turn VFO off" : `${khz(j.khz)} ${esc(j.type)} · ${j.action === "Tune" ? "Tune only" : "Record"}`;
     html += `<div class="job ${cls}"><span class="s">${when}</span><span>${esc(j.name)}</span>
-      <span class="w">${esc(j.vfo)} · ${what} · ${esc(j.window)}${j.days ? " " + esc(j.days) : ""} · ${j.repeat === "Once" ? "once" : "weekly"}</span></div>`;
+      <span class="w">${esc(j.vfo)} · ${what} · ${esc(j.window)}${j.days ? " " + esc(j.days) : ""} · ${j.repeat === "Once" ? "once" : "weekly"}${j.group ? " · group " + esc(j.group) : ""}</span></div>`;
   }
   if (!jobs.length) html += `<div class="empty">The list ${esc(sc.list)} has no jobs.</div>`;
   m.innerHTML = html + `</div>`;

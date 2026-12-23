@@ -95,6 +95,17 @@ pub fn work_lines(p: &Period) -> Vec<String> {
         let st = p.max_of(keys::ALE_STATIONS).unwrap_or(0);
         v.push(format!(" ALE     {ale:>4} calls, {st} stations"));
     }
+    let wsjt = p.get(keys::WSJT_DECODES);
+    if wsjt > 0 {
+        let st = p.max_of(keys::WSJT_STATIONS).unwrap_or(0);
+        let bl = p.max_of(keys::WSJT_BALLOONS).unwrap_or(0);
+        let extra = if bl > 0 {
+            format!(", {bl} balloons")
+        } else {
+            String::new()
+        };
+        v.push(format!(" WSJT    {wsjt:>4} decodes, {st} calls{extra}"));
+    }
     let fax = p.get(keys::FAX_PICTURES);
     if fax > 0 {
         v.push(format!(" FAX     {fax:>4} pictures"));
@@ -102,6 +113,13 @@ pub fn work_lines(p: &Period) -> Vec<String> {
     let (db, dp) = (p.get(keys::DIGITAL_BYTES), p.get(keys::DIGITAL_PICTURES));
     if db > 0 || dp > 0 {
         v.push(format!(" Digital {}, {dp} pictures", bytes(db)));
+    }
+    // plugin types (0.6.3-b): each counter seen live
+    for (name, live, _) in p.plugin_counters() {
+        if live > 0 {
+            let (id, counter) = name.split_once('.').unwrap_or((&name, ""));
+            v.push(format!(" {:<7} {live:>4} {counter}", id.to_uppercase()));
+        }
     }
     let rf = p.get(keys::REC_FILES);
     if rf > 0 {
@@ -228,6 +246,27 @@ pub fn render_report_contents(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_counters_show_in_the_work_lines_and_their_records_by_hour() {
+        use crate::report::model::{Period, is_hourly};
+        let mut p = Period::new("2026-12-10");
+        p.counters.insert("plugin.beacon.records".into(), 7);
+        p.counters.insert("plugin.beacon.bursts".into(), 7);
+        p.counters.insert("file.plugin.beacon.records".into(), 2);
+        assert_eq!(
+            p.plugin_counters(),
+            [
+                ("beacon.bursts".to_string(), 7, 0),
+                ("beacon.records".to_string(), 7, 2)
+            ]
+        );
+        let w = work_lines(&p).join("\n");
+        assert!(w.contains(" BEACON     7 bursts"), "{w}");
+        assert!(w.contains(" BEACON     7 records"), "{w}");
+        assert!(is_hourly("plugin.beacon.records"));
+        assert!(!is_hourly("plugin.beacon.bursts"));
+    }
 
     #[test]
     fn durations_and_sizes_read_short() {

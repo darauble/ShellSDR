@@ -7,6 +7,8 @@
 
 /// SDR++'s default WFM de-emphasis time constant (seconds).
 pub const TAU_50US: f64 = 50e-6;
+/// The Americas' and South Korea's WFM de-emphasis (seconds).
+pub const TAU_75US: f64 = 75e-6;
 
 /// One-pole de-emphasis filter for real audio.
 #[derive(Debug, Clone)]

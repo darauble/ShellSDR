@@ -47,6 +47,37 @@ impl AmAgcMode {
     }
 }
 
+/// WFM de-emphasis (0.6.6-b): 50 µs (Europe, SDR++'s default), 75 µs
+/// (the Americas, South Korea) or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum DeemphMode {
+    #[default]
+    Us50,
+    Us75,
+    Off,
+}
+
+impl DeemphMode {
+    pub const ALL: [DeemphMode; 3] = [DeemphMode::Us50, DeemphMode::Us75, DeemphMode::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DeemphMode::Us50 => "50 µs",
+            DeemphMode::Us75 => "75 µs",
+            DeemphMode::Off => "Off",
+        }
+    }
+
+    /// The time constant (seconds), None when off.
+    pub fn tau(self) -> Option<f64> {
+        match self {
+            DeemphMode::Us50 => Some(crate::dsp::deemphasis::TAU_50US),
+            DeemphMode::Us75 => Some(crate::dsp::deemphasis::TAU_75US),
+            DeemphMode::Off => None,
+        }
+    }
+}
+
 /// CW beat-note pitch range in Hz. SDR++ `cw.h` clamps to 250..1250; ShellSDR
 /// allows up to 3000 Hz (user request). Pitches above
 /// [`CW_SDRPP_MAX_TONE_HZ`] raise the CW IF rate so the pitch stays below
@@ -233,14 +264,24 @@ impl Vfo {
         }
     }
 
-    /// The Voice settings held in the typed fields.
+    /// The Voice settings held in the typed fields; the WFM ones (stereo,
+    /// de-emphasis, 0.6.6-b; RDS, 0.6.7-b) are kept with Voice's other keys in the stash.
     pub fn voice(&self) -> crate::vfo::types::voice::VoiceSettings {
-        crate::vfo::types::voice::VoiceSettings {
+        use crate::vfo::types::voice::VoiceSettings;
+        let wfm = self
+            .stash
+            .get(crate::vfo::types::VOICE)
+            .map(VoiceSettings::from_settings)
+            .unwrap_or_default();
+        VoiceSettings {
             mode: self.mode,
             bandwidth_hz: self.bandwidth_hz,
             snap_hz: self.snap_hz,
             cw_tone_hz: self.cw_tone_hz,
             am_agc: self.am_agc,
+            stereo: wfm.stereo,
+            deemphasis: wfm.deemphasis,
+            rds: wfm.rds,
         }
     }
 

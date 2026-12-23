@@ -17,9 +17,10 @@ use crate::dsp::channelizer::Channelizer;
 use crate::dsp::deemphasis::{Deemphasis, TAU_50US};
 use crate::dsp::demod::{AmDemod, CwDemod, FmDemod, SsbDemod, SsbMode};
 use crate::dsp::fir::{Fir, FirReal, low_pass_taps};
-use crate::dsp::nco::Nco;
 use crate::dsp::resampler::Resampler;
-use crate::vfo::model::{AmAgcMode, Mode};
+use crate::dsp::stereo::{PilotState, StereoDecoder};
+use crate::vfo::front::{Conditioning, Front, FrontSpec};
+use crate::vfo::model::{AmAgcMode, DeemphMode, Mode};
 
 /// Output audio sample rate (Hz).
 pub const AUDIO_RATE: f64 = 48_000.0;
@@ -37,17 +38,16 @@ enum Demod {
 /// bandwidth/2) -> mode demodulator (with its own AGC / audio filters) -> AF
 /// chain (resample to 48 kHz -> optional de-emphasis).
 pub struct VfoChain {
-    nco: Nco,
-    channelizer: Channelizer,
+    /// The channel front end (spec 72.2, 0.6.26-b): the NCO, the
+    /// channelizer to the IF rate and the conditioning (the user's notches,
+    /// 0.4.14), before the channel filter and the demodulator.
+    front: Front,
     if_rate: f64,
     /// Channel low-pass at the IF rate (cutoff = bandwidth/2), centered on the
     /// channel center (for USB/LSB that is carrier +/- bandwidth/2, so this
     /// filter is what selects the sideband, exactly as in SDR++'s RxVFO).
     lpf: Fir,
     demod: Demod,
-    /// The user's notches (0.4.14) on the channel IQ, before the channel
-    /// filter and the demodulator (and seen in the channel view).
-    notches: crate::dsp::notch::NotchBank,
     /// Post-demod audio AGC (SDR++: AM in Audio mode, DSB/USB/LSB, CW).
     agc: Option<Agc>,
     /// Post-demod low-pass at the IF rate. SDR++: AM (bw/2), NFM (bw/2, the
@@ -57,13 +57,25 @@ pub struct VfoChain {
     resampler: Resampler,
     /// AF-chain de-emphasis at 48 kHz (SDR++ default: 50 us for WFM only).
     deemphasis: Option<Deemphasis>,
-    /// Channel center relative to the dial (USB +bw/2, LSB -bw/2, else 0).
-    center_offset: f64,
-    /// The last block's channel IQ at the IF rate, after the notches and
-    /// before the channel filter (for the zoomed channel view).
-    last_chan: Vec<Complex32>,
+    /// WFM stereo (0.6.6-b): the decoder, and the right channel's
+    /// difference low-pass, resampler and de-emphasis (the left uses the
+    /// mono ones above).
+    stereo: Option<Stereo>,
+    /// A WFM chain (the options of [`VfoChain::with_wfm`] apply).
+    wfm: bool,
+    /// RDS decoding (a WFM chain, 0.6.7-b).
+    rds: Option<crate::rds::RdsReceiver>,
     /// Channel power after the channel filter, dBFS (last block).
     level_db: f32,
+}
+
+/// The stereo half of a WFM chain.
+struct Stereo {
+    dec: StereoDecoder,
+    /// 15 kHz low-pass of the difference signal (as the sum's).
+    lpf: FirReal,
+    resampler_r: Resampler,
+    deemphasis_r: Option<Deemphasis>,
 }
 
 /// SDR++'s default CW tone (Hz), `decoder_modules/radio/src/demodulators/cw.h`.
@@ -131,8 +143,7 @@ impl VfoChain {
         // Anti-aliasing channelizer: cascade of filtered /2 stages down to an
         // intermediate rate >= the nominal IF rate. Its actual output rate is
         // the IF rate used for the rest of the chain.
-        let channelizer = Channelizer::new(source_rate_hz, nominal_if);
-        let if_rate = channelizer.out_rate();
+        let if_rate = Channelizer::new(source_rate_hz, nominal_if).out_rate();
         // Clamp below the IF rate; the floor keeps narrow CW (200 Hz) sane.
         let bw = bandwidth_hz.clamp(50.0, if_rate * 0.9);
         // Channel center: the passband center (SDR++ VFO reference).
@@ -141,8 +152,12 @@ impl VfoChain {
             Mode::Lsb => offset_hz - bw / 2.0,
             _ => offset_hz,
         };
-        let center_offset = channel_center - offset_hz;
-        let nco = Nco::new(-channel_center, source_rate_hz);
+        let front = Front::new(FrontSpec {
+            source_rate_hz,
+            center_hz: channel_center,
+            rate_hz: nominal_if,
+            dial_offset_hz: channel_center - offset_hz,
+        });
         // SDR++ RxVFO channel filter: lowPass(bw/2, bw/2*0.1, IF).
         let lpf = Fir::low_pass(bw, if_rate);
         let demod = Self::make_demod(mode, if_rate, bw, am_agc, cw_tone_hz);
@@ -163,31 +178,70 @@ impl VfoChain {
             _ => None,
         };
         Self {
-            nco,
-            channelizer,
+            front,
             if_rate,
             lpf,
             demod,
-            notches: crate::dsp::notch::NotchBank::new(if_rate),
             agc,
             audio_lpf,
             resampler,
             deemphasis,
-            center_offset,
-            last_chan: Vec::new(),
+            stereo: None,
+            wfm: mode == Mode::Wfm,
+            rds: None,
             level_db: -120.0,
         }
     }
 
+    /// WFM options (0.6.6-b): stereo decoding and the de-emphasis. No
+    /// effect in other modes.
+    pub fn with_wfm(mut self, stereo: bool, deemph: DeemphMode) -> Self {
+        if !self.wfm {
+            return self;
+        }
+        self.deemphasis = deemph.tau().map(|tau| Deemphasis::new(tau, AUDIO_RATE));
+        if stereo {
+            self.stereo = Some(Stereo {
+                dec: StereoDecoder::new(self.if_rate),
+                lpf: FirReal::new(low_pass_taps(15_000.0, 4_000.0, self.if_rate)),
+                resampler_r: Resampler::new(self.if_rate, AUDIO_RATE),
+                deemphasis_r: deemph.tau().map(|tau| Deemphasis::new(tau, AUDIO_RATE)),
+            });
+        }
+        self
+    }
+
+    /// RDS (0.6.7-b): decode the station's data from the multiplex. No
+    /// effect outside WFM.
+    pub fn with_rds(mut self, on: bool) -> Self {
+        self.rds = (on && self.wfm).then(|| crate::rds::RdsReceiver::new(self.if_rate));
+        self
+    }
+
+    /// The RDS values and changes since the last call (an RDS chain).
+    pub fn rds_report(&mut self) -> Option<crate::rds::RdsReport> {
+        self.rds.as_mut().map(|r| r.report())
+    }
+
+    /// Whether the audio is stereo (interleaved L, R).
+    pub fn stereo(&self) -> bool {
+        self.stereo.is_some()
+    }
+
+    /// The stereo pilot (a stereo WFM chain).
+    pub fn pilot(&self) -> Option<PilotState> {
+        self.stereo.as_ref().map(|s| s.dec.pilot())
+    }
+
     /// Channel center relative to the dial frequency (Hz).
     pub fn channel_center_offset(&self) -> f64 {
-        self.center_offset
+        self.front.dial_offset()
     }
 
     /// The last block's channel IQ (IF rate, after the notches, before the
     /// channel filter).
     pub fn last_channel(&self) -> &[Complex32] {
-        &self.last_chan
+        self.front.last_channel()
     }
 
     /// Channel power after the channel filter (dBFS, last block).
@@ -241,14 +295,15 @@ impl VfoChain {
     /// Set the notches, each at an offset from the dial frequency (Hz,
     /// signed) with its width (none: the chain is SDR++'s).
     pub fn set_notches(&mut self, notches: &[(f64, f64)]) {
-        let specs: Vec<crate::dsp::notch::NotchSpec> = notches
-            .iter()
-            .map(|&(offset_hz, width_hz)| crate::dsp::notch::NotchSpec {
-                hz: offset_hz - self.center_offset,
-                width_hz,
-            })
-            .collect();
-        self.notches.set(&specs);
+        self.set_conditioning(&Conditioning {
+            notches: notches.to_vec(),
+            ..Conditioning::default()
+        });
+    }
+
+    /// Take the host's conditioning of the channel (live).
+    pub fn set_conditioning(&mut self, c: &Conditioning) {
+        self.front.set_conditioning(c);
     }
 
     /// The intermediate (IF) sample rate in Hz.
@@ -260,12 +315,7 @@ impl VfoChain {
     pub fn process(&mut self, wideband: &[Complex32]) -> Vec<f32> {
         // RxVFO: translate the channel center to DC, channelize to the IF
         // rate, then the channel low-pass (sideband-selecting for USB/LSB).
-        let mut iq = wideband.to_vec();
-        self.nco.mix(&mut iq);
-        let mut raw = self.channelizer.process(&iq);
-        self.notches.process(&mut raw);
-        let chan = self.lpf.process(&raw);
-        self.last_chan = raw;
+        let chan = self.lpf.process(self.front.process(wideband));
         if !chan.is_empty() {
             let p = chan.iter().map(|c| c.norm_sqr()).sum::<f32>() / chan.len() as f32;
             self.level_db = 10.0 * p.max(1e-12).log10();
@@ -280,12 +330,44 @@ impl VfoChain {
             Demod::Cw(d) => d.process(&chan, &mut audio),
         }
 
+        // WFM stereo: the difference signal from the composite, before the
+        // sum's low-pass.
+        let mut diff = self.stereo.as_mut().map(|s| s.dec.difference(&audio));
+        if let Some(rds) = &mut self.rds {
+            rds.process(&audio, crate::rds::now_utc());
+        }
+
         // Demod-internal stages in SDR++ order: AGC, then the audio low-pass.
         if let Some(agc) = &mut self.agc {
             agc.process(&mut audio);
         }
         if let Some(lpf) = &mut self.audio_lpf {
             lpf.process(&mut audio);
+        }
+
+        if let (Some(st), Some(d)) = (self.stereo.as_mut(), diff.as_mut()) {
+            // L = sum + difference, R = sum - difference, each resampled to
+            // 48 kHz and de-emphasized; interleaved.
+            st.lpf.process(d);
+            let right: Vec<f32> = audio.iter().zip(d.iter()).map(|(m, s)| m - s).collect();
+            for (m, s) in audio.iter_mut().zip(d.iter()) {
+                *m += s;
+            }
+            let mut l = self.resampler.process(&audio);
+            let mut r = st.resampler_r.process(&right);
+            if let Some(de) = &mut self.deemphasis {
+                de.process(&mut l);
+            }
+            if let Some(de) = &mut st.deemphasis_r {
+                de.process(&mut r);
+            }
+            let n = l.len().min(r.len());
+            let mut out = Vec::with_capacity(2 * n);
+            for i in 0..n {
+                out.push(l[i]);
+                out.push(r[i]);
+            }
+            return out;
         }
 
         // AF chain: resample IF -> 48 kHz, then de-emphasis (WFM).
@@ -743,6 +825,81 @@ mod tests {
             (ratio - expected).abs() < 0.07,
             "10 kHz / 1 kHz ratio {ratio} should be ~{expected} with 50 us de-emphasis"
         );
+    }
+
+    /// An FM broadcast at `offset` from a multiplex signal (75 kHz
+    /// deviation at full scale).
+    fn fm_of(mpx: &[f32], offset: f64, sr: f64) -> Vec<Complex32> {
+        let mut ph = 0.0f64;
+        mpx.iter()
+            .map(|&m| {
+                ph += std::f64::consts::TAU * (offset + 75_000.0 * f64::from(m)) / sr;
+                ph %= std::f64::consts::TAU;
+                Complex32::new(ph.cos() as f32, ph.sin() as f32)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wfm_stereo_keeps_left_and_right_apart() {
+        use std::f64::consts::TAU;
+        let sr = 1_000_000.0;
+        let offset = 200_000.0;
+        let tone = |t: f64| (TAU * 1_000.0 * t).sin();
+        let run = |pilot: bool, l: &dyn Fn(f64) -> f64, r: &dyn Fn(f64) -> f64| {
+            let m = crate::dsp::stereo::tests::mpx(sr, 1.0, pilot, l, r);
+            let iq = fm_of(&m, offset, sr);
+            let mut chain = VfoChain::new(sr, offset, Mode::Wfm, 150_000.0, AmAgcMode::Audio)
+                .with_wfm(true, DeemphMode::Us50);
+            assert!(chain.stereo());
+            let mut out = Vec::new();
+            for b in iq.chunks(65_536) {
+                out.extend(chain.process(b));
+            }
+            let (l, r): (Vec<f32>, Vec<f32>) = out.chunks(2).map(|c| (c[0], c[1])).unzip();
+            let h = l.len() / 2;
+            (
+                energy_at(&l[h..], 1_000.0, AUDIO_RATE),
+                energy_at(&r[h..], 1_000.0, AUDIO_RATE),
+                chain.pilot().unwrap(),
+            )
+        };
+        // left only: at least 30 dB of separation
+        let (l, r, p) = run(true, &tone, &|_| 0.0);
+        assert!(p.locked, "{p:?}");
+        assert!(l > 0.05, "left {l}");
+        assert!(l > 31.6 * r, "separation {:.1} dB", 20.0 * (l / r).log10());
+        // right only
+        let (l, r, _) = run(true, &|_| 0.0, &tone);
+        assert!(r > 31.6 * l, "separation {:.1} dB", 20.0 * (r / l).log10());
+        // no pilot: mono, the same on both sides (the difference is ignored)
+        let (l, r, p) = run(false, &tone, &|_| 0.0);
+        assert!(!p.locked);
+        assert!((l - r).abs() < 1e-3 * l.max(1e-9) + 1e-6, "{l} vs {r}");
+    }
+
+    #[test]
+    fn wfm_without_stereo_stays_mono_and_75us_cuts_more_treble() {
+        let sr = 1_000_000.0;
+        let offset = 100_000.0;
+        let level = |de: DeemphMode| {
+            let iq = fm_at_offset(offset, 10_000.0, 40_000.0, sr, 500_000);
+            let mut chain = VfoChain::new(sr, offset, Mode::Wfm, 150_000.0, AmAgcMode::Audio)
+                .with_wfm(false, de);
+            assert!(!chain.stereo() && chain.pilot().is_none());
+            let out = chain.process(&iq);
+            energy_at(&out[out.len() / 4..], 10_000.0, AUDIO_RATE)
+        };
+        let (d50, d75, off) = (
+            level(DeemphMode::Us50),
+            level(DeemphMode::Us75),
+            level(DeemphMode::Off),
+        );
+        assert!(d75 < d50 && d50 < off, "{d75} {d50} {off}");
+        // other modes ignore the WFM options
+        let c = VfoChain::new(sr, offset, Mode::Nfm, 12_500.0, AmAgcMode::Audio)
+            .with_wfm(true, DeemphMode::Us75);
+        assert!(!c.stereo());
     }
 
     #[test]

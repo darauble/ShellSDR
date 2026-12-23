@@ -1,6 +1,6 @@
 //! Distinct things heard (spec 27): HFDL planes seen and ground stations
 //! received, NAVTEX stations received (spec 34.7), ALE addresses and
-//! channels heard (spec 60.7). A count of distinct
+//! channels heard (spec 60.7), WSJT calls and balloons (spec 71.6). A count of distinct
 //! things is not a sum, so they are kept apart from the counters: one file per month,
 //! `<profile>_seen_YYYY-MM.json`, each thing with a mask of the days of the
 //! month it was heard on (bit 0 = the 1st). A day's count is the things
@@ -27,16 +27,82 @@ pub enum SeenKind {
     AleStation,
     /// 2G ALE channels calls were heard on (kHz, 0.6.0).
     AleChannel,
+    /// WSJT calls heard (0.6.24-b).
+    WsjtStation,
+    /// WSPR balloons heard (their call, else `?channel`, 0.6.24-b).
+    WsjtBalloon,
 }
 
 impl SeenKind {
-    pub const ALL: [SeenKind; 5] = [
+    pub const ALL: [SeenKind; 7] = [
         SeenKind::Aircraft,
         SeenKind::Station,
         SeenKind::Navtex,
         SeenKind::AleStation,
         SeenKind::AleChannel,
+        SeenKind::WsjtStation,
+        SeenKind::WsjtBalloon,
     ];
+
+    /// What the Report's new and gone lines call them.
+    pub fn label(self) -> &'static str {
+        match self {
+            SeenKind::Aircraft => "HFDL aircraft",
+            SeenKind::Station => "HFDL ground stations",
+            SeenKind::Navtex => "NAVTEX stations",
+            SeenKind::AleStation => "ALE addresses",
+            SeenKind::AleChannel => "ALE channels",
+            SeenKind::WsjtStation => "WSJT calls",
+            SeenKind::WsjtBalloon => "WSPR balloons",
+        }
+    }
+}
+
+/// A regular gone quiet (spec 61.2): heard on at least
+/// [`REGULAR_MIN_DAYS`] of the [`REGULAR_WINDOW_DAYS`] days before the last
+/// [`QUIET_DAYS`], and not in those.
+pub const QUIET_DAYS: u32 = 7;
+pub const REGULAR_WINDOW_DAYS: u32 = 30;
+pub const REGULAR_MIN_DAYS: u32 = 5;
+
+/// A day's newcomers (heard that day for the first time ever) and the
+/// regulars gone quiet by then, each sorted.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct News {
+    pub new: Vec<String>,
+    pub gone: Vec<String>,
+}
+
+/// Up to `max` of `ids`, then how many more: `A, B, C and 3 more`.
+pub fn some_of(ids: &[String], max: usize) -> String {
+    let mut s = ids.iter().take(max).cloned().collect::<Vec<_>>().join(", ");
+    if ids.len() > max {
+        s += &format!(" and {} more", ids.len() - max);
+    }
+    s
+}
+
+/// The days of `YYYY-MM`.
+fn days_in_month(month: &str) -> u32 {
+    let y: i32 = month.get(..4).and_then(|s| s.parse().ok()).unwrap_or(2000);
+    let m: u32 = month.get(5..7).and_then(|s| s.parse().ok()).unwrap_or(1);
+    match m {
+        4 | 6 | 9 | 11 => 30,
+        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
+/// The month before `YYYY-MM`.
+fn month_before(month: &str) -> String {
+    let y: i32 = month.get(..4).and_then(|s| s.parse().ok()).unwrap_or(2000);
+    let m: u32 = month.get(5..7).and_then(|s| s.parse().ok()).unwrap_or(1);
+    if m <= 1 {
+        format!("{:04}-12", y - 1)
+    } else {
+        format!("{y:04}-{:02}", m - 1)
+    }
 }
 
 /// One month's file.
@@ -48,6 +114,8 @@ pub struct SeenMonth {
     pub navtex: BTreeMap<String, u32>,
     pub ale_stations: BTreeMap<String, u32>,
     pub ale_channels: BTreeMap<String, u32>,
+    pub wsjt_stations: BTreeMap<String, u32>,
+    pub wsjt_balloons: BTreeMap<String, u32>,
 }
 
 impl SeenMonth {
@@ -58,6 +126,8 @@ impl SeenMonth {
             SeenKind::Navtex => &self.navtex,
             SeenKind::AleStation => &self.ale_stations,
             SeenKind::AleChannel => &self.ale_channels,
+            SeenKind::WsjtStation => &self.wsjt_stations,
+            SeenKind::WsjtBalloon => &self.wsjt_balloons,
         }
     }
 
@@ -68,6 +138,8 @@ impl SeenMonth {
             SeenKind::Navtex => &mut self.navtex,
             SeenKind::AleStation => &mut self.ale_stations,
             SeenKind::AleChannel => &mut self.ale_channels,
+            SeenKind::WsjtStation => &mut self.wsjt_stations,
+            SeenKind::WsjtBalloon => &mut self.wsjt_balloons,
         }
     }
 
@@ -94,7 +166,12 @@ pub struct Seen {
     month: String,
     cur: SeenMonth,
     dirty: bool,
-    lifetime: [HashSet<String>; 5],
+    lifetime: [HashSet<String>; 7],
+    /// The things of the months before `month` (newcomers are not in it).
+    before: [HashSet<String>; 7],
+    /// The month before `month`, if it was the last one with a file (the
+    /// regulars' window reaches back into it).
+    prev: SeenMonth,
 }
 
 fn slot(kind: SeenKind) -> usize {
@@ -104,6 +181,8 @@ fn slot(kind: SeenKind) -> usize {
         SeenKind::Navtex => 2,
         SeenKind::AleStation => 3,
         SeenKind::AleChannel => 4,
+        SeenKind::WsjtStation => 5,
+        SeenKind::WsjtBalloon => 6,
     }
 }
 
@@ -111,9 +190,18 @@ impl Seen {
     /// Read every month of the profile (the lifetime) and `month`.
     pub fn open(files: &ReportFiles, month: &str) -> Self {
         let mut s = Self::default();
+        let prev = month_before(month);
         for m in files.seen_months() {
             if let Ok(Some(f)) = files.load_seen(&m) {
                 s.learn(&f);
+                if m.as_str() < month {
+                    for kind in SeenKind::ALL {
+                        s.before[slot(kind)].extend(f.map(kind).keys().cloned());
+                    }
+                }
+                if m == prev {
+                    s.prev = f.clone();
+                }
                 if m == month {
                     s.cur = f;
                 }
@@ -133,14 +221,9 @@ impl Seen {
     pub fn mark(&mut self, files: &ReportFiles, at: &Moment, kind: SeenKind, id: &str) -> bool {
         if at.month != self.month {
             // a new month: the old one to its file, then the new one's
+            // (and the months before it) read again
             let _ = self.save(files);
-            self.month = at.month.clone();
-            self.cur = files
-                .load_seen(&at.month)
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            self.dirty = false;
+            *self = Self::open(files, &at.month);
         }
         let bit = day_bit(&at.day);
         let days = self.cur.map_mut(kind).entry(id.to_string()).or_default();
@@ -161,6 +244,65 @@ impl Seen {
             .values()
             .filter(|d| *d & bit != 0)
             .count() as u64
+    }
+
+    /// The month kept in memory (`YYYY-MM`).
+    pub fn month(&self) -> &str {
+        &self.month
+    }
+
+    /// `day`'s newcomers and the regulars gone quiet by then (`day` of the
+    /// current month; another gives nothing). Nobody is new on the first
+    /// day anything of the kind was heard.
+    pub fn news(&self, kind: SeenKind, day: &str) -> News {
+        if !day.starts_with(&self.month) || self.month.is_empty() {
+            return News::default();
+        }
+        let bit = day_bit(day);
+        let d = bit.trailing_zeros() + 1;
+        let cur = self.cur.map(kind);
+        let before = &self.before[slot(kind)];
+        let history = !before.is_empty() || cur.values().any(|m| m & (bit - 1) != 0);
+        let mut new: Vec<String> = if history {
+            cur.iter()
+                .filter(|(id, m)| *m & (bit | (bit - 1)) == bit && !before.contains(*id))
+                .map(|(id, _)| id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        new.sort();
+        // days ago: day j of this month is d - j, of the month before
+        // d + (its length - j)
+        let plen = days_in_month(&month_before(&self.month));
+        let prev = self.prev.map(kind);
+        let ago_bits = |m: u32, off: u32, len: u32| {
+            (1..=len)
+                .filter(move |j| m & (1 << (j - 1)) != 0)
+                .map(move |j| off + len - j)
+        };
+        let mut gone: Vec<String> = cur
+            .keys()
+            .chain(prev.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter(|id| {
+                let here = cur.get(*id).copied().unwrap_or(0) & (bit | (bit - 1));
+                let there = prev.get(*id).copied().unwrap_or(0);
+                let agos: Vec<u32> = ago_bits(here, 0, d)
+                    .chain(ago_bits(there, d, plen))
+                    .collect();
+                let quiet = agos.iter().all(|&a| a >= QUIET_DAYS);
+                let days = agos
+                    .iter()
+                    .filter(|&&a| a < QUIET_DAYS + REGULAR_WINDOW_DAYS)
+                    .count() as u32;
+                quiet && days >= REGULAR_MIN_DAYS
+            })
+            .cloned()
+            .collect();
+        gone.sort();
+        News { new, gone }
     }
 
     pub fn month_count(&self, kind: SeenKind) -> u64 {
@@ -241,6 +383,59 @@ mod tests {
         let nov = files.load_seen("2026-11").unwrap().unwrap();
         assert_eq!(nov.aircraft["A1B2C3"], (1 << 24) | (1 << 25));
         let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[test]
+    fn newcomers_are_heard_for_the_first_time_and_regulars_gone_are_quiet_a_week() {
+        let files = tmp("news");
+        let w = SeenKind::WsjtStation;
+        let days = |r: std::ops::RangeInclusive<u32>| r.fold(0u32, |m, d| m | 1 << (d - 1));
+        let mut nov = SeenMonth::default();
+        let m = &mut nov.wsjt_stations;
+        m.insert("REG".into(), days(1..=20));
+        m.insert("BUSY".into(), days(1..=30));
+        m.insert("RARE".into(), days(10..=11));
+        files.save_seen("2026-11", &nov).unwrap();
+        let mut s = Seen::open(&files, "2026-12");
+        for (day, id) in [
+            ("2026-12-01", "EARLY"),
+            ("2026-12-02", "BUSY"),
+            ("2026-12-03", "EARLY"),
+            ("2026-12-03", "NEWBIE"),
+            ("2026-12-03", "BUSY"),
+        ] {
+            s.mark(&files, &at(day), w, id);
+        }
+        let n = s.news(w, "2026-12-03");
+        assert_eq!(
+            n.new,
+            ["NEWBIE"],
+            "EARLY was new on the 1st, BUSY in November"
+        );
+        assert_eq!(
+            n.gone,
+            ["REG"],
+            "BUSY was heard yesterday, RARE on two days only"
+        );
+        assert_eq!(s.news(w, "2026-12-01").new, ["EARLY"]);
+        assert_eq!(
+            s.news(w, "2026-11-30"),
+            News::default(),
+            "not the month in memory"
+        );
+        assert_eq!(
+            some_of(&["A".into(), "B".into(), "C".into()], 2),
+            "A, B and 1 more"
+        );
+        // the first day anything was heard: nobody is new
+        let fresh = tmp("news-first");
+        let mut f = Seen::open(&fresh, "2026-12");
+        f.mark(&fresh, &at("2026-12-03"), w, "DL1ABC");
+        assert!(f.news(w, "2026-12-03").new.is_empty());
+        f.mark(&fresh, &at("2026-12-04"), w, "LY2BOS");
+        assert_eq!(f.news(w, "2026-12-04").new, ["LY2BOS"]);
+        let _ = std::fs::remove_dir_all(&files.dir);
+        let _ = std::fs::remove_dir_all(&fresh.dir);
     }
 
     #[test]

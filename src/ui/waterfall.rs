@@ -153,7 +153,12 @@ impl Widget for Waterfall<'_> {
             })
             .collect();
 
-        let bg = Color::Black;
+        // Rows not yet received: the theme's background (black when that is
+        // the terminal's own, a text-colored block would show otherwise).
+        let bg = match self.theme.background {
+            Color::Reset => Color::Black,
+            c => c,
+        };
         for row in 0..height {
             let upper = rows.get(row * 2); // newer
             let lower = rows.get(row * 2 + 1); // older

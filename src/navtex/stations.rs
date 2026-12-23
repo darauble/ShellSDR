@@ -9,6 +9,12 @@
 //! chosen by [`Stations::identify`]: the stations with its letter on its
 //! frequency, scored by [`super::identify`] on what the text is about, how
 //! far they are and what was found earlier the same day.
+//!
+//! A text that names its sender (`MONDOLFO RADIO`, `STATHMOS KERKYRA`;
+//! the forms in `data/senders.csv`, the user's own in
+//! `<message_dir>/stations/navtex_senders.csv`) is that station's, whatever
+//! its letter (0.5.20): a letter misread, or a receiver that heard another
+//! frequency than its label says.
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +25,15 @@ use super::identify::{self, ACCEPT, About, Candidate, Evidence, NM_KM, Recent, S
 const BUILTIN: &str = include_str!("data/stations.csv");
 /// The user's table, in `<message_dir>/stations/`.
 pub const USER_FILE: &str = "navtex_stations.csv";
+/// What naming the sender adds to a station's score: more than anything
+/// else can (0.5.20).
+const SENDER_POINTS: f64 = 8.0;
+/// How a text names its sender: `pattern,station` (0.5.20).
+const SENDERS: &str = include_str!("data/senders.csv");
+/// The user's own forms, in `<message_dir>/stations/`.
+pub const USER_SENDERS: &str = "navtex_senders.csv";
+/// How many of a text's first lines a sender is looked for in.
+const SENDER_LINES: usize = 6;
 
 /// A medium wave station's range when the table gives none (NM).
 const DEFAULT_RANGE_NM: f64 = 300.0;
@@ -79,6 +94,9 @@ pub enum How {
     /// Another letter than the one read: the letter read does not fit the
     /// time, the slot's letter and the text do (0.4.44).
     Text,
+    /// The text names its sender (`MONDOLFO RADIO`), though no station of
+    /// that name has the letter on the frequency (0.5.20).
+    Name,
 }
 
 impl How {
@@ -88,6 +106,7 @@ impl How {
             How::Slot => "slot",
             How::Call => "call",
             How::Text => "text",
+            How::Name => "name",
         }
     }
 
@@ -97,6 +116,7 @@ impl How {
             "slot" => Some(How::Slot),
             "call" => Some(How::Call),
             "text" => Some(How::Text),
+            "name" => Some(How::Name),
             _ => None,
         }
     }
@@ -106,6 +126,79 @@ impl How {
 #[derive(Debug, Clone, Default)]
 pub struct Stations {
     list: Vec<Station>,
+    senders: Vec<Sender>,
+}
+
+/// A form a text names its sender by: words, `{NAME}` for a station's name,
+/// else the station it names (`UKRAINE COASTAL WARNING`: Odessa).
+#[derive(Debug, Clone, PartialEq)]
+struct Sender {
+    words: Vec<String>,
+    station: String,
+}
+
+/// The `{name}` of a sender's form.
+const NAME: &str = "{NAME}";
+
+/// Reads `pattern,station` rows (lines starting with `#` are notes).
+fn parse_senders(text: &str) -> Vec<Sender> {
+    let body: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let rows = crate::dsc::csv::parse(&body);
+    let Some(head) = rows.first() else {
+        return Vec::new();
+    };
+    let col = |n: &str| head.iter().position(|h| h.trim().eq_ignore_ascii_case(n));
+    let (Some(p), st) = (col("pattern"), col("station")) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .skip(1)
+        .filter_map(|r| {
+            let pat = r.get(p)?.trim().to_ascii_uppercase();
+            let words: Vec<String> = pat
+                .split_whitespace()
+                .map(|w| {
+                    if w == NAME {
+                        w.to_string()
+                    } else {
+                        w.chars().filter(char::is_ascii_alphabetic).collect()
+                    }
+                })
+                .filter(|w: &String| !w.is_empty())
+                .collect();
+            let station = st
+                .and_then(|i| r.get(i))
+                .map(|x| x.trim().to_string())
+                .unwrap_or_default();
+            let named = words.iter().any(|w| w == NAME);
+            // a form must name a station: by `{name}` or its column
+            (!words.is_empty() && (named || !station.is_empty()))
+                .then_some(Sender { words, station })
+        })
+        .collect()
+}
+
+/// A word of a sender's form as received: the same, or a letter off in a
+/// word of four or more (`RZDIO`).
+fn word_like(text: &str, key: &str) -> bool {
+    text == key
+        || (key.len() >= 4
+            && text.len().abs_diff(key.len()) <= 1
+            && identify::levenshtein(text, key) <= 1)
+}
+
+/// A word of a station's name as received: a letter off in a word of four
+/// or more, two in one of seven or more (`VNNDOLFO`).
+fn name_like(text: &str, key: &str) -> bool {
+    let d = if key.len() >= 7 { 2 } else { 1 };
+    text == key
+        || (text.len() >= 4
+            && text.len().abs_diff(key.len()) <= d
+            && identify::levenshtein(text, key) <= d)
 }
 
 /// The NAVTEX slot letter of a UTC time: A at 00:00, B at 00:10 ... X at
@@ -297,7 +390,49 @@ impl Stations {
     pub fn builtin() -> Self {
         Self {
             list: parse_rows(BUILTIN, false).0,
+            senders: parse_senders(SENDERS),
         }
+    }
+
+    /// The sender a text names in its first lines: the form as written and
+    /// the station's name.
+    pub fn sender(&self, text: &str) -> Option<(String, String)> {
+        let lines = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .take(SENDER_LINES);
+        for line in lines {
+            let w = identify::words(line);
+            for i in 0..w.len() {
+                for f in &self.senders {
+                    if let Some((n, name)) = self.form_at(f, &w[i..]) {
+                        return Some((w[i..i + n].join(" "), name));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether the words start with the form: how many words it took and
+    /// the station it names.
+    fn form_at(&self, f: &Sender, w: &[String]) -> Option<(usize, String)> {
+        if w.len() < f.words.len() {
+            return None;
+        }
+        let mut name = (!f.station.is_empty()).then(|| f.station.clone());
+        for (k, t) in f.words.iter().zip(w) {
+            if k == NAME {
+                let st = self
+                    .list
+                    .iter()
+                    .find(|s| name_keys(&s.name).iter().any(|key| name_like(t, key)))?;
+                name = Some(st.name.clone());
+            } else if !word_like(t, k) {
+                return None;
+            }
+        }
+        name.map(|n| (f.words.len(), n))
     }
 
     /// The user's file in `<message_dir>/stations/`.
@@ -310,6 +445,12 @@ impl Stations {
     /// a letter, the same call); notes on rows that could not be read.
     pub fn load(message_dir: &Path) -> (Self, Vec<String>) {
         let mut s = Self::builtin();
+        // the user's forms of naming a sender first
+        if let Ok(t) = std::fs::read_to_string(message_dir.join("stations").join(USER_SENDERS)) {
+            let mut own = parse_senders(&t);
+            own.append(&mut s.senders);
+            s.senders = own;
+        }
         let path = Self::user_path(message_dir);
         let Ok(text) = std::fs::read_to_string(&path) else {
             return (s, Vec::new());
@@ -359,6 +500,8 @@ impl Stations {
     pub fn identify(&self, q: &Query, recent: &Recent) -> Verdict<'_> {
         let ev = Evidence::read(q.text);
         let about = ev.about();
+        // the sender the text names (0.5.20)
+        let sender = self.sender(q.text);
         let mf = slotted(q.khz);
         // (letter, how, base)
         let mut letters: Vec<(char, How, f64)> = Vec::new();
@@ -401,10 +544,17 @@ impl Stations {
                     remembered: recent.get(q.khz, Some(l), q.utc) == Some(s.name.as_str()),
                     base,
                 };
-                let sc = identify::score(&c, &ev, q.loc, q.utc);
+                let mut sc = identify::score(&c, &ev, q.loc, q.utc);
+                if let Some((form, _)) = sender.as_ref().filter(|(_, n)| *n == s.name) {
+                    sc.score += SENDER_POINTS;
+                    sc.far = false;
+                    sc.why.insert(0, format!("named as the sender ({form})"));
+                }
                 scored.push((sc.score, s, how, l, sc));
             }
         }
+        // what the text is about is not its waters (0.5.20)
+        scored.retain(|x| !x.4.far);
         // the same station twice (in two NAVAREAs): its best
         scored.sort_by(|a, b| b.0.total_cmp(&a.0));
         scored.dedup_by(|b, a| a.1.name == b.1.name && a.1.lat == b.1.lat && a.1.lon == b.1.lon);
@@ -417,6 +567,13 @@ impl Stations {
             why: String::new(),
             about: about.clone(),
         };
+        // the sender named, though no station of its name has the letter here
+        if let Some((form, name)) = &sender
+            && !scored.iter().any(|x| x.1.name == *name)
+            && let Some(v) = self.by_name(q, form, name, about.clone())
+        {
+            return v;
+        }
         let Some(best) = scored.first() else {
             return unknown(if q.b1.is_some() {
                 How::Letter
@@ -451,6 +608,56 @@ impl Stations {
         }
     }
 
+    /// The station a text names as its sender (`form`), by its row that
+    /// fits best: the letter read on the frequency, the letter on another
+    /// medium wave frequency (a receiver labelled 518 kHz that heard 490),
+    /// the frequency, else any.
+    fn by_name(
+        &self,
+        q: &Query,
+        form: &str,
+        name: &str,
+        about: Option<About>,
+    ) -> Option<Verdict<'_>> {
+        let rows: Vec<&Station> = self.list.iter().filter(|s| s.name == name).collect();
+        let letter = |s: &&&Station| q.b1.is_some() && s.letter == q.b1;
+        let row = rows
+            .iter()
+            .find(|s| letter(s) && same_channel(s.khz, q.khz))
+            .or_else(|| {
+                rows.iter()
+                    .find(|s| letter(s) && slotted(s.khz) && slotted(q.khz))
+            })
+            .or_else(|| rows.iter().find(|s| same_channel(s.khz, q.khz)))
+            .or_else(|| rows.first())?;
+        let mut why = vec![format!("named as the sender ({form})")];
+        let l = |s: &Station| s.letter.map(String::from).unwrap_or_default();
+        if !same_channel(row.khz, q.khz) {
+            why.push(format!(
+                "it sends {} on {} kHz, heard on {} kHz",
+                l(row),
+                row.khz,
+                q.khz
+            ));
+        } else if row.letter != q.b1 {
+            why.push(format!(
+                "its letter here is {}, read {}",
+                l(row),
+                q.b1.map(String::from).unwrap_or_else(|| "none".into())
+            ));
+        }
+        Some(Verdict {
+            station: Some(*row),
+            how: How::Name,
+            letter: row.letter.or(q.b1),
+            score: SENDER_POINTS,
+            // remembered for its letter only where it sends it
+            sure: same_channel(row.khz, q.khz) && row.letter == q.b1,
+            why: why.join("; "),
+            about,
+        })
+    }
+
     /// The station whose call is `call` (a free text's `DE`); a user row
     /// first.
     pub fn for_call(&self, call: &str) -> Option<&Station> {
@@ -462,9 +669,108 @@ impl Stations {
     }
 }
 
+/// Each NAVAREA's name (a Roman number) and the middle of its stations in
+/// the built-in table: where the map writes it (0.4.0). The areas' limits
+/// are not drawn: there is no open, reliable table of them.
+pub fn navarea_centres() -> Vec<(String, (f64, f64))> {
+    let mut sum: std::collections::BTreeMap<String, (f64, f64, f64)> = Default::default();
+    for st in Stations::builtin().all() {
+        let a = st.navarea.trim();
+        if a.is_empty() || !a.chars().all(|c| matches!(c, 'I' | 'V' | 'X')) {
+            continue;
+        }
+        let (la, lo) = (st.lat.to_radians(), st.lon.to_radians());
+        let e = sum.entry(a.to_string()).or_default();
+        e.0 += la.cos() * lo.cos();
+        e.1 += la.cos() * lo.sin();
+        e.2 += la.sin();
+    }
+    sum.into_iter()
+        .map(|(a, (x, y, z))| {
+            (
+                format!("NAVAREA {a}"),
+                (z.atan2(x.hypot(y)).to_degrees(), y.atan2(x).to_degrees()),
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Identifies every message of a folder of day files again, as the
+    /// service does (a day at a time, what was found earlier remembered),
+    /// one line each: `NAVTEX_DIR=... cargo test --lib navtex_corpus --
+    /// --ignored --nocapture`. For weighing a change of the rules.
+    #[test]
+    #[ignore]
+    fn navtex_corpus() {
+        let Ok(dir) = std::env::var("NAVTEX_DIR") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let (st, _) = Stations::load(&dir);
+        let mut days: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "ndjson"))
+            .collect();
+        days.sort();
+        for day in days {
+            let mut recent = Recent::default();
+            for line in std::fs::read_to_string(&day).unwrap_or_default().lines() {
+                let Some(r) = crate::navtex::record::Record::from_line(line) else {
+                    continue;
+                };
+                if r.kind != crate::navtex::frame::Kind::Message {
+                    continue;
+                }
+                let loc = r.rx.or(Some((54.84, 23.83)));
+                let utc = r.utc as f64;
+                let v = st.identify(
+                    &Query {
+                        khz: r.khz,
+                        b1: r.b1,
+                        utc,
+                        text: &r.text,
+                        loc,
+                    },
+                    &recent,
+                );
+                if let (true, Some(s), Some(l)) = (v.sure, v.station, v.letter) {
+                    recent.put(r.khz, Some(l), &s.name, utc);
+                }
+                let first: Vec<&str> = r
+                    .text
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .take(3)
+                    .collect();
+                println!(
+                    "ROW\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{}\t{}\t{}",
+                    crate::dsc::time::iso_utc(r.utc),
+                    r.khz,
+                    r.id,
+                    r.b1.map(String::from).unwrap_or_default(),
+                    v.station.map_or("-".to_string(), |s| format!(
+                        "{} {}{}",
+                        s.name,
+                        s.khz,
+                        s.letter.map(String::from).unwrap_or_default()
+                    )),
+                    v.how.name(),
+                    v.score,
+                    v.why.replace('\t', " "),
+                    v.about
+                        .as_ref()
+                        .and_then(|a| a.name.clone())
+                        .unwrap_or_default(),
+                    first.join(" | ").replace('\t', " ")
+                );
+            }
+        }
+    }
 
     const VILNIUS: (f64, f64) = (54.687, 25.280);
     /// The receiver of the 2026-12-04 log.
@@ -501,9 +807,17 @@ mod tests {
     }
 
     #[test]
+    fn the_navareas_sit_among_their_stations() {
+        let c = super::navarea_centres();
+        let one = c.iter().find(|x| x.0 == "NAVAREA I").expect("NAVAREA I").1;
+        assert!(one.0 > 50.0 && one.1 > -20.0 && one.1 < 30.0, "{one:?}");
+        assert!(c.len() >= 8);
+    }
+
+    #[test]
     fn the_builtin_table_is_the_itu_list_and_the_hf_senders() {
         let s = Stations::builtin();
-        assert_eq!(s.len(), 273);
+        assert_eq!(s.len(), 275);
         assert!(
             s.all()
                 .iter()
@@ -589,10 +903,14 @@ mod tests {
 
     #[test]
     fn a_far_station_whose_letter_is_read_is_refused_when_the_text_is_elsewhere() {
-        let s = Stations::builtin();
-        // the log of 2026-12-04: FA65 at 00:50, the letter F is only the
-        // Azores' in the list; the text is about the Baltic
+        let mut s = Stations::builtin();
+        // the log of 2026-12-04: FA65 at 00:50; without Tallinn's F (0.5.20)
+        // the letter is only the far ones'; the text is about the Baltic
+        let all = s.clone();
+        s.list.retain(|x| x.name != "Tallinn");
         let t = "030900 UTC DEC\nLATVIAN NAV WARN 029/26\nCENTRAL BALTIC\nLIEPAJA NORTHWARDS.\nFIRING EXERCISE\nIN M2 AREA WITH A RADIUS OF 9 NM FROM CANTER PSN 56-43.00N 020-53.00E\n";
+        let v = ask(&all, 518.0, Some('F'), at(0.0, 50.8), t, Some(RX));
+        assert_eq!(name(&v).as_deref(), Some("Tallinn"));
         let v = ask(&s, 518.0, Some('F'), at(0.0, 50.8), t, Some(RX));
         assert!(v.station.is_none(), "{:?}", name(&v));
         let a = v.about.unwrap();
@@ -678,7 +996,7 @@ mod tests {
 
     #[test]
     fn the_users_file_adds_and_replaces_stations() {
-        let dir = std::env::temp_dir().join(format!("shellsdr-navtex-st-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dsqrust-navtex-st-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("stations")).unwrap();
         std::fs::write(
@@ -689,7 +1007,7 @@ mod tests {
         let (s, notes) = Stations::load(&dir);
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("line 5"));
-        assert_eq!(s.len(), 274, "one added, two replaced");
+        assert_eq!(s.len(), 275, "one added, two replaced");
         let v = ask(&s, 518.0, Some('U'), at(3.0, 21.0), "", Some(VILNIUS));
         let t = v.station.unwrap();
         assert!(t.user && (t.lat - 59.45).abs() < 1e-9);
@@ -700,5 +1018,88 @@ mod tests {
         let v = ask(&s, 518.0, Some('F'), at(4.0, 56.3), txt, Some(RX));
         assert_eq!(name(&v).as_deref(), Some("Tallinn"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sender_named_in_the_text_is_found_however_misread() {
+        let s = Stations::builtin();
+        let f = |t: &str| s.sender(t).map(|x| x.1);
+        assert_eq!(
+            f("220040 UTC DEC 26\nMONDOLFO RADIO\nINFORMAZIONE").as_deref(),
+            Some("Mondolfo")
+        );
+        assert_eq!(f("X\nVNNDOLFO RADIO\n").as_deref(), Some("Mondolfo"));
+        assert_eq!(
+            f("12163* UTCUDEC 26\nIIMNOS RZDIO\n").as_deref(),
+            Some("Limnos")
+        );
+        assert_eq!(
+            f("STATHMOS KERKYRA AR.MIN 210/26").as_deref(),
+            Some("Kerkyra")
+        );
+        assert_eq!(
+            f("COASTAL WARNING ARKHANGELSK 99").as_deref(),
+            Some("Arkhangelsk")
+        );
+        assert_eq!(f("UKRAICE COASTAL WARNING 57").as_deref(), Some("Odessa"));
+        assert_eq!(f("SPLIT RADIN\n").as_deref(), Some("Split (Hvar Is)"));
+        // an issuer is not the sender; RADIO alone names nothing
+        assert_eq!(f("ESTONIAN NAV WARN 188/26\nGULF OF FINLAND"), None);
+        assert_eq!(f("ARKHANGELSK RADIO GALE"), Some("Arkhangelsk".into()));
+        assert_eq!(f("NOV RADIO"), None);
+        // past the first lines it is not looked for
+        assert_eq!(f("A\nB\nC\nD\nE\nF\nMONDOLFO RADIO"), None);
+    }
+
+    #[test]
+    fn a_named_sender_wins_over_the_letter_and_the_frequency() {
+        let s = Stations::builtin();
+        // the user's EA65: heard on "518", Mondolfo's E is on 490
+        let t =
+            "220040 UTC DEC 26\nMONDOLFO RADIO\nINFORMAZIONE AL TRAFFICO\nBOCCHE DI PORTO LIDO\n";
+        let v = ask(&s, 518.0, Some('E'), at(0.0, 46.0), t, Some(RX));
+        assert_eq!(name(&v).as_deref(), Some("Mondolfo"));
+        assert_eq!(v.how, How::Name);
+        assert_eq!(v.station.unwrap().khz, 490.0);
+        assert!(!v.sure, "not remembered for 518 E");
+        assert!(v.why.contains("490"), "{}", v.why);
+        // and the place is Venice's Porto, not Portugal's
+        assert_eq!(
+            v.about.as_ref().and_then(|a| a.name.as_deref()),
+            Some("BOCCHE DI PORTO")
+        );
+        // Limnos under a misread K
+        let t = "12163* UTCUDEC 26\nIIMNOS RZDIO\nNJVWALO 2\"0/26\n";
+        let v = ask(&s, 518.0, Some('K'), at(21.0, 52.0), t, Some(RX));
+        assert_eq!(name(&v).as_deref(), Some("Limnos"));
+        assert_eq!(v.letter, Some('L'));
+    }
+
+    #[test]
+    fn split_and_tallinn_send_in_the_f_slot() {
+        let s = Stations::builtin();
+        let t = "180051 UTC DEC 26\nSPLIT RADIO\nNAVTEX NR 13\n";
+        let v = ask(&s, 490.0, Some('F'), at(0.0, 51.0), t, Some(RX));
+        assert_eq!(name(&v).as_deref(), Some("Split (Hvar Is)"));
+        assert_eq!(v.how, How::Letter);
+        for t in [
+            "031433 UTC DEC\nSWEDISH NAV WARN 218/26\nNORTHERN BALTIC. NYNASHAMN.\n",
+            "251039 UTC NOV\nPETERSBURG NAV WARN 236/26\nEASTERN GULF OF FINLAND\n",
+            "LITHUANIAN NAV WARN 58/26\nBALTIC SEA\n",
+            "051528 UTC DEC\nBALTIC SEA MET WARNINGS\nNEAR GALE WARNING\nCENTRAL BALTIC\n",
+        ] {
+            let v = ask(&s, 518.0, Some('F'), at(4.0, 52.0), t, Some(RX));
+            assert_eq!(name(&v).as_deref(), Some("Tallinn"), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_station_far_from_what_the_text_is_about_is_not_taken() {
+        // Antalya's F is the only other F: the Baltic is not its waters
+        let mut s = Stations::builtin();
+        s.list.retain(|x| x.name != "Tallinn");
+        let t = "051528 UTC DEC\nBALTIC SEA MET WARNINGS\nNEAR GALE WARNING\nCENTRAL BALTIC\n";
+        let v = ask(&s, 518.0, Some('F'), at(4.0, 52.0), t, Some(RX));
+        assert_eq!(name(&v), None, "{}", v.why);
     }
 }

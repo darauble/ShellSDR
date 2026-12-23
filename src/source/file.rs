@@ -41,7 +41,8 @@ pub struct FileMeta {
     pub sample_rate: u32,
     /// Number of I/Q frames in the file.
     pub frames: u64,
-    /// Center frequency (Hz) from ICMT or the file name; None if unknown.
+    /// Center frequency (Hz) from ICMT, SDR#'s `auxi` chunk or the file
+    /// name (passing over the sample rate); None if unknown.
     pub center_hz: Option<u64>,
     pub format: SampleFormat,
     /// A minimized baseband (spec 13.6) remembers how its VFO was tuned, so
@@ -86,8 +87,16 @@ impl FileMeta {
 /// `Hz`, `kHz` or `MHz` in any case (SDR++'s `…_8902500Hz.wav`,
 /// `8902.5kHz`, `8.9025MHz`), in Hz.
 pub fn center_from_name(name: &str) -> Option<u64> {
+    center_from_name_except(name, None)
+}
+
+/// As [`center_from_name`], passing over a number equal to `skip` (the
+/// sample rate, which some programs also write as `…_2048000Hz_…`) for the
+/// next one (0.6.14-b).
+pub fn center_from_name_except(name: &str, skip: Option<u64>) -> Option<u64> {
     let b = name.as_bytes();
     let mut i = 0;
+    let mut first = None;
     while i < b.len() {
         if !b[i].is_ascii_digit() || (i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b'.')) {
             i += 1;
@@ -113,10 +122,17 @@ pub fn center_from_name(name: &str) -> Option<u64> {
         } else {
             continue;
         };
-        let v: f64 = name[start..i].parse().ok()?;
-        return Some((v * mult).round() as u64);
+        let Ok(v) = name[start..i].parse::<f64>() else {
+            continue;
+        };
+        let hz = (v * mult).round() as u64;
+        if Some(hz) != skip {
+            return Some(hz);
+        }
+        first.get_or_insert(hz);
     }
-    None
+    // only the sample rate: it may be the center after all
+    first
 }
 
 /// Validate a parsed WAV as a playable I/Q file and describe it. `name` is
@@ -127,6 +143,13 @@ pub fn describe(info: &WavInfo, name: &str) -> Result<FileMeta, String> {
             "not an I/Q file: {} channel(s), need 2",
             info.channels
         ));
+    }
+    // A ShellSDR recording says what it holds: a stereo audio recording
+    // (WFM, 0.6.6-b) has two channels too, but is not I/Q.
+    if let Some(t) = info.get("rec_type").map(str::trim)
+        && t != "baseband"
+    {
+        return Err(format!("not an I/Q file: a {t} recording (rec_type={t})"));
     }
     if info.sample_rate == 0 {
         return Err("sample rate is 0".to_string());
@@ -143,7 +166,8 @@ pub fn describe(info: &WavInfo, name: &str) -> Result<FileMeta, String> {
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|v| *v >= 0.0)
         .map(|v| v.round() as u64)
-        .or_else(|| center_from_name(name));
+        .or(info.auxi_center_hz)
+        .or_else(|| center_from_name_except(name, Some(u64::from(info.sample_rate))));
     Ok(FileMeta {
         sample_rate: info.sample_rate,
         frames: info.data_bytes / format.frame_bytes(),
@@ -351,6 +375,57 @@ mod tests {
     }
 
     #[test]
+    fn the_sample_rate_in_a_name_is_passed_over() {
+        let n = "bayern_2048000Hz_222064000Hz.wav";
+        assert_eq!(center_from_name(n), Some(2_048_000));
+        assert_eq!(
+            center_from_name_except(n, Some(2_048_000)),
+            Some(222_064_000)
+        );
+        // only the rate there: taken, it may be the center after all
+        assert_eq!(
+            center_from_name_except("x_2048000Hz.wav", Some(2_048_000)),
+            Some(2_048_000)
+        );
+    }
+
+    /// SDR#'s `auxi` chunk (two SYSTEMTIMEs, then the center) before the
+    /// data, no ICMT, no frequency in the name.
+    #[test]
+    fn the_center_comes_from_sdrsharps_auxi_chunk() {
+        let mut b = Vec::new();
+        let fmt = |b: &mut Vec<u8>| {
+            b.extend(b"fmt ");
+            b.extend(16u32.to_le_bytes());
+            b.extend(1u16.to_le_bytes());
+            b.extend(2u16.to_le_bytes());
+            b.extend(2_048_000u32.to_le_bytes());
+            b.extend((2_048_000u32 * 4).to_le_bytes());
+            b.extend(4u16.to_le_bytes());
+            b.extend(16u16.to_le_bytes());
+        };
+        b.extend(b"RIFF");
+        b.extend(0u32.to_le_bytes());
+        b.extend(b"WAVE");
+        fmt(&mut b);
+        b.extend(b"auxi");
+        b.extend(164u32.to_le_bytes());
+        let mut aux = vec![0u8; 164];
+        aux[32..36].copy_from_slice(&225_648_000u32.to_le_bytes());
+        b.extend(&aux);
+        b.extend(b"data");
+        b.extend(8u32.to_le_bytes());
+        b.extend([0u8; 8]);
+        let len = (b.len() - 8) as u32;
+        b[4..8].copy_from_slice(&len.to_le_bytes());
+        let info = read_info(Cursor::new(b)).unwrap();
+        assert_eq!(info.auxi_center_hz, Some(225_648_000));
+        let m = describe(&info, "dab.2021-12-16T14_26_44_664.wav").unwrap();
+        assert_eq!(m.center_hz, Some(225_648_000));
+        assert_eq!(m.frames, 2);
+    }
+
+    #[test]
     fn icmt_center_wins_over_the_name() {
         let mut c = i16_file(
             &[(0.0, 0.0)],
@@ -362,6 +437,19 @@ mod tests {
         assert_eq!(m.sample_rate, 250_000);
         assert_eq!(m.frames, 1);
         assert_eq!(m.format, SampleFormat::I16);
+    }
+
+    #[test]
+    fn a_stereo_audio_recording_is_not_taken_for_iq() {
+        let mut w = WavWriter::new(Cursor::new(Vec::new()), 2, 48_000).unwrap();
+        w.write_f32(&[0.0; 8]).unwrap();
+        let mut c = w
+            .finish("rec_type=audio\ncenter_freq=100000000\nchannels=2")
+            .unwrap();
+        c.set_position(0);
+        let info = read_info(&mut c).unwrap();
+        let e = describe(&info, "LRT.wav").unwrap_err();
+        assert!(e.contains("audio recording"), "{e}");
     }
 
     #[test]

@@ -29,6 +29,9 @@ pub const DEFAULT_LIST: &str = "Default";
 pub struct ScheduleList {
     pub name: String,
     pub jobs: Vec<Job>,
+    /// Its groups of jobs (0.6.5-b, spec 64). Older files lack them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<super::group::Group>,
 }
 
 /// The persisted schedule (0.3.0): the switches, the lists, and which list
@@ -58,7 +61,7 @@ impl Default for ScheduleDoc {
             active: DEFAULT_LIST.to_string(),
             lists: vec![ScheduleList {
                 name: DEFAULT_LIST.to_string(),
-                jobs: Vec::new(),
+                ..ScheduleList::default()
             }],
         }
     }
@@ -113,7 +116,10 @@ impl ScheduleDoc {
             .iter()
             .flat_map(|l| &l.jobs)
             .any(Job::needs_multi_vfo);
-        doc.min_version = Some(if multi {
+        let groups = doc.lists.iter().any(|l| !l.groups.is_empty());
+        doc.min_version = Some(if groups {
+            crate::version::GROUPS_MIN_VERSION.to_string()
+        } else if multi {
             crate::version::MULTI_VFO_MIN_VERSION.to_string()
         } else {
             SCHEDULE_MIN_VERSION.to_string()
@@ -537,6 +543,44 @@ mod tests {
         let l = load(&v3, Some(&dir.join("p.schedule.v2.json")), Some(&legacy));
         assert_eq!(l.doc.lists[0].jobs[0].id, 2);
         assert!(v3.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_schedule_with_a_group_needs_0_6_5_and_reads_back() {
+        let dir = std::env::temp_dir().join(format!("shellsdr-sched-g-{}", std::process::id()));
+        let path = dir.join("g.schedule.v3.json");
+        let g = crate::schedule::group::Group {
+            id: 7,
+            name: "NAVTEX".into(),
+            after: crate::schedule::job::After::Job(3),
+            ..Default::default()
+        };
+        let mut j = Job {
+            id: 3,
+            ..Job::default()
+        };
+        g.mirror(&mut j);
+        let mut doc = ScheduleDoc::with_jobs(vec![
+            j,
+            Job {
+                id: 4,
+                ..Job::default()
+            },
+        ]);
+        doc.lists[0].groups.push(g);
+        doc.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"min_version\": \"0.6.5\""), "{text}");
+        let back = load(&path, None, None);
+        assert!(!back.read_only);
+        assert_eq!(back.doc.lists[0].groups, doc.lists[0].groups);
+        assert_eq!(back.doc.lists[0].jobs[0].group, Some(7));
+        assert_eq!(back.doc.lists[0].jobs[1].group, None);
+        // An ungrouped job writes no "group"; a list without groups none.
+        let plain = ScheduleDoc::with_jobs(vec![Job::default()]);
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("group"), "{json}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

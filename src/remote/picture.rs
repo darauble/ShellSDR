@@ -20,6 +20,8 @@ pub const SLOT_FAX: u8 = 0;
 pub const SLOT_MFSK: u8 = 1;
 /// The MFSK (digital) view's waterfall.
 pub const SLOT_DIGITAL_WATERFALL: u8 = 2;
+/// A plugin view's picture tab (0.6.3-b).
+pub const SLOT_PLUGIN: u8 = 3;
 
 /// The most pixels a picture is sent or painted with (a picture larger is
 /// scaled down first).

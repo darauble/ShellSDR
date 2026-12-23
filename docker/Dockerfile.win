@@ -3,7 +3,7 @@
 # the Xiph source (checked against its published SHA-256), and packs the NSIS installer and
 # the portable zip. Nothing here runs Windows code.
 FROM ubuntu:24.04
-ARG RUST_VERSION=1.99.0
+ARG RUST_VERSION=1.100.1
 ARG OPUS_VERSION=1.5.2
 ARG OPUS_SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
 ENV DEBIAN_FRONTEND=noninteractive \

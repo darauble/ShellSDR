@@ -31,6 +31,11 @@ pub struct VfoSlots {
     pub rtty: Option<crate::rtty::session::Session>,
     pub rtty_ui: crate::rtty_app::RttyUi,
     pub drm: crate::drm::DrmLog,
+    pub rds: crate::rds::log::RdsStore,
+    pub rds_ui: crate::rds_app::RdsUi,
+    pub rds_rec: Option<crate::rds_app::RdsRec>,
+    pub fm_scan: Option<crate::fm_scan_app::FmScan>,
+    pub fm_found: Option<crate::fm_scan_app::ScanResult>,
     pub rec_view: Option<RecView>,
     pub rec_error: Option<String>,
     /// The Voice view's list of this session's recordings.
@@ -114,6 +119,11 @@ impl AppState {
             rtty: self.rtty.take(),
             rtty_ui: std::mem::take(&mut self.rtty_ui),
             drm: std::mem::take(&mut self.drm),
+            rds: std::mem::take(&mut self.rds),
+            rds_ui: std::mem::take(&mut self.rds_ui),
+            rds_rec: self.rds_rec.take(),
+            fm_scan: self.fm_scan.take(),
+            fm_found: self.fm_found.take(),
             rec_view: self.rec_view.take(),
             rec_error: self.rec_error.take(),
             rec_history: std::mem::take(&mut self.rec_history),
@@ -136,6 +146,11 @@ impl AppState {
         self.rtty = s.rtty;
         self.rtty_ui = s.rtty_ui;
         self.drm = s.drm;
+        self.rds = s.rds;
+        self.rds_ui = s.rds_ui;
+        self.rds_rec = s.rds_rec;
+        self.fm_scan = s.fm_scan;
+        self.fm_found = s.fm_found;
         self.rec_view = s.rec_view;
         self.rec_error = s.rec_error;
         self.rec_history = s.rec_history;
@@ -173,6 +188,24 @@ impl AppState {
     /// Run `f` as if VFO `i` were the active VFO: its index is the active
     /// one and its slots are in place; afterwards everything is as it was
     /// (the focus and the Work Area stop too).
+    /// The RDS station name and song of VFO `i` (0.6.7-b), when it hears
+    /// one: from its slots, parked or not.
+    pub fn rds_of(&self, i: usize) -> Option<(String, Option<(String, String)>)> {
+        let v = self.radio.vfos().get(i)?;
+        let store = if i == self.radio.active_index() {
+            &self.rds
+        } else {
+            &self.parked.by_name.get(&v.name)?.rds
+        };
+        let info = store.now.as_ref()?;
+        info.pi?;
+        let name = store
+            .log(v.frequency_hz)
+            .and_then(|l| l.station_name())
+            .unwrap_or_else(|| info.ps.trim().to_string());
+        Some((name, info.song.clone()))
+    }
+
     pub fn with_vfo<R>(&mut self, i: usize, f: impl FnOnce(&mut Self) -> R) -> R {
         self.sync_slots();
         let a = self.radio.active_index();
@@ -279,6 +312,8 @@ impl AppState {
                             time: at,
                             mode: &mode,
                             vfo_name: &v.name,
+                            ps: "",
+                            pi: "",
                         },
                     );
                     (whole, name)

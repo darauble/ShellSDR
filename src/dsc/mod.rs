@@ -10,6 +10,7 @@ pub mod domain;
 pub mod enrich;
 pub mod entries;
 pub mod geo;
+pub mod itu;
 pub mod lookup;
 pub mod message;
 pub mod notify;

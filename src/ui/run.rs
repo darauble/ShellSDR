@@ -64,6 +64,9 @@ pub enum Action {
     AltDown,
     /// `A`: arrange the left-panel modules (spec 55).
     Arrange,
+    /// Ctrl+1..9 (Alt+1..9 where the terminal cannot tell Ctrl+digit):
+    /// focus that place from the top, a module or a VFO (spec 68).
+    JumpModule(u8),
     /// Zero digits to the right (Radio: while editing frequency).
     ZeroRight,
     /// ENTER: enter/leave edit mode (and commit frequency on leave).
@@ -109,6 +112,11 @@ pub fn translate_key(key: KeyEvent) -> Option<Action> {
         (KeyCode::BackTab, _) => Some(Action::Nav(NavKey::BackTab)),
         (KeyCode::Char('+'), _) => Some(Action::Nav(NavKey::Expand)),
         (KeyCode::Char('-'), _) => Some(Action::Nav(NavKey::Collapse)),
+        // Ctrl+2 sends NUL in a terminal without the kitty protocol (VTE:
+        // GNOME Terminal, Terminator...), read as Ctrl+Space
+        (KeyCode::Char(' '), m) if m.contains(KeyModifiers::CONTROL) && !keys_enhanced() => {
+            Some(Action::JumpModule(2))
+        }
         (KeyCode::Char(' '), _) => Some(Action::ToggleRun),
         (KeyCode::Char('c'), m) if !m.contains(KeyModifiers::CONTROL) => {
             Some(Action::ToggleTuneMode)
@@ -130,6 +138,12 @@ pub fn translate_key(key: KeyEvent) -> Option<Action> {
         (KeyCode::PageUp, _) => Some(Action::PageUp),
         (KeyCode::PageDown, _) => Some(Action::PageDown),
         (KeyCode::Char('z'), _) => Some(Action::ZeroRight),
+        (KeyCode::Char(c), m)
+            if m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                && module_digit(c).is_some() =>
+        {
+            module_digit(c).map(Action::JumpModule)
+        }
         (KeyCode::Char(d @ '0'..='9'), _) => Some(Action::TypeDigit(d as u8 - b'0')),
         (KeyCode::Left, m) if m.contains(KeyModifiers::SHIFT) => Some(Action::ShiftLeft),
         (KeyCode::Right, m) if m.contains(KeyModifiers::SHIFT) => Some(Action::ShiftRight),
@@ -159,6 +173,68 @@ pub fn translate_key(key: KeyEvent) -> Option<Action> {
         }
         _ => None,
     }
+}
+
+/// The module number of a digit key with Ctrl or Alt (spec 68): `1`..`9`,
+/// and the Lithuanian layout's number row (`ą č ę ė į š ų ū`), which the
+/// kitty keyboard protocol reports as the key's own character.
+fn module_digit(c: char) -> Option<u8> {
+    match c {
+        '1'..='9' => Some(c as u8 - b'0'),
+        _ => "ąčęėįšųū".chars().position(|x| x == c).map(|i| i as u8 + 1),
+    }
+}
+
+/// Whether the terminal reports every key as an escape code (the kitty
+/// keyboard protocol, spec 68): Ctrl+digit is then a key of its own, and
+/// Ctrl pressed and released alone comes as an event.
+static KEYS_ENHANCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// See [`KEYS_ENHANCED`].
+pub fn keys_enhanced() -> bool {
+    KEYS_ENHANCED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Ask the terminal for the kitty keyboard protocol, where it has it:
+/// all keys as escape codes (Ctrl alone is reported), the shifted key
+/// with Shift, and press / repeat / release.
+fn enhance_keys<W: io::Write>(out: &mut W) {
+    use crossterm::event::{KeyboardEnhancementFlags as F, PushKeyboardEnhancementFlags};
+    if !matches!(
+        crossterm::terminal::supports_keyboard_enhancement(),
+        Ok(true)
+    ) {
+        return;
+    }
+    let flags = F::DISAMBIGUATE_ESCAPE_CODES
+        | F::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+        | F::REPORT_ALTERNATE_KEYS
+        | F::REPORT_EVENT_TYPES;
+    if execute!(out, PushKeyboardEnhancementFlags(flags)).is_ok() {
+        KEYS_ENHANCED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A key as the legacy terminal would have given it. The kitty protocol
+/// reports the key, not the text: with Caps Lock on a letter comes in its
+/// own case (Shift already gives the shifted key), so the case is turned.
+pub fn normalize_key(mut key: KeyEvent) -> KeyEvent {
+    use crossterm::event::KeyEventState;
+    if key.state.contains(KeyEventState::CAPS_LOCK)
+        && !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        && let KeyCode::Char(c) = key.code
+        && c.is_alphabetic()
+    {
+        let turned = if c.is_lowercase() {
+            c.to_uppercase().next()
+        } else {
+            c.to_lowercase().next()
+        };
+        key.code = KeyCode::Char(turned.unwrap_or(c));
+    }
+    key
 }
 
 /// Translate a key while a text field captures the keyboard
@@ -269,6 +345,15 @@ fn apply_file_browser(state: &mut AppState, action: Action) {
 /// Keys for an open text prompt.
 fn apply_prompt(state: &mut AppState, action: Action) {
     let Some(p) = &mut state.prompt else { return };
+    // `?` and the help frame (0.6.15-b): Esc closes the help first
+    match action {
+        Action::Char('?') if p.toggle_help() => return,
+        Action::Escape if p.show_help => {
+            p.show_help = false;
+            return;
+        }
+        _ => {}
+    }
     let t = &mut p.input;
     match action {
         Action::Char(c) => {
@@ -418,6 +503,68 @@ fn apply_sched_editor(state: &mut AppState, action: Action) {
         _ => O::Open,
     };
     state.sched_editor_outcome(outcome);
+}
+
+/// Keys for an open group editor (modal, spec 64).
+fn apply_group_editor(state: &mut AppState, action: Action) {
+    use crate::schedule::group_editor::GroupOutcome as O;
+    let Some(ed) = &mut state.sched_group_editor else {
+        return;
+    };
+    let outcome = match action {
+        Action::Up => {
+            ed.up();
+            O::Open
+        }
+        Action::Down => {
+            ed.down();
+            O::Open
+        }
+        Action::Left => {
+            ed.horizontal(-1);
+            O::Open
+        }
+        Action::Right => {
+            ed.horizontal(1);
+            O::Open
+        }
+        Action::Nav(NavKey::Tab) => {
+            ed.tab(true);
+            O::Open
+        }
+        Action::Nav(NavKey::BackTab) => {
+            ed.tab(false);
+            O::Open
+        }
+        Action::Enter => ed.enter(),
+        Action::Escape => ed.escape(),
+        Action::Char(c) => {
+            ed.type_char(c);
+            O::Open
+        }
+        Action::TypeDigit(d) => {
+            ed.type_char(char::from(b'0' + d));
+            O::Open
+        }
+        Action::Backspace => {
+            ed.backspace();
+            O::Open
+        }
+        Action::Delete => {
+            ed.delete();
+            O::Open
+        }
+        Action::Home => {
+            ed.home();
+            O::Open
+        }
+        Action::End => {
+            ed.end_key();
+            O::Open
+        }
+        _ => O::Open,
+    };
+    state.sched_group_outcome(outcome);
 }
 
 /// Keys for the focused Schedule module.
@@ -642,6 +789,7 @@ fn work_area_letter(state: &AppState, key: KeyEvent) -> Option<char> {
     let menu_open = state.dsc_ui.menu.is_some()
         || state.hfdl_ui.menu.is_some()
         || state.ale_ui.menu.is_some()
+        || state.plugin_menu_open()
         || state.navtex_ui.menu.is_some()
         || state.fax_ui.menu.is_some()
         || state.digital_ui.menu.is_some()
@@ -670,6 +818,8 @@ fn offer_letter(state: &mut AppState, c: char) -> bool {
         || (state.dsc_view_shown() && state.dsc_key(a))
         || (state.hfdl_view_shown() && state.hfdl_key(a))
         || (state.ale_view_shown() && state.ale_key(a))
+        || (state.wsjt_view_shown() && state.wsjt_key(a))
+        || (state.plugin_view_shown() && state.plugin_key(a))
         || (state.navtex_view_shown() && state.navtex_key(a))
         || (state.fax_view_shown() && state.fax_key(a))
         || (state.digital_view_shown() && state.digital_key(a))
@@ -702,8 +852,14 @@ fn apply_action_inner(state: &mut AppState, action: Action) {
         && state.file_browser.is_none()
         && state.bm_editor.is_none()
         && state.sched_editor.is_none()
+        && state.sched_group_editor.is_none()
         && !state.page_shown();
     if voice_keys && state.voice_key(action) {
+        return;
+    }
+    // Alt+Up / Alt+Down on the Schedule page: a job's place in its group
+    // (spec 64).
+    if matches!(action, Action::AltUp | Action::AltDown) && state.schedule_page_order(action) {
         return;
     }
     let action = match action {
@@ -717,7 +873,8 @@ fn apply_action_inner(state: &mut AppState, action: Action) {
                 && state.prompt.is_none()
                 && state.file_browser.is_none()
                 && state.bm_editor.is_none()
-                && state.sched_editor.is_none()) =>
+                && state.sched_editor.is_none()
+                && state.sched_group_editor.is_none()) =>
         {
             if action == Action::AltUp {
                 Action::Up
@@ -746,6 +903,9 @@ fn apply_action_inner(state: &mut AppState, action: Action) {
         }
         if state.sched_editor.is_some() {
             return apply_sched_editor(state, action);
+        }
+        if state.sched_group_editor.is_some() {
+            return apply_group_editor(state, action);
         }
         if state.bookmarks.is_filter_editing() {
             return apply_find(state, action);
@@ -795,6 +955,11 @@ fn apply_action_inner(state: &mut AppState, action: Action) {
         return apply_bookmarks(state, action);
     }
 
+    // F9 in the Schedule module: Run Now (spec 68.2).
+    if state.nav.focus == Focus::Schedule && action == Action::FKey(9) && !state.popup_open() {
+        return state.schedule_run_now();
+    }
+
     // The Report module's only control: [Report] (spec 20.1).
     if state.nav.focus == Focus::Report && action == Action::Enter && !state.popup_open() {
         return state.open_page(crate::ui::page::WorkOwner::Report);
@@ -832,6 +997,10 @@ fn apply_action_inner(state: &mut AppState, action: Action) {
             state.ale_menu_key(action);
             return;
         }
+        if state.plugin_menu_open() && state.plugin_view_shown() {
+            state.plugin_menu_key(action);
+            return;
+        }
         if state.navtex_ui.menu.is_some() && state.navtex_view_shown() {
             state.navtex_menu_key(action);
             return;
@@ -862,10 +1031,13 @@ fn apply_action_inner(state: &mut AppState, action: Action) {
             state.dsc_fkey(n);
             state.hfdl_fkey(n);
             state.ale_fkey(n);
+            state.wsjt_fkey(n);
+            state.plugin_fkey(n);
             state.navtex_fkey(n);
             state.fax_fkey(n);
             state.digital_fkey(n);
             state.rtty_fkey(n);
+            state.rds_fkey(n);
             return;
         }
         if state.nav.focus == Focus::WorkArea && state.dsc_view_shown() && state.dsc_key(action) {
@@ -875,6 +1047,15 @@ fn apply_action_inner(state: &mut AppState, action: Action) {
             return;
         }
         if state.nav.focus == Focus::WorkArea && state.ale_view_shown() && state.ale_key(action) {
+            return;
+        }
+        if state.nav.focus == Focus::WorkArea && state.wsjt_view_shown() && state.wsjt_key(action) {
+            return;
+        }
+        if state.nav.focus == Focus::WorkArea
+            && state.plugin_view_shown()
+            && state.plugin_key(action)
+        {
             return;
         }
         if state.nav.focus == Focus::WorkArea
@@ -920,10 +1101,11 @@ fn apply_action_inner(state: &mut AppState, action: Action) {
         Action::AltUp => state.move_focused_module(-1),
         Action::AltDown => state.move_focused_module(1),
         Action::Arrange => state.start_arrange(),
+        Action::JumpModule(n) => state.jump_to_module(n),
         Action::ToggleSpectrum => state.toggle_spectrum(),
         Action::ToggleWaterfall => state.toggle_waterfall(),
         Action::ToggleTuneMode => state.toggle_tune_mode(),
-        Action::ToggleRun => state.toggle_run(),
+        Action::ToggleRun => state.request_toggle_run(),
         Action::ToggleMute => state.toggle_mute(),
         Action::PanelWider => state.resize_left_panel(true),
         Action::PanelNarrower => state.resize_left_panel(false),
@@ -1042,6 +1224,7 @@ fn apply_action_inner(state: &mut AppState, action: Action) {
                     // Toggles flip in place.
                     SourceField::Kind => state.toggle_source_kind(),
                     SourceField::Agc => state.source_adjust(1),
+                    SourceField::AskToStop => state.source.ask_to_stop = !state.source.ask_to_stop,
                     SourceField::Gain(_) => {}
                     SourceField::FilePath
                     | SourceField::FileTransport
@@ -1171,6 +1354,7 @@ pub fn run(state: &mut AppState) -> io::Result<()> {
         MoveTo(0, 0),
         EnableClickMouseCapture
     )?;
+    enhance_keys(&mut stdout);
     // Restore the terminal even if the UI panics, so the panic message is
     // readable and the shell is not left in raw mode.
     let default_hook = std::panic::take_hook();
@@ -1195,6 +1379,9 @@ pub fn run(state: &mut AppState) -> io::Result<()> {
 /// terminals where the alternate screen is unavailable. Best effort: errors
 /// are ignored so every step is attempted.
 fn restore_terminal<W: io::Write>(out: &mut W) {
+    if KEYS_ENHANCED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        let _ = execute!(out, crossterm::event::PopKeyboardEnhancementFlags);
+    }
     let _ = execute!(
         out,
         DisableMouseCapture,
@@ -1249,6 +1436,10 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
     state.local_hhmm = crate::bookmarks::model::local_hhmm_now();
     while state.running {
         if front.gone() {
+            break;
+        }
+        // a kill, Ctrl+C or the terminal closed: quit, writing what is open
+        if crate::signals::quit_asked() {
             break;
         }
         if front.quit_requested() {
@@ -1374,6 +1565,8 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
         state.sync_dsc(wall as i64, check_disk);
         state.sync_hfdl(wall as i64, check_disk);
         state.sync_ale(wall as i64, check_disk);
+        state.sync_wsjt(wall as i64);
+        state.sync_plugins(wall as i64, check_disk);
         state.sync_navtex(wall as i64, check_disk);
         state.sync_fax(wall as i64);
         state.sync_digital(wall as i64);
@@ -1382,6 +1575,8 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
             state.follow_rtty_log(wall as i64);
         }
         state.sync_background(wall as i64);
+        state.fm_scan_tick(wall);
+        state.rds_regs_tick(wall);
         // ── Engine events: decoded data, meters, frames, counters.
         let mut failed: Option<String> = None;
         if let Some(e) = &engine {
@@ -1448,6 +1643,8 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
         if state.dsc_take_bell()
             | state.hfdl_take_bell()
             | state.ale_take_bell()
+            | state.wsjt_take_bell()
+            | state.plugin_take_bell()
             | state.navtex_take_bell()
         {
             front.bell();
@@ -1522,6 +1719,8 @@ pub fn event_loop<B: ratatui::backend::Backend, F: crate::ui::front::Front<B>>(
         } else if !want_running && let Some(e) = engine.take() {
             let data = e.stop();
             state.receive_batches(data, now_f64());
+            // what the NAVTEX and RTTY VFOs have open goes to the lists
+            state.close_open_texts();
             state.report_event(
                 crate::report::model::Level::Info,
                 crate::report::model::Category::Source,
@@ -1691,6 +1890,7 @@ fn now_f64() -> f64 {
 /// session's recordings list (shown in the Voice view).
 fn finish_recording(state: &mut AppState, session: &mut Vec<crate::record::recorder::RecHandle>) {
     use std::sync::atomic::Ordering;
+    state.rds_record_stop();
     for h in session.drain(..) {
         let st = h.stats();
         let entry = crate::app::RecView {
@@ -1942,6 +2142,7 @@ fn reconcile_vfo(
         let mut taps = RecTaps::default();
         for plan in plans {
             let path = unique_path(&dir, &plan.name, |p| p.exists());
+            let native_path = (plan.kind == RecKind::Native).then(|| path.clone());
             match start(RecorderSpec::new(
                 path,
                 plan.channels,
@@ -1949,6 +2150,10 @@ fn reconcile_vfo(
                 plan.info,
             )) {
                 Ok((sink, handle)) => {
+                    if let Some(p) = &native_path {
+                        // the RDS log beside it (0.6.7-b)
+                        state.rds_record_start(p);
+                    }
                     match plan.kind {
                         RecKind::Native => taps.native = Some(sink),
                         RecKind::Baseband => {
@@ -2273,8 +2478,9 @@ mod tests {
                 target: crate::engine::audio_target::AudioTarget::CpalDevice("Speakers".into()),
             }]);
         s.nav.focus = Focus::Radio;
-        // Navigate to Audio (after Type, Mode, Bandwidth, Snap in NFM).
-        for _ in 0..5 {
+        // Navigate to Audio (after Type, Mode, Bandwidth, Noise blanker,
+        // Noise reduction, Audio NR, Step in NFM).
+        for _ in 0..8 {
             apply_action(&mut s, Action::Down);
         }
         assert_eq!(s.radio.field(), RadioField::Audio);
@@ -2366,8 +2572,8 @@ mod tests {
         assert!(s.sched_editor.is_some() && s.popup_open());
         key(&mut s, KeyCode::Enter); // pick NAVTEX
         // In the form, letters are text: "q" does not quit. Down passes
-        // VFO, Center, at and [Fit] [Bookmark].
-        for _ in 0..5 {
+        // VFO, Center, at, [Fit] [Bookmark] and Group.
+        for _ in 0..6 {
             key(&mut s, KeyCode::Down);
         }
         assert_eq!(
@@ -2477,6 +2683,22 @@ mod tests {
         assert_eq!(s.bookmarks.selected_bookmark().unwrap().name, "Rostov");
         key(&mut s, KeyCode::Home);
         assert_eq!(s.bookmarks.selected_bookmark().unwrap().name, "Bangkok");
+    }
+
+    #[test]
+    fn question_mark_in_the_file_name_prompt_shows_the_placeholders() {
+        let mut s = AppState::default();
+        s.open_rec_prompt(crate::app::PromptTarget::RecTemplate);
+        let before = s.prompt.as_ref().unwrap().input.text().to_string();
+        apply_prompt(&mut s, Action::Char('?'));
+        let p = s.prompt.as_ref().expect("still open");
+        assert!(p.show_help);
+        assert_eq!(p.input.text(), before, "? is not typed");
+        apply_prompt(&mut s, Action::Escape);
+        let p = s.prompt.as_ref().expect("Esc closes the help only");
+        assert!(!p.show_help);
+        apply_prompt(&mut s, Action::Escape);
+        assert!(s.prompt.is_none(), "then Esc cancels");
     }
 
     #[test]
@@ -2649,8 +2871,11 @@ mod tests {
             RunState::Running,
             "the dialog does not stop anything"
         );
-        // Once stopped, q quits.
+        // Once stopped (Space asks first), q quits.
         key(&mut s, KeyCode::Char(' '));
+        key(&mut s, KeyCode::Down);
+        key(&mut s, KeyCode::Enter);
+        assert_eq!(s.run, RunState::Stopped);
         key(&mut s, KeyCode::Char('q'));
         assert!(!s.running);
     }
@@ -2681,6 +2906,68 @@ mod tests {
         s.open_file_browser();
         key(&mut s, KeyCode::Char('q'));
         assert!(s.running, "not from the file dialog");
+    }
+
+    #[test]
+    fn stopping_asks_first_unless_ask_to_stop_is_off() {
+        let mut s = AppState::default();
+        assert!(s.source.ask_to_stop, "on by default");
+        key(&mut s, KeyCode::Char(' '));
+        assert_eq!(s.run, RunState::Running, "Start does not ask");
+        // Space asks; Cancel (the first item) and Esc keep it running.
+        key(&mut s, KeyCode::Char(' '));
+        assert!(s.popup.as_ref().unwrap().title.contains("Stop"));
+        key(&mut s, KeyCode::Enter);
+        assert_eq!(s.run, RunState::Running, "Cancel");
+        key(&mut s, KeyCode::Char(' '));
+        key(&mut s, KeyCode::Esc);
+        assert_eq!(s.run, RunState::Running, "Esc");
+        // Stop confirms.
+        key(&mut s, KeyCode::Char(' '));
+        key(&mut s, KeyCode::Down);
+        key(&mut s, KeyCode::Enter);
+        assert_eq!(s.run, RunState::Stopped);
+        // Off: the next stop is at once.
+        s.source.ask_to_stop = false;
+        key(&mut s, KeyCode::Char(' '));
+        key(&mut s, KeyCode::Char(' '));
+        assert_eq!(s.run, RunState::Stopped);
+        assert!(s.popup.is_none());
+    }
+
+    #[test]
+    fn the_start_stop_control_asks_too_but_the_programs_own_stop_does_not() {
+        let mut s = AppState::default();
+        s.toggle_run();
+        s.global_field = crate::ui::global::GlobalField::StartStop;
+        s.global_enter();
+        assert!(s.popup.is_some(), "the global Start/Stop control asks");
+        assert_eq!(s.run, RunState::Running);
+        s.popup = None;
+        s.file_finished();
+        assert_eq!(
+            s.run,
+            RunState::Stopped,
+            "a file's end stops without asking"
+        );
+    }
+
+    #[test]
+    fn ask_to_stop_is_a_source_checkbox_that_is_saved() {
+        use crate::source::model::SourceField;
+        let mut s = AppState::default();
+        s.source.select_field(SourceField::AskToStop);
+        s.nav.focus = crate::ui::nav::Focus::Source;
+        key(&mut s, KeyCode::Enter);
+        assert!(!s.source.ask_to_stop);
+        let toml = crate::config::to_toml(&s.to_config()).unwrap();
+        assert!(toml.contains("ask_to_stop = false"));
+        let mut t = AppState::default();
+        t.apply_config(&crate::config::from_toml(&toml).unwrap());
+        assert!(!t.source.ask_to_stop);
+        // a file written before this setting: on
+        let old = crate::config::from_toml("volume = 0.5").unwrap();
+        assert!(old.ask_to_stop);
     }
 
     #[test]
@@ -2897,6 +3184,64 @@ mod tests {
         assert!(s.help.is_some());
         key(&mut s, KeyCode::Char('?'));
         assert!(s.help.is_none(), "? closes it again");
+    }
+
+    #[test]
+    fn ctrl_or_alt_and_a_digit_jumps_to_that_module() {
+        use crate::ui::nav::{Focus, move_module};
+        let with = |c, m| translate_key(KeyEvent::new(KeyCode::Char(c), m));
+        assert_eq!(
+            with('5', KeyModifiers::CONTROL),
+            Some(Action::JumpModule(5))
+        );
+        assert_eq!(with('3', KeyModifiers::ALT), Some(Action::JumpModule(3)));
+        // the Lithuanian number row, as the kitty protocol reports it
+        assert_eq!(
+            with('ą', KeyModifiers::CONTROL),
+            Some(Action::JumpModule(1))
+        );
+        assert_eq!(with('5', KeyModifiers::NONE), Some(Action::TypeDigit(5)));
+        assert_eq!(
+            with('0', KeyModifiers::CONTROL),
+            Some(Action::TypeDigit(0)),
+            "no module 0"
+        );
+        let mut s = AppState::default();
+        s.nav.focus = Focus::Global;
+        apply_action(&mut s, Action::JumpModule(5));
+        assert_eq!(s.nav.focus, Focus::Schedule);
+        // the order on screen, not the module
+        move_module(&mut s.nav.order, Focus::Schedule, -1);
+        apply_action(&mut s, Action::JumpModule(5));
+        assert_eq!(s.nav.focus, Focus::Stations);
+        apply_action(&mut s, Action::JumpModule(9));
+        assert_eq!(s.nav.focus, Focus::Stations, "no module 9");
+        // a popup takes the keys
+        s.nav.focus = Focus::Global;
+        apply_action(&mut s, Action::Help);
+        apply_action(&mut s, Action::JumpModule(2));
+        assert_eq!(s.nav.focus, Focus::Global);
+    }
+
+    #[test]
+    fn caps_lock_turns_the_case_of_a_kitty_protocol_letter() {
+        use crossterm::event::{KeyEventKind, KeyEventState};
+        let k = |c, m| {
+            normalize_key(KeyEvent::new_with_kind_and_state(
+                KeyCode::Char(c),
+                m,
+                KeyEventKind::Press,
+                KeyEventState::CAPS_LOCK,
+            ))
+            .code
+        };
+        assert_eq!(k('a', KeyModifiers::NONE), KeyCode::Char('A'));
+        assert_eq!(k('A', KeyModifiers::NONE), KeyCode::Char('a'), "Shift too");
+        assert_eq!(k('č', KeyModifiers::NONE), KeyCode::Char('Č'));
+        assert_eq!(k('1', KeyModifiers::NONE), KeyCode::Char('1'));
+        assert_eq!(k('a', KeyModifiers::CONTROL), KeyCode::Char('a'));
+        let plain = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        assert_eq!(normalize_key(plain), plain);
     }
 
     #[test]

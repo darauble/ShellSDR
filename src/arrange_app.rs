@@ -64,6 +64,18 @@ impl AppState {
         }
     }
 
+    /// Ctrl+`n`: focus the `n`th place from the top, folded or not (spec
+    /// 68): a module, or a VFO's block (that VFO becomes active).
+    pub fn jump_to_module(&mut self, n: u8) {
+        use crate::ui::panel::{Slot, panel_slots};
+        let slots = panel_slots(self);
+        match (n as usize).checked_sub(1).and_then(|i| slots.get(i)) {
+            Some(Slot::Module(f)) => self.nav.focus = *f,
+            Some(Slot::Vfo(i)) => self.focus_vfo(*i),
+            None => {}
+        }
+    }
+
     /// A key while arranging: the mode takes every key (`q` keeps the
     /// order and quits).
     pub fn arrange_key(&mut self, action: Action) {
@@ -75,6 +87,7 @@ impl AppState {
             Action::Down | Action::AltDown => self.move_focused_module(1),
             Action::Nav(NavKey::Tab) => self.nav.focus = o[(at + 1) % MODULES],
             Action::Nav(NavKey::BackTab) => self.nav.focus = o[(at + MODULES - 1) % MODULES],
+            Action::JumpModule(n) => self.jump_to_module(n),
             Action::Home => self.nav.focus = o[0],
             Action::End => self.nav.focus = o[MODULES - 1],
             Action::Enter | Action::Arrange => self.arrange_keep(),

@@ -3,6 +3,10 @@
 //! day's pictures and recordings.
 
 use super::model::{Category, Clock, Counters, Event, Level, Period, keys};
+use super::seen::{News, SeenKind, some_of};
+
+/// Names listed per kind in the new and gone lines.
+const NEWS_NAMES: usize = 50;
 
 fn hms(secs: u64) -> String {
     format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
@@ -31,8 +35,16 @@ fn link(path: &str) -> String {
     format!("<{path}>")
 }
 
-/// The Markdown of `day` (its counters `p` and its log `events`).
-pub fn day_report(profile: &str, day: &str, p: &Period, events: &[Event], clock: &Clock) -> String {
+/// The Markdown of `day` (its counters `p`, its log `events` and its
+/// newcomers and regulars gone, `news`).
+pub fn day_report(
+    profile: &str,
+    day: &str,
+    p: &Period,
+    events: &[Event],
+    news: &[(SeenKind, News)],
+    clock: &Clock,
+) -> String {
     let g = |k: &str| p.get(k);
     let gf = |k: &str| p.get(&format!("{}{k}", keys::FILE));
     let zone = if clock.local { "local time" } else { "UTC" };
@@ -101,6 +113,27 @@ pub fn day_report(profile: &str, day: &str, p: &Period, events: &[Event], clock:
         let ch = p.max_of(keys::ALE_CHANNELS).unwrap_or(0);
         md += &format!("| ALE stations heard | {n} (on {ch} channels) | |\n");
     }
+    if g(keys::WSJT_DECODES) + gf(keys::WSJT_DECODES) > 0 {
+        md += &format!(
+            "| WSJT decodes ({}; balloon fixes {}; slots dropped {}) | {} | {} |\n",
+            keys::wsjt_modes_text(g),
+            g(keys::WSJT_FIXES),
+            g(keys::WSJT_DROPPED),
+            g(keys::WSJT_DECODES),
+            gf(keys::WSJT_DECODES)
+        );
+    }
+    if let Some(n) = p.max_of(keys::WSJT_STATIONS) {
+        let b = p.max_of(keys::WSJT_BALLOONS).unwrap_or(0);
+        md += &format!("| WSJT calls heard | {n} ({b} balloons) | |\n");
+    }
+    for (name, live, file) in p.plugin_counters() {
+        let (id, counter) = name.split_once('.').unwrap_or((&name, ""));
+        md += &format!(
+            "| {} {counter} (plugin) | {live} | {file} |\n",
+            id.to_uppercase()
+        );
+    }
     md += &format!(
         "| FAX pictures | {} | {} |\n",
         g(keys::FAX_PICTURES),
@@ -159,6 +192,29 @@ pub fn day_report(profile: &str, day: &str, p: &Period, events: &[Event], clock:
                 out.join(", "),
                 noise(c).map_or(String::new(), |n| format!("{n:.0} dB"))
             );
+        }
+        md += "\n";
+    }
+
+    if !news.is_empty() {
+        md += "## New and gone\n\n";
+        for (kind, n) in news {
+            if !n.new.is_empty() {
+                md += &format!(
+                    "- New {}: {} ({})\n",
+                    kind.label(),
+                    n.new.len(),
+                    some_of(&n.new, NEWS_NAMES)
+                );
+            }
+            if !n.gone.is_empty() {
+                md += &format!(
+                    "- Regular {} gone quiet: {} ({})\n",
+                    kind.label(),
+                    n.gone.len(),
+                    some_of(&n.gone, NEWS_NAMES)
+                );
+            }
         }
         md += "\n";
     }
@@ -275,8 +331,16 @@ mod tests {
             "2026-11-24",
             d.day("2026-11-24").unwrap(),
             &events,
+            &[(
+                SeenKind::WsjtStation,
+                News {
+                    new: vec!["DL1ABC".into(), "LY2BOS".into()],
+                    gone: vec!["SP9XYZ".into()],
+                },
+            )],
             &clock,
         );
+        assert!(md.contains("## New and gone\n\n- New WSJT calls: 2 (DL1ABC, LY2BOS)\n- Regular WSJT calls gone quiet: 1 (SP9XYZ)\n"), "{md}");
         assert!(md.starts_with("# ShellSDR report 2026-11-24\n"));
         assert!(md.contains("| DSC messages (distress 2, urgency 0) | 412 | 0 |"));
         assert!(md.contains("| HFDL messages (emergency 1, caution 0) | 120 | 0 |"));

@@ -29,6 +29,8 @@ pub enum DscCmd {
     Urgency,
     Notify,
     ReloadStations,
+    /// Look up the heard coast stations on the ITU's MARS (SPECIFICATION.md 69).
+    ItuUpdate,
     Ack,
     About,
     /// The Regulars tab and its order, filter and period (SPECIFICATION.md 61).
@@ -99,6 +101,7 @@ pub const MENUS: [(&str, &[MenuItem]); 4] = [
             item("Alert on urgency", "", DscCmd::Urgency),
             item("Desktop notifications", "", DscCmd::Notify),
             item("Reload stations", "", DscCmd::ReloadStations),
+            item("Update stations from ITU", "", DscCmd::ItuUpdate),
             item("Acknowledge alert", "a", DscCmd::Ack),
         ],
     ),
@@ -522,6 +525,7 @@ impl AppState {
                 );
             }
             DscCmd::ReloadStations => svc.reload_stations(),
+            DscCmd::ItuUpdate => svc.start_itu_update(self.now_secs as i64),
             DscCmd::Ack => svc.acknowledge_alert(),
             DscCmd::About => self.show_notice(about_text()),
         }
@@ -1001,6 +1005,33 @@ mod tests {
         s.dsc_fkey(9);
         s.dsc_menu_key(Action::Escape);
         assert_eq!(s.dsc_ui.menu, None);
+    }
+
+    #[test]
+    fn tools_update_stations_from_itu_starts_the_update() {
+        let (mut s, _t) = dsc_state("itu");
+        let tools = MENUS.iter().find(|m| m.0 == "Tools").unwrap().1;
+        let i = tools
+            .iter()
+            .position(|it| it.cmd == DscCmd::ItuUpdate)
+            .expect("in the Tools menu");
+        assert_eq!(tools[i].label, "Update stations from ITU");
+        assert_eq!(tools[i - 1].cmd, DscCmd::ReloadStations);
+        // No day files in the folder: it is done at once, and says so.
+        s.dsc_command(DscCmd::ItuUpdate);
+        let svc = s.dsc.as_mut().unwrap();
+        let t0 = std::time::Instant::now();
+        while svc.itu_running() && t0.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            svc.tick(0);
+        }
+        let notices: Vec<String> = std::iter::from_fn(|| svc.take_notice()).collect();
+        assert!(
+            notices
+                .iter()
+                .any(|n| n == "ITU update: no coast station heard that is not looked up yet"),
+            "{notices:?}"
+        );
     }
 
     #[test]

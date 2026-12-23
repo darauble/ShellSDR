@@ -6,6 +6,10 @@
 //! role, a switched-off job `dim`, others `text`. The `●` mark is the job in
 //! effect: recording (`accent`), or the Tune only job or "Then" target the
 //! radio was last set to and still is on (`text`, 0.4.11).
+//!
+//! Groups (0.6.5-b, spec 64): a group row has ▶ (folded) / ▼ (open), its
+//! time, the kinds of its jobs and its name; its jobs are drawn indented
+//! under it, without a time of their own.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -16,7 +20,8 @@ use ratatui::widgets::{Block, Borders, Clear, Widget};
 use crate::app::AppState;
 use crate::bookmarks::editor::EditorButton;
 use crate::schedule::editor::{SchedEditorField, ScheduleEditor};
-use crate::schedule::module::{JOB_ROWS, SchedField};
+use crate::schedule::group_editor::{GroupEditor, GroupField, JobButton, JobTool};
+use crate::schedule::module::{JOB_ROWS, SchedField, SchedRow};
 use crate::schedule::planner::JobState;
 use crate::ui::mouse::{HitMap, HitTarget};
 use crate::ui::render::{Tagged, record_spans, untag};
@@ -95,21 +100,38 @@ pub fn render_schedule_contents(
 
     // Job rows (windowed).
     let jobs = m.jobs();
-    if jobs.is_empty() {
+    let all_rows = m.rows();
+    if all_rows.is_empty() {
         rows.push(vec![(
             Span::styled("(no jobs: [Manager], F2 Add)", theme.dim_style()),
             None,
         )]);
     }
     let inp = state.sched_inputs();
-    for (pos, (i, job)) in jobs
+    for (pos, (row_i, row)) in all_rows
         .iter()
         .enumerate()
         .skip(m.scroll())
         .take(JOB_ROWS)
         .enumerate()
     {
-        let selected = m.cursor() == Some(i);
+        let selected = m.cursor() == Some(row_i);
+        let (i, indent) = match *row {
+            SchedRow::Job(i, g) => (i, g),
+            SchedRow::Group(id) => {
+                rows.push(group_row(
+                    state,
+                    id,
+                    pos,
+                    selected,
+                    focused && field == SchedField::Items,
+                    w,
+                    theme,
+                ));
+                continue;
+            }
+        };
+        let job = &jobs[i];
         let recording =
             m.viewing_active() && matches!(sched.job_state(i, &inp), JobState::Active { .. });
         let (mark, mut st) = if recording {
@@ -144,10 +166,15 @@ pub fn render_schedule_contents(
         } else {
             String::new()
         };
-        let head = format!(
-            "{marker}{mark} {:<9} {kind:<2}{muted}{clash}{then}{vfo}",
-            job.time_label(&window)
-        );
+        // A group's job: indented, the time is the group's (its row).
+        let head = if indent {
+            format!("{marker}  {mark} {kind:<2}{muted}{clash}{vfo}")
+        } else {
+            format!(
+                "{marker}{mark} {:<9} {kind:<2}{muted}{clash}{then}{vfo}",
+                job.time_label(&window)
+            )
+        };
         let name_w = w.saturating_sub(head.chars().count());
         let name: String = job.name().chars().take(name_w).collect();
         rows.push(vec![(
@@ -156,11 +183,12 @@ pub fn render_schedule_contents(
         )]);
     }
 
-    // The selected job's state (its details are on the page).
-    let status = m
-        .cursor()
-        .map(|i| state.sched_job_status(i))
-        .unwrap_or_default();
+    // The selected job's (or group's) state (its details are on the page).
+    let status = match m.selected_row() {
+        Some(SchedRow::Job(i, _)) => state.sched_job_status(i),
+        Some(SchedRow::Group(id)) => state.sched_group_status(id),
+        None => String::new(),
+    };
     rows.push(vec![(Span::styled(status, theme.dim_style()), None)]);
 
     let mut lines = Vec::new();
@@ -177,6 +205,61 @@ pub fn render_schedule_contents(
         lines.push(untag(r));
     }
     ratatui::widgets::Paragraph::new(lines).render(inner, buf);
+}
+
+/// A group's row in the panel: `›▼ 0600-0700 RT ↴ NAVTEX watch`, the
+/// triangle a target of its own (folds it).
+fn group_row(
+    state: &AppState,
+    id: u64,
+    pos: usize,
+    selected: bool,
+    focused: bool,
+    w: usize,
+    theme: &Theme,
+) -> Vec<Tagged> {
+    let m = &state.schedule;
+    let Some(g) = m.group(id) else {
+        return Vec::new();
+    };
+    let row_t = Some(HitTarget::SchedRow(pos));
+    let shown = if m.local_time {
+        g.window.shifted(state.utc_offset_min)
+    } else {
+        g.window
+    };
+    let cur = m.scheduler.current_jobs();
+    let running =
+        m.viewing_active() && m.members(id).iter().any(|i| cur.contains(&m.jobs()[*i].id));
+    let mut st = if running {
+        Style::default().fg(theme.accent)
+    } else if g.enabled {
+        theme.text_style()
+    } else {
+        theme.dim_style()
+    };
+    if selected && focused {
+        st = st.add_modifier(Modifier::REVERSED);
+    }
+    let marker = if selected { '›' } else { ' ' };
+    let tri = if g.folded { '▶' } else { '▼' };
+    let then = if g.has_end { g.after.mark() } else { ' ' };
+    let off = if g.enabled { ' ' } else { '-' };
+    let head = format!(
+        " {:<9} {:<2}{off}{then} ",
+        g.time_label(&shown),
+        g.kinds(m.jobs())
+    );
+    let name_w = w.saturating_sub(head.chars().count() + 2);
+    let name: String = g.name.chars().take(name_w).collect();
+    vec![
+        (Span::styled(marker.to_string(), st), row_t),
+        (
+            Span::styled(tri.to_string(), st),
+            Some(HitTarget::SchedFold(id)),
+        ),
+        (Span::styled(format!("{head}{name:<name_w$}"), st), row_t),
+    ]
 }
 
 /// Width of the editor's label column.
@@ -242,7 +325,25 @@ pub fn render_sched_editor(
             Span::styled(format!("{:<LABEL_COLS$}", f.label(ed.local)), label_style),
             row_target,
         )];
+        let group_note = (!enabled).then(|| ed.group_note(f)).flatten();
         match f {
+            // In a group: the group's times, repeat and Then (dim).
+            _ if group_note.is_some() => {
+                r.push((
+                    Span::styled(group_note.unwrap_or_default(), theme.dim_style()),
+                    row_target,
+                ));
+            }
+            SchedEditorField::Group => {
+                r.push((Span::styled(ed.choice_label(f), style), row_target));
+                if ed.can_convert() {
+                    r.push((Span::raw("  "), row_target));
+                    r.push((
+                        Span::styled("[Convert to group]", theme.field_style(false, false)),
+                        Some(HitTarget::SchedEdToGroup),
+                    ));
+                }
+            }
             // "Turn VFO off": no bookmark and no center (dim).
             SchedEditorField::Bookmark | SchedEditorField::Center if !enabled => {
                 let note = match f {
@@ -453,6 +554,223 @@ pub fn render_sched_editor(
         Some(e) => (e.clone(), Style::default().fg(theme.accent)),
         None => (
             "↑↓ field  ENTER edit/pick  ◂▸ change  Esc cancel".to_string(),
+            theme.dim_style(),
+        ),
+    };
+    buf.set_line(
+        inner.x,
+        bottom,
+        &Line::from(Span::styled(msg, st)),
+        inner.width,
+    );
+}
+
+/// The group editor's job rows shown at once.
+const GROUP_JOB_ROWS: usize = crate::schedule::group_editor::JOB_ROWS;
+
+/// The group editor box's height: the six fields, its jobs (at least a
+/// row, at most [`GROUP_JOB_ROWS`]), their buttons, Apply / Cancel, the
+/// hint line and the borders.
+pub fn group_editor_height(ed: &GroupEditor) -> u16 {
+    (6 + ed.members.len().clamp(1, GROUP_JOB_ROWS) + 1 + 1 + 1 + 2) as u16
+}
+
+/// Render the group editor centered in `area` (spec 64).
+pub fn render_group_editor(
+    ed: &GroupEditor,
+    area: Rect,
+    theme: &Theme,
+    buf: &mut Buffer,
+    hits: &mut HitMap,
+) {
+    let w = (EDITOR_WIDTH + 6).min(area.width);
+    let h = group_editor_height(ed).min(area.height);
+    let rect = Rect::new(
+        area.x + area.width.saturating_sub(w) / 2,
+        area.y + area.height.saturating_sub(h) / 2,
+        w,
+        h,
+    );
+    hits.push(rect, HitTarget::SchedGrpFrame);
+    Clear.render(rect, buf);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(theme.border_style(true))
+        .title(ed.title.clone());
+    let inner = block.inner(rect);
+    block.render(rect, buf);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let value_w = (inner.width as usize).saturating_sub(LABEL_COLS);
+    let bottom = inner.y + inner.height.saturating_sub(1);
+    let mut y = inner.y;
+    let mut put = |y: u16, r: &[Tagged], whole: Option<HitTarget>, hits: &mut HitMap| {
+        if let Some(t) = whole {
+            hits.push(Rect::new(inner.x, y, inner.width, 1), t);
+        }
+        record_spans(hits, inner.x, y, inner.width, r);
+        buf.set_line(inner.x, y, &untag(r), inner.width);
+    };
+    for f in GroupField::ALL {
+        if y >= bottom {
+            break;
+        }
+        let sel = ed.field() == f;
+        let editing = sel && ed.is_editing();
+        let style = theme.field_style(sel, editing);
+        let enabled = ed.is_enabled(f);
+        let row_target = Some(HitTarget::SchedGrpField(f));
+        let label_style = if enabled || f == GroupField::Jobs {
+            theme.field_style(sel, false)
+        } else {
+            theme.dim_style()
+        };
+        let label = |l: &str| format!("{l:<LABEL_COLS$}");
+        match f {
+            GroupField::Jobs => {
+                if ed.members.is_empty() {
+                    let r: Vec<Tagged> = vec![
+                        (
+                            Span::styled(label(f.label(ed.local)), theme.dim_style()),
+                            None,
+                        ),
+                        (Span::styled("(none yet)", theme.dim_style()), None),
+                    ];
+                    put(y, &r, None, hits);
+                    y += 1;
+                    continue;
+                }
+                let first = ed.job_cursor.saturating_sub(GROUP_JOB_ROWS - 1);
+                for (i, m) in ed
+                    .members
+                    .iter()
+                    .enumerate()
+                    .skip(first)
+                    .take(GROUP_JOB_ROWS)
+                {
+                    if y >= bottom {
+                        break;
+                    }
+                    let cur = sel && ed.job_cursor == i;
+                    let l = if i == first { f.label(ed.local) } else { "" };
+                    let tools: usize = JobTool::ALL
+                        .iter()
+                        .map(|t| t.label().chars().count() + 1)
+                        .sum();
+                    let text_w = value_w.saturating_sub(tools + 4);
+                    let text: String = m.label.chars().take(text_w).collect();
+                    let job_t = Some(HitTarget::SchedGrpJob(i));
+                    let mut r: Vec<Tagged> = vec![
+                        (Span::styled(label(l), label_style), job_t),
+                        (
+                            Span::styled(
+                                format!("{:>2} {text:<text_w$} ", i + 1),
+                                theme.field_style(cur, false),
+                            ),
+                            job_t,
+                        ),
+                    ];
+                    for t in JobTool::ALL {
+                        r.push((
+                            Span::styled(
+                                t.label(),
+                                theme.field_style(cur && ed.job_tool == t, false),
+                            ),
+                            Some(HitTarget::SchedGrpTool(i, t)),
+                        ));
+                        r.push((Span::raw(" "), job_t));
+                    }
+                    put(y, &r, job_t, hits);
+                    y += 1;
+                }
+                continue;
+            }
+            GroupField::JobButtons => {
+                let mut r: Vec<Tagged> = vec![(Span::raw(label("")), None)];
+                for b in JobButton::ALL {
+                    r.push((
+                        Span::styled(
+                            b.label(),
+                            theme.field_style(sel && ed.job_button == b, false),
+                        ),
+                        Some(HitTarget::SchedGrpJobButton(b)),
+                    ));
+                    r.push((Span::raw(" "), None));
+                }
+                put(y, &r, None, hits);
+                y += 1;
+                continue;
+            }
+            GroupField::Buttons => {
+                let mut r: Vec<Tagged> = Vec::new();
+                for b in EditorButton::ALL {
+                    r.push((
+                        Span::styled(b.label(), theme.field_style(sel && ed.button() == b, false)),
+                        Some(HitTarget::SchedGrpButton(b)),
+                    ));
+                    r.push((Span::raw("  "), None));
+                }
+                put(y, &r, None, hits);
+                y += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let mut r: Vec<Tagged> = vec![(
+            Span::styled(label(f.label(ed.local)), label_style),
+            row_target,
+        )];
+        match f {
+            GroupField::Name | GroupField::Start | GroupField::End => {
+                if let Some(t) = ed.text(f) {
+                    for s in crate::ui::bookmark_view::text_spans(t, value_w, style, editing) {
+                        r.push((s, row_target));
+                    }
+                    let note = match f {
+                        GroupField::End => " HHMM (empty: no end, no Record job)",
+                        GroupField::Start => " HHMM",
+                        _ => "",
+                    };
+                    r.push((Span::styled(note, theme.dim_style()), row_target));
+                }
+            }
+            GroupField::Days => {
+                for (i, (l, on)) in ed.day_labels().into_iter().enumerate() {
+                    let cur = sel && ed.day_cursor == i;
+                    let st = if cur {
+                        theme.field_style(true, true)
+                    } else if on {
+                        theme.field_style(sel, false)
+                    } else {
+                        theme.dim_style()
+                    };
+                    r.push((
+                        Span::styled(format!("[{}]{l}", if on { 'x' } else { ' ' }), st),
+                        Some(HitTarget::SchedGrpDay(i)),
+                    ));
+                    r.push((Span::raw(" "), row_target));
+                }
+            }
+            GroupField::Repeat => {
+                r.push((
+                    Span::styled(format!("◂ {} ▸", ed.repeat.label()), style),
+                    row_target,
+                ));
+            }
+            GroupField::Then => {
+                let st = if enabled { style } else { theme.dim_style() };
+                r.push((Span::styled(ed.then_label(), st), row_target));
+            }
+            _ => {}
+        }
+        put(y, &r, row_target, hits);
+        y += 1;
+    }
+    let (msg, st) = match &ed.error {
+        Some(e) => (e.clone(), Style::default().fg(theme.accent)),
+        None => (
+            "↑↓ field  ENTER edit/press  ◂▸ change  Esc cancel".to_string(),
             theme.dim_style(),
         ),
     };

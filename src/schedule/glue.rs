@@ -14,10 +14,12 @@ use std::path::PathBuf;
 use crate::app::{AppState, PopupTarget, RunState};
 use crate::freq::FreqEntry;
 use crate::schedule::editor::{SchedEditorOutcome, ScheduleEditor};
+use crate::schedule::group_editor::{GroupEditor, GroupOutcome, Member};
+use crate::schedule::job::After;
 use crate::schedule::job::{Job, JobAction, OWN};
 use crate::schedule::module::{SchedRequest, ScheduleModule};
 use crate::schedule::planner::{Effect, Inputs, JobState, Wait};
-use crate::schedule::window::weekday_of_day;
+use crate::schedule::window::{Window, weekday_of_day};
 use crate::ui::popup::ListPopup;
 
 /// The scheduler's tuning in effect (0.4.11): the job whose bookmark it set
@@ -323,108 +325,7 @@ impl AppState {
         };
         let fx = self.schedule.scheduler.tick_with(&inp, &held);
         for e in fx {
-            match e {
-                Effect::StartSource => self.run = RunState::Running,
-                Effect::StopSource => self.run = RunState::Stopped,
-                Effect::StartJob(job) => {
-                    use crate::report::model::{Category, Level, keys};
-                    self.report_count(keys::SCHED_RUNS, 1);
-                    let what = match job.action {
-                        JobAction::Tune => "Tune only".to_string(),
-                        JobAction::Off => "Turn off".to_string(),
-                        JobAction::Record => {
-                            let mut o = Vec::new();
-                            if job.record_native {
-                                o.push("Native");
-                            }
-                            if job.record_baseband {
-                                o.push("Baseband");
-                            }
-                            format!("Record {}", o.join(" + "))
-                        }
-                    };
-                    // A job with a VFO of its own makes it now (spec 37.7).
-                    if job.is_own() && self.radio.job_vfo(job.id).is_none() {
-                        let t = job.resolve_tuning(&self.bookmarks.store);
-                        if let Err(e) = self.radio.add_job_vfo(job.name(), job.id, t.frequency_hz) {
-                            log::warn!("job {}: {e}", job.name());
-                            continue;
-                        }
-                        // Nobody may be at the radio: the log says it.
-                        if self.run == RunState::Running && self.dsp_load > AppState::VFO_LOAD_WARN
-                        {
-                            use crate::report::model::{Category, Level};
-                            self.report_event(
-                                Level::Warning,
-                                Category::Sched,
-                                format!(
-                                    "{}'s own VFO added at DSP load {:.0}%",
-                                    job.name(),
-                                    self.dsp_load * 100.0
-                                ),
-                                None,
-                            );
-                        }
-                    }
-                    let on = if self.radio.vfos().len() > 1 {
-                        format!(" on {}", self.sched_vfo_label(&job.lane()))
-                    } else {
-                        String::new()
-                    };
-                    self.report_event(
-                        Level::Info,
-                        Category::Sched,
-                        format!(
-                            "Started {}{on} ({what}, {})",
-                            job.name(),
-                            job.tuning.vfo_type
-                        ),
-                        None,
-                    );
-                    self.start_job(&job);
-                    if let Some(i) = self.sched_vfo_index(&job.lane()) {
-                        self.with_vfo(i, |s| {
-                            if job.records() {
-                                s.sched_tuned = None;
-                            } else {
-                                s.mark_tuned(job.id, now, None);
-                            }
-                        });
-                    }
-                }
-                Effect::StopJob(action, vfo) => {
-                    if action == JobAction::Record
-                        && let Some(i) = self.sched_vfo_index(&vfo)
-                    {
-                        self.with_vfo(i, |s| s.radio.stop_recording());
-                    }
-                }
-                Effect::Then(job, after) => {
-                    use crate::report::model::{Category, Level};
-                    self.report_event(
-                        Level::Info,
-                        Category::Sched,
-                        format!(
-                            "Then {} (after {after}, {})",
-                            job.name(),
-                            job.tuning.vfo_type
-                        ),
-                        None,
-                    );
-                    self.tune_to_job(&job, now, Some(after));
-                }
-                Effect::TurnOff(job) => self.sched_turn_off(&job),
-                Effect::Missed(job, why) => {
-                    use crate::report::model::{Category, Level};
-                    let on = self.sched_vfo_label(&job.lane());
-                    self.report_event(
-                        Level::Warning,
-                        Category::Sched,
-                        format!("Missed {} on {on}: center held by {why}", job.name()),
-                        None,
-                    );
-                }
-            }
+            self.sched_apply(e, now);
         }
         self.sched_drop_own_vfos();
         // Once no job runs on a VFO, give it its own mute, recorder choice
@@ -453,6 +354,162 @@ impl AppState {
                 }
             });
         }
+    }
+
+    /// Apply one of the scheduler's effects at `now`.
+    fn sched_apply(&mut self, e: Effect, now: u64) {
+        match e {
+            Effect::StartSource => self.run = RunState::Running,
+            Effect::StopSource => self.run = RunState::Stopped,
+            Effect::StartJob(job) => {
+                use crate::report::model::{Category, Level, keys};
+                self.report_count(keys::SCHED_RUNS, 1);
+                let what = match job.action {
+                    JobAction::Tune => "Tune only".to_string(),
+                    JobAction::Off => "Turn off".to_string(),
+                    JobAction::Record => {
+                        let mut o = Vec::new();
+                        if job.record_native {
+                            o.push("Native");
+                        }
+                        if job.record_baseband {
+                            o.push("Baseband");
+                        }
+                        format!("Record {}", o.join(" + "))
+                    }
+                };
+                // A job with a VFO of its own makes it now (spec 37.7).
+                if job.is_own() && self.radio.job_vfo(job.id).is_none() {
+                    let t = job.resolve_tuning(&self.bookmarks.store);
+                    if let Err(e) = self.radio.add_job_vfo(job.name(), job.id, t.frequency_hz) {
+                        log::warn!("job {}: {e}", job.name());
+                        return;
+                    }
+                    // Nobody may be at the radio: the log says it.
+                    if self.run == RunState::Running && self.dsp_load > AppState::VFO_LOAD_WARN {
+                        use crate::report::model::{Category, Level};
+                        self.report_event(
+                            Level::Warning,
+                            Category::Sched,
+                            format!(
+                                "{}'s own VFO added at DSP load {:.0}%",
+                                job.name(),
+                                self.dsp_load * 100.0
+                            ),
+                            None,
+                        );
+                    }
+                }
+                let on = if self.radio.vfos().len() > 1 {
+                    format!(" on {}", self.sched_vfo_label(&job.lane()))
+                } else {
+                    String::new()
+                };
+                self.report_event(
+                    Level::Info,
+                    Category::Sched,
+                    format!(
+                        "Started {}{on} ({what}, {})",
+                        job.name(),
+                        job.tuning.vfo_type
+                    ),
+                    None,
+                );
+                self.start_job(&job);
+                if let Some(i) = self.sched_vfo_index(&job.lane()) {
+                    self.with_vfo(i, |s| {
+                        if job.records() {
+                            s.sched_tuned = None;
+                        } else {
+                            s.mark_tuned(job.id, now, None);
+                        }
+                    });
+                }
+            }
+            Effect::StopJob(action, vfo) => {
+                if action == JobAction::Record
+                    && let Some(i) = self.sched_vfo_index(&vfo)
+                {
+                    self.with_vfo(i, |s| s.radio.stop_recording());
+                }
+            }
+            Effect::Then(job, after) => {
+                use crate::report::model::{Category, Level};
+                self.report_event(
+                    Level::Info,
+                    Category::Sched,
+                    format!(
+                        "Then {} (after {after}, {})",
+                        job.name(),
+                        job.tuning.vfo_type
+                    ),
+                    None,
+                );
+                self.tune_to_job(&job, now, Some(after));
+            }
+            Effect::TurnOff(job) => self.sched_turn_off(&job),
+            Effect::Missed(job, why) => {
+                use crate::report::model::{Category, Level};
+                let on = self.sched_vfo_label(&job.lane());
+                self.report_event(
+                    Level::Warning,
+                    Category::Sched,
+                    format!("Missed {} on {on}: center held by {why}", job.name()),
+                    None,
+                );
+            }
+        }
+    }
+
+    /// F9 Run Now (spec 68.2): start the selected job, or the selected
+    /// group's jobs that are on (in its order), at once, then tick.
+    pub fn schedule_run_now(&mut self) {
+        use crate::report::model::{Category, Level};
+        use crate::schedule::module::SchedRow;
+        if !self.schedule.viewing_active() {
+            return self.show_notice("Run Now: only the active list's jobs run".into());
+        }
+        if !self.schedule.scheduler.enabled {
+            return self.show_notice("Run Now: the scheduler is Off".into());
+        }
+        let (ids, what): (Vec<u64>, String) = match self.schedule.selected_row() {
+            Some(SchedRow::Job(i, _)) => match self.schedule.jobs().get(i) {
+                Some(j) => (vec![j.id], j.name().to_string()),
+                None => return,
+            },
+            Some(SchedRow::Group(id)) => {
+                let name = self
+                    .schedule
+                    .group(id)
+                    .map_or(String::new(), |g| g.name.clone());
+                let ids = self
+                    .schedule
+                    .jobs()
+                    .iter()
+                    .filter(|j| j.group == Some(id) && j.enabled)
+                    .map(|j| j.id)
+                    .collect();
+                (ids, format!("group {name}"))
+            }
+            None => return,
+        };
+        let now = self.now_secs;
+        let (fx, taken) = self.schedule.scheduler.run_now(&ids, now);
+        if taken.is_empty() {
+            return self.show_notice(format!(
+                "Run Now: nothing in {what} can run (switched off, no length or type missing)"
+            ));
+        }
+        self.report_event(
+            Level::Info,
+            Category::Sched,
+            format!("Run Now: {what}"),
+            None,
+        );
+        for e in fx {
+            self.sched_apply(e, now);
+        }
+        self.schedule_tick(now);
     }
 
     /// A Turn off job fired (0.4.38): switch its VFO off, unless it records
@@ -574,9 +631,13 @@ impl AppState {
         match req {
             SchedRequest::None => {}
             SchedRequest::OpenPage => self.open_page(crate::ui::page::WorkOwner::Schedule),
-            SchedRequest::Add => {
+            SchedRequest::Add | SchedRequest::AddTo(_) => {
                 let mut ed = ScheduleEditor::new_add(self.schedule.local_time, self.utc_offset_min);
-                ed.after_jobs = self.sched_after_jobs(None);
+                ed.after_jobs = self.sched_after_jobs(&[]);
+                ed.groups = self.schedule.groups().to_vec();
+                if let SchedRequest::AddTo(g) = req {
+                    ed.set_group(Some(g));
+                }
                 // a new job takes the active VFO (spec 37.7)
                 ed.vfo = self.radio.active().name.clone();
                 ed.vfos = self.sched_vfo_choices();
@@ -593,7 +654,8 @@ impl AppState {
                         self.schedule.local_time,
                         self.utc_offset_min,
                     );
-                    ed.after_jobs = self.sched_after_jobs(Some(job.id));
+                    ed.after_jobs = self.sched_after_jobs(&[job.id]);
+                    ed.groups = self.schedule.groups().to_vec();
                     ed.vfos = self.sched_vfo_choices();
                     self.sched_editor = Some(ed);
                     self.sched_refresh_default_dir();
@@ -685,7 +747,8 @@ impl AppState {
                     );
                     ed.original = None;
                     ed.title = "Copy scheduled job".to_string();
-                    ed.after_jobs = self.sched_after_jobs(None);
+                    ed.after_jobs = self.sched_after_jobs(&[]);
+                    ed.groups = self.schedule.groups().to_vec();
                     ed.vfos = self.sched_vfo_choices();
                     // a copy is often for another VFO: start on its row
                     if ed.vfos.len() > 1 {
@@ -705,25 +768,292 @@ impl AppState {
                     self.popup_target = Some(PopupTarget::ConfirmRemoveJob(i));
                 }
             }
+            SchedRequest::AddGroup => {
+                let mut ed = GroupEditor::new_add(self.schedule.local_time, self.utc_offset_min);
+                ed.after_jobs = self.sched_after_jobs(&[]);
+                self.sched_editor = None;
+                self.sched_group_editor = Some(ed);
+            }
+            SchedRequest::EditGroup(id) => self.open_group_editor(id),
+            SchedRequest::RemoveGroup(id) => {
+                if let Some(g) = self.schedule.group(id) {
+                    let n = self.schedule.members(id).len();
+                    let title = format!("Remove group \"{}\"?", g.name);
+                    let jobs = if n == 1 { "job" } else { "jobs" };
+                    self.popup = Some(ListPopup::new(
+                        title,
+                        vec![
+                            "Ungroup: its jobs stay, with its times".to_string(),
+                            format!("Delete the group and its {n} {jobs}"),
+                            "Cancel".to_string(),
+                        ],
+                        0,
+                    ));
+                    self.popup_target = Some(PopupTarget::ConfirmRemoveGroup(id));
+                }
+            }
+            SchedRequest::MoveGroup(id) => {
+                if let Some(g) = self.schedule.group(id) {
+                    let title = format!("Move group \"{}\" to list", g.name);
+                    let cur = self.schedule.view_list();
+                    self.popup = Some(ListPopup::new(title, self.schedule.list_names(), cur));
+                    self.popup_target = Some(PopupTarget::MoveGroup(id));
+                }
+            }
         }
     }
 
-    /// The jobs a "Then" may name: the list shown's, but `exclude` (the
-    /// job edited), as "1400 DSC 4" in the module's clock.
-    fn sched_after_jobs(&self, exclude: Option<u64>) -> Vec<(u64, String)> {
-        self.schedule
+    /// Open the group editor on group `id` of the list shown.
+    pub(crate) fn open_group_editor(&mut self, id: u64) {
+        let Some(g) = self.schedule.group(id).cloned() else {
+            return;
+        };
+        let members: Vec<Member> = self
+            .schedule
+            .members(id)
+            .into_iter()
+            .map(|i| self.sched_member(&self.schedule.jobs()[i]))
+            .collect();
+        let mut exclude: Vec<u64> = members.iter().map(|m| m.id).collect();
+        exclude.push(id);
+        let mut ed =
+            GroupEditor::new_edit(&g, members, self.schedule.local_time, self.utc_offset_min);
+        ed.after_jobs = self.sched_after_jobs(&exclude);
+        self.sched_editor = None;
+        self.sched_group_editor = Some(ed);
+    }
+
+    /// A job as the group editor lists it: `T NAVTEX 518 on 2 Nav`.
+    fn sched_member(&self, j: &Job) -> Member {
+        let khz = if j.turns_off() {
+            String::new()
+        } else {
+            format!(
+                " {}",
+                crate::ui::bookmark_view::khz_label(
+                    j.resolve_tuning(&self.bookmarks.store).frequency_hz
+                )
+            )
+        };
+        let off = if j.enabled { "" } else { " (off)" };
+        Member {
+            id: j.id,
+            label: format!(
+                "{:<2} {}{khz} on {}{off}",
+                j.kind_label(),
+                j.name(),
+                self.sched_job_vfo_label(j)
+            ),
+            records: j.records(),
+        }
+    }
+
+    /// Act on a group editor outcome (spec 64).
+    pub fn sched_group_outcome(&mut self, outcome: GroupOutcome) {
+        match outcome {
+            GroupOutcome::Open => {}
+            GroupOutcome::Cancel => self.sched_group_editor = None,
+            GroupOutcome::PickThen => {
+                let Some(ed) = &self.sched_group_editor else {
+                    return;
+                };
+                let opts = ed.after_options();
+                let cur = opts.iter().position(|a| *a == ed.after).unwrap_or(0);
+                let items = opts.iter().map(|a| ed.after_option_label(*a)).collect();
+                self.popup = Some(ListPopup::new("Then, when the group ends", items, cur));
+                self.popup_target = Some(PopupTarget::GroupThen);
+            }
+            GroupOutcome::AddJob => {
+                let Some(ed) = &self.sched_group_editor else {
+                    return;
+                };
+                let taken = ed.member_ids();
+                let free: Vec<&Job> = self
+                    .schedule
+                    .jobs()
+                    .iter()
+                    .filter(|j| j.group.is_none() && !taken.contains(&j.id))
+                    .collect();
+                if free.is_empty() {
+                    if let Some(ed) = &mut self.sched_group_editor {
+                        ed.error = Some("No job outside a group in this list".to_string());
+                    }
+                    return;
+                }
+                let items = free
+                    .iter()
+                    .map(|j| {
+                        let w = if self.schedule.local_time {
+                            j.window.shifted(self.utc_offset_min)
+                        } else {
+                            j.window
+                        };
+                        format!("{} {}", j.time_label(&w), self.sched_member(j).label)
+                    })
+                    .collect();
+                self.sched_group_pick = free.iter().map(|j| j.id).collect();
+                self.popup = Some(ListPopup::new(
+                    "Add which job? (its times become the group's)",
+                    items,
+                    0,
+                ));
+                self.popup_target = Some(PopupTarget::GroupAddJob);
+            }
+            GroupOutcome::Apply | GroupOutcome::CreateJob => {
+                let Some(id) = self.sched_group_save() else {
+                    return;
+                };
+                if outcome == GroupOutcome::CreateJob {
+                    // The job editor with the group chosen; then back here.
+                    self.sched_return_group = Some(id);
+                    self.schedule_request(SchedRequest::AddTo(id));
+                }
+            }
+        }
+    }
+
+    /// Validate and save the group editor's group (closing the editor);
+    /// its id, or None with the error shown.
+    fn sched_group_save(&mut self) -> Option<u64> {
+        let ed = self.sched_group_editor.as_ref()?;
+        let checked = ed.build().and_then(|g| {
+            if self.schedule.group_name_taken(&g.name, ed.original) {
+                Err(format!("\"{}\" is already a group of this list", g.name))
+            } else {
+                Ok(g)
+            }
+        });
+        match checked {
+            Ok(g) => {
+                let (original, members) = (ed.original, ed.member_ids());
+                let id = self.schedule.save_group(original, g, &members);
+                self.sched_group_editor = None;
+                Some(id)
+            }
+            Err(e) => {
+                if let Some(ed) = &mut self.sched_group_editor {
+                    ed.error = Some(e);
+                }
+                None
+            }
+        }
+    }
+
+    /// The group picked in `[Add job…]` (index into `sched_group_pick`).
+    pub(crate) fn sched_group_add_confirm(&mut self, idx: usize) {
+        let Some(&id) = self.sched_group_pick.get(idx) else {
+            return;
+        };
+        let Some(m) = self
+            .schedule
             .jobs()
             .iter()
-            .filter(|j| Some(j.id) != exclude && !j.turns_off())
-            .map(|j| {
-                let w = if self.schedule.local_time {
-                    j.window.shifted(self.utc_offset_min)
-                } else {
-                    j.window
-                };
-                (j.id, format!("{} {}", j.time_label(&w), j.name()))
+            .find(|j| j.id == id)
+            .map(|j| self.sched_member(j))
+        else {
+            return;
+        };
+        if let Some(ed) = &mut self.sched_group_editor {
+            ed.add_member(m);
+            ed.error = None;
+        }
+    }
+
+    /// `[Convert to group]` in the job editor: save the job as Apply does,
+    /// then make a group of it alone, with its times, repeat and Then,
+    /// named after it (made unique), and open the group's editor to name
+    /// it.
+    fn sched_convert_to_group(&mut self) {
+        let Some(ed) = &self.sched_editor else {
+            return;
+        };
+        let checked = ed.build().and_then(|job| {
+            let warn = self.sched_check(&job, ed.original)?;
+            Ok((job, warn))
+        });
+        let (job, warn) = match checked {
+            Ok(v) => v,
+            Err(e) => {
+                if let Some(ed) = &mut self.sched_editor {
+                    ed.error = Some(e);
+                }
+                return;
+            }
+        };
+        let original = ed.original;
+        let base = job.name().to_string();
+        let name = (1..)
+            .map(|n| match n {
+                1 => base.clone(),
+                n => format!("{base} {n}"),
             })
-            .collect()
+            .find(|n| !self.schedule.group_name_taken(n, None))
+            .unwrap_or_default();
+        let group = crate::schedule::group::Group {
+            name,
+            window: job.window,
+            has_end: job.action == crate::schedule::job::JobAction::Record,
+            repeat: job.repeat,
+            after: job.after,
+            ..crate::schedule::group::Group::default()
+        };
+        self.schedule.save_job(original, job);
+        let Some(id) = self.schedule.selected_job().map(|j| j.id) else {
+            return;
+        };
+        let gid = self.schedule.save_group(None, group, &[id]);
+        self.sched_editor = None;
+        self.sched_return_group = None;
+        self.open_group_editor(gid);
+        if let Some(w) = warn {
+            self.show_notice(w);
+        }
+    }
+
+    /// The job editor closed: back to the group editor it was opened from
+    /// (`[Create job…]`).
+    fn sched_back_to_group(&mut self) {
+        if let Some(id) = self.sched_return_group.take() {
+            self.open_group_editor(id);
+        }
+    }
+
+    /// The jobs and groups a "Then" may name: the list shown's, but
+    /// `exclude` (the job or group edited, a group's jobs), as "1400 DSC 4"
+    /// or "▣ 0600 NAVTEX watch" in the module's clock.
+    fn sched_after_jobs(&self, exclude: &[u64]) -> Vec<(u64, String)> {
+        let shown = |w: crate::schedule::window::Window| {
+            if self.schedule.local_time {
+                w.shifted(self.utc_offset_min)
+            } else {
+                w
+            }
+        };
+        let mut v: Vec<(u64, String)> = self
+            .schedule
+            .jobs()
+            .iter()
+            .filter(|j| !exclude.contains(&j.id) && !j.turns_off())
+            .map(|j| {
+                (
+                    j.id,
+                    format!("{} {}", j.time_label(&shown(j.window)), j.name()),
+                )
+            })
+            .collect();
+        v.extend(
+            self.schedule
+                .groups()
+                .iter()
+                .filter(|g| !exclude.contains(&g.id))
+                .map(|g| {
+                    (
+                        g.id,
+                        format!("▣ {} {}", g.time_label(&shown(g.window)), g.name),
+                    )
+                }),
+        );
+        v
     }
 
     /// Open the bookmark picker for the schedule editor on one list (0.4.42):
@@ -862,7 +1192,24 @@ impl AppState {
     pub fn sched_editor_outcome(&mut self, outcome: SchedEditorOutcome) {
         match outcome {
             SchedEditorOutcome::Open => {}
-            SchedEditorOutcome::Cancel => self.sched_editor = None,
+            SchedEditorOutcome::Cancel => {
+                self.sched_editor = None;
+                self.sched_back_to_group();
+            }
+            SchedEditorOutcome::PickGroup => {
+                let Some(ed) = &self.sched_editor else {
+                    return;
+                };
+                let opts = ed.group_options();
+                let cur = opts.iter().position(|g| *g == ed.group).unwrap_or(0);
+                let mut items: Vec<String> =
+                    opts.iter().map(|g| ed.group_option_label(*g)).collect();
+                if ed.can_convert() {
+                    items.push("Convert to a new group…".to_string());
+                }
+                self.popup = Some(ListPopup::new("In group", items, cur));
+                self.popup_target = Some(PopupTarget::ScheduleGroup);
+            }
             SchedEditorOutcome::PickBookmark => self.open_sched_bookmark_picker(),
             SchedEditorOutcome::PickThen => {
                 let Some(ed) = &self.sched_editor else {
@@ -918,6 +1265,7 @@ impl AppState {
                     None => {}
                 }
             }
+            SchedEditorOutcome::ToGroup => self.sched_convert_to_group(),
             SchedEditorOutcome::Apply => {
                 let Some(ed) = &self.sched_editor else {
                     return;
@@ -931,6 +1279,7 @@ impl AppState {
                         let original = ed.original;
                         self.schedule.save_job(original, job);
                         self.sched_editor = None;
+                        self.sched_back_to_group();
                         if let Some(w) = warn {
                             self.show_notice(w);
                         }
@@ -970,7 +1319,7 @@ impl AppState {
             .jobs()
             .iter()
             .filter(|o| Some(o.id) != own && o.lane() != job.lane())
-            .filter(|o| o.can_fire() && o.records() && o.window.overlaps(&job.window))
+            .filter(|o| self.schedule.fires(o) && o.records() && o.window.overlaps(&job.window))
             .cloned()
             .collect()
     }
@@ -1001,7 +1350,7 @@ impl AppState {
             let lane = o.lane();
             if Some(o.id) == own
                 || lane == job.lane()
-                || !o.can_fire()
+                || !self.schedule.fires(o)
                 || !o.tunes()
                 || records.iter().any(|r| r.lane() == lane)
             {
@@ -1144,7 +1493,12 @@ impl AppState {
         if self.schedule.scheduler.conflicts(idx) {
             return true;
         }
-        let Some(job) = self.schedule.jobs().get(idx).filter(|j| j.can_fire()) else {
+        let Some(job) = self
+            .schedule
+            .jobs()
+            .get(idx)
+            .filter(|j| self.schedule.fires(j))
+        else {
             return false;
         };
         let rate = self.display_span_hz();
@@ -1170,7 +1524,7 @@ impl AppState {
             .filter(|(i, o)| {
                 *i != idx
                     && o.lane() == job.lane()
-                    && o.can_fire()
+                    && self.schedule.fires(o)
                     && o.records()
                     && job.records()
                     && o.window.overlaps(&job.window)
@@ -1308,7 +1662,13 @@ impl AppState {
             return format!("Tuned since {}{after}", self.sched_when(t.since));
         }
         let inp = self.sched_inputs();
+        let group_off = self
+            .schedule
+            .jobs()
+            .get(idx)
+            .is_some_and(|j| j.enabled && j.can_fire() && !self.schedule.fires(j));
         match self.schedule.scheduler.job_state(idx, &inp) {
+            JobState::Off if group_off => "Off: its group is switched off".to_string(),
             JobState::Off => "Off".to_string(),
             JobState::VfoGone => match self.schedule.jobs().get(idx) {
                 Some(j) => format!("Never: VFO {} gone", j.vfo),
@@ -1343,29 +1703,51 @@ impl AppState {
     /// "   Then: ▲ Previous Tune (now DSC 1)" for job `idx` of the list
     /// shown, "" without a Then.
     pub fn sched_then_label(&self, idx: usize) -> String {
-        use crate::schedule::job::After;
         let Some(job) = self.schedule.jobs().get(idx) else {
             return String::new();
         };
+        if job.group.is_some() {
+            // A job in a group: the group's Then (on the group's row).
+            return String::new();
+        }
+        self.sched_then_words(job, job.after(), &job.window)
+    }
+
+    /// "   Then: ↴ NAVTEX" for a job (or a group's Record jobs) ending with
+    /// Then `after` and window `w`.
+    fn sched_then_words(&self, job: &Job, after: After, w: &Window) -> String {
         let jobs = self.schedule.jobs();
+        let groups = self.schedule.groups();
         let name = |id: u64| {
             jobs.iter()
                 .find(|j| j.id == id)
                 .map(|j| j.name().to_string())
+                .or_else(|| {
+                    groups
+                        .iter()
+                        .find(|g| g.id == id)
+                        .map(|g| format!("group {}", g.name))
+                })
         };
-        match job.after() {
+        match after {
             After::None => String::new(),
             After::PrevTune => {
                 // The one its next (or open) occurrence would go back to.
                 let now = self.now_secs;
-                let occ = job
-                    .window
+                let occ = w
                     .occurrence_at(now)
-                    .or_else(|| job.window.next_start_after(now))
+                    .or_else(|| w.next_start_after(now))
                     .unwrap_or(now);
-                let probe = crate::schedule::planner::Scheduler::new(jobs.to_vec(), false);
-                match probe.then_target(job, occ) {
-                    Some(t) => format!("   Then: ▲ Previous Tune (now {})", t.name()),
+                let mut probe = crate::schedule::planner::Scheduler::new(jobs.to_vec(), false);
+                probe.groups = groups.to_vec();
+                let targets = probe.then_targets(job, occ);
+                match targets.first() {
+                    Some(t) => match t.group.and_then(|g| groups.iter().find(|x| x.id == g)) {
+                        Some(g) if t.group != job.group => {
+                            format!("   Then: ▲ Previous Tune (now group {})", g.name)
+                        }
+                        _ => format!("   Then: ▲ Previous Tune (now {})", t.name()),
+                    },
                     None => "   Then: ▲ Previous Tune (none found)".to_string(),
                 }
             }
@@ -1373,6 +1755,69 @@ impl AppState {
                 Some(n) if id != job.id => format!("   Then: ↴ {n}"),
                 _ => "   Then: ↴ (job gone: stays)".to_string(),
             },
+        }
+    }
+
+    /// "   Then: ..." for group `id`: its Then, worded for its first
+    /// Record job ("" without one).
+    pub fn sched_group_then_label(&self, id: u64) -> String {
+        let Some(g) = self.schedule.group(id) else {
+            return String::new();
+        };
+        let Some(rec) = self
+            .schedule
+            .jobs()
+            .iter()
+            .find(|j| j.group == Some(id) && j.records() && !j.is_own())
+        else {
+            return String::new();
+        };
+        self.sched_then_words(rec, g.after, &g.window)
+    }
+
+    /// The state of group `id`: Off, recording, next start.
+    pub fn sched_group_status(&self, id: u64) -> String {
+        let Some(g) = self.schedule.group(id) else {
+            return String::new();
+        };
+        let members = self.schedule.members(id);
+        if members.is_empty() {
+            return "Empty: it does nothing".to_string();
+        }
+        if !g.enabled {
+            return "Off".to_string();
+        }
+        if !self.schedule.viewing_active() {
+            return format!("List not active (active: {})", self.schedule.active_name());
+        }
+        let s = &self.schedule.scheduler;
+        if !s.enabled {
+            return "Scheduler is off".to_string();
+        }
+        if !crate::schedule::window::clock_valid(self.now_secs) {
+            return "Clock not set: waiting".to_string();
+        }
+        let jobs = self.schedule.jobs();
+        let cur = s.current_jobs();
+        let rec = members
+            .iter()
+            .filter(|i| cur.contains(&jobs[**i].id))
+            .count();
+        let w = g.fire_window();
+        if rec > 0 {
+            let until = w
+                .occurrence_at(self.now_secs)
+                .map(|o| w.end_of(o))
+                .unwrap_or(self.now_secs);
+            return format!(
+                "REC {rec} of {} until {}",
+                members.len(),
+                self.sched_when(until)
+            );
+        }
+        match w.next_start_after(self.now_secs) {
+            Some(t) => format!("Next {}", self.sched_when(t)),
+            None => "Never (no day checked)".to_string(),
         }
     }
 
@@ -2027,6 +2472,31 @@ mod tests {
     }
 
     #[test]
+    fn f9_runs_the_selected_job_now_for_its_length() {
+        use crate::ui::run::{Action, apply_action};
+        let mut s = state_with_bookmark();
+        add_navtex_job(&mut s, RecType::Audio); // 06:00-06:30
+        s.nav.focus = crate::ui::nav::Focus::Schedule;
+        s.schedule.select_job(0);
+        let noon = MON + 12 * H;
+        s.now_secs = noon;
+        s.schedule.scheduler.enabled = false;
+        apply_action(&mut s, Action::FKey(9));
+        assert!(!s.radio.active().recording, "the scheduler is Off");
+        assert_eq!(s.popup_target, Some(PopupTarget::Notice), "says so");
+        s.popup_cancel();
+        s.schedule.scheduler.enabled = true;
+        apply_action(&mut s, Action::FKey(9));
+        assert!(s.radio.active().recording, "at once");
+        assert_eq!(s.radio.active().frequency_hz, 518_000);
+        assert_eq!(s.run, RunState::Running);
+        s.schedule_tick(noon + 29 * 60);
+        assert!(s.radio.active().recording);
+        s.schedule_tick(noon + 30 * 60);
+        assert!(!s.radio.active().recording, "its length is over");
+    }
+
+    #[test]
     fn a_record_job_records_into_its_own_folder() {
         use crate::schedule::editor::SchedEditorField;
         let mut s = state_with_bookmark();
@@ -2318,6 +2788,36 @@ mod tests {
     }
 
     #[test]
+    fn a_wsjt_record_job_decodes_its_bands_for_the_window() {
+        // the WSJT 20m bookmark of the set: In span, every mode
+        let mut s = state_with_bookmark();
+        let b = &mut s.bookmarks.store.lists[0].bookmarks[0];
+        b.vfo_type = crate::vfo::types::WSJT.to_string();
+        b.frequency_hz = 14_086_000;
+        b.settings = [
+            ("channels".to_string(), serde_json::json!("span")),
+            ("span_khz".to_string(), serde_json::json!(30.0)),
+        ]
+        .into_iter()
+        .collect();
+        add_navtex_job(&mut s, RecType::Audio);
+        let j = &s.schedule.jobs()[0];
+        assert!(j.record_native && !j.record_baseband, "native locked on");
+        s.schedule_tick(MON + 6 * H);
+        let v = s.radio.active();
+        assert_eq!((v.vfo_type.as_str(), v.frequency_hz), ("WSJT", 14_086_000));
+        assert_eq!(v.type_settings()["span_khz"], serde_json::json!(30.0));
+        assert!(
+            !v.recording,
+            "decodes go to the day files: no file to write"
+        );
+        s.schedule_tick(MON + 6 * H + 15 * 60);
+        assert_eq!(s.radio.active().vfo_type, "WSJT", "held for the window");
+        s.schedule_tick(MON + 6 * H + 30 * 60);
+        assert_eq!(s.radio.active().vfo_type, "Voice", "restored at the end");
+    }
+
+    #[test]
     fn a_message_job_on_its_own_vfo_keeps_it_for_the_window() {
         // SVO Olympia (NAVTEX) on (own) next to DSC 4 on Master, the
         // user's 2026-11-30 schedule: its VFO went a minute after it came.
@@ -2434,5 +2934,215 @@ mod tests {
         assert!(v.recording && v.rec.baseband && v.rec.native);
         s.schedule_tick(MON + 6 * H + 30 * 60);
         assert_eq!(s.radio.active().vfo_type, "Voice");
+    }
+
+    #[test]
+    fn a_group_is_made_filled_from_its_editor_and_removed_by_choice() {
+        use crate::schedule::group_editor::{GroupField, GroupOutcome};
+        use crate::schedule::module::SchedRow;
+        let mut s = state_with_bookmark();
+        add_navtex_job(&mut s, RecType::Audio);
+        let navtex = s.schedule.jobs()[0].id;
+        // F7: a new group; a name is required and unique.
+        s.schedule_request(SchedRequest::AddGroup);
+        let type_in = |s: &mut AppState, f: GroupField, text: &str| {
+            let ed = s.sched_group_editor.as_mut().unwrap();
+            ed.begin_text_edit(f);
+            for c in text.chars() {
+                ed.type_char(c);
+            }
+            ed.enter();
+        };
+        s.sched_group_outcome(GroupOutcome::Apply);
+        assert_eq!(
+            s.sched_group_editor.as_ref().unwrap().error.as_deref(),
+            Some("A group needs a name")
+        );
+        type_in(&mut s, GroupField::Name, "Watch");
+        type_in(&mut s, GroupField::Start, "0800");
+        // [Add job…] offers the ungrouped NAVTEX job; it is a Record job,
+        // so the group needs an end.
+        s.sched_group_outcome(GroupOutcome::AddJob);
+        assert_eq!(s.popup_target, Some(PopupTarget::GroupAddJob));
+        s.popup_confirm();
+        s.sched_group_outcome(GroupOutcome::Apply);
+        assert_eq!(
+            s.sched_group_editor.as_ref().unwrap().error.as_deref(),
+            Some("A Record job needs the group's End")
+        );
+        type_in(&mut s, GroupField::End, "0900");
+        // [Create job…] saves the group and opens the job editor in it.
+        s.sched_group_outcome(GroupOutcome::CreateJob);
+        assert!(s.sched_group_editor.is_none());
+        let g = s.schedule.groups()[0].id;
+        let ed = s.sched_editor.as_ref().expect("the job editor");
+        assert_eq!(ed.group, Some(g));
+        assert_eq!(s.popup_target, Some(PopupTarget::ScheduleBookmark));
+        s.popup_confirm();
+        s.sched_editor.as_mut().unwrap().action = JobAction::Tune;
+        s.sched_editor_outcome(SchedEditorOutcome::Apply);
+        // Back in the group editor, with both jobs in order.
+        let ged = s
+            .sched_group_editor
+            .as_ref()
+            .expect("the group editor again");
+        assert_eq!(ged.original, Some(g));
+        assert_eq!(ged.members.len(), 2);
+        assert_eq!(ged.members[0].id, navtex);
+        s.sched_group_outcome(GroupOutcome::Cancel);
+        let jobs = s.schedule.jobs();
+        assert!(
+            jobs.iter()
+                .all(|j| j.group == Some(g) && j.window.start == 800)
+        );
+        assert_eq!(s.schedule.rows()[0], SchedRow::Group(g));
+        // A second group may not take the name.
+        s.schedule_request(SchedRequest::AddGroup);
+        type_in(&mut s, GroupField::Name, "Watch");
+        s.sched_group_outcome(GroupOutcome::Apply);
+        assert_eq!(
+            s.sched_group_editor.as_ref().unwrap().error.as_deref(),
+            Some("\"Watch\" is already a group of this list")
+        );
+        s.sched_group_outcome(GroupOutcome::Cancel);
+        // F8 on the group: Ungroup is the default.
+        s.schedule_request(SchedRequest::RemoveGroup(g));
+        assert_eq!(s.popup_target, Some(PopupTarget::ConfirmRemoveGroup(g)));
+        assert_eq!(s.popup.as_ref().unwrap().cursor, 0);
+        s.popup_confirm();
+        assert!(s.schedule.groups().is_empty());
+        assert_eq!(s.schedule.jobs().len(), 2, "the jobs stay");
+        assert!(s.schedule.jobs().iter().all(|j| j.window.start == 800));
+    }
+
+    #[test]
+    fn a_groups_record_job_tunes_back_to_a_watch_group_when_the_group_ends() {
+        use crate::schedule::group::Group;
+        use crate::schedule::window::Window;
+        let mut s = state_with_bookmark();
+        add_navtex_job(&mut s, RecType::Audio); // 0600-0630 Record
+        add_navtex_job(&mut s, RecType::Audio);
+        let ids: Vec<u64> = s.schedule.jobs().iter().map(|j| j.id).collect();
+        // A watch group at 05:00 tuning 2 187.5 kHz; the recordings group
+        // 06:00-06:30 goes back to it.
+        let mut watch_job = s.schedule.jobs()[1].clone();
+        watch_job.action = JobAction::Tune;
+        watch_job.tuning.frequency_hz = 2_187_500;
+        watch_job.bookmark.name = "DSC".into();
+        s.schedule.save_job(Some(1), watch_job);
+        let watch = s.schedule.save_group(
+            None,
+            Group {
+                name: "Watch".into(),
+                window: Window::new(500, 501, [true; 7]),
+                ..Group::default()
+            },
+            &[ids[1]],
+        );
+        s.schedule.save_group(
+            None,
+            Group {
+                name: "Fax".into(),
+                window: Window::new(600, 630, [true; 7]),
+                has_end: true,
+                after: crate::schedule::job::After::Job(watch),
+                ..Group::default()
+            },
+            &[ids[0]],
+        );
+        let rec = s
+            .schedule
+            .jobs()
+            .iter()
+            .position(|j| j.id == ids[0])
+            .unwrap();
+        assert_eq!(s.sched_then_label(rec), "", "a job in a group: the group's");
+        let fax = s.schedule.groups()[1].id;
+        assert_eq!(s.sched_group_then_label(fax), "   Then: ↴ group Watch");
+        s.schedule_tick(MON + 5 * H);
+        assert_eq!(s.radio.active().frequency_hz, 2_187_500);
+        s.schedule_tick(MON + 6 * H);
+        assert!(s.radio.active().recording);
+        assert_eq!(s.sched_group_status(fax), "REC 1 of 1 until Mo 06:30 UTC");
+        s.schedule_tick(MON + 6 * H + 30 * 60);
+        assert!(!s.radio.active().recording);
+        assert_eq!(
+            s.radio.active().frequency_hz,
+            2_187_500,
+            "back on the watch"
+        );
+        // Switched off, the group fires nothing.
+        s.schedule.select_group(fax);
+        s.schedule.toggle_job();
+        let i = s
+            .schedule
+            .jobs()
+            .iter()
+            .position(|j| j.id == ids[0])
+            .unwrap();
+        assert_eq!(s.sched_job_status(i), "Off: its group is switched off");
+        assert_eq!(s.sched_group_status(fax), "Off");
+        s.schedule_tick(MON + 30 * H);
+        assert!(!s.radio.active().recording);
+    }
+
+    #[test]
+    fn convert_to_group_makes_a_group_of_the_job_with_its_times() {
+        use crate::schedule::editor::SchedEditorField;
+        use crate::schedule::group_editor::GroupOutcome;
+        use crate::schedule::module::SchedRow;
+        let mut s = state_with_bookmark();
+        // A new Record job: the Group row's picker offers the conversion.
+        s.schedule_request(SchedRequest::Add);
+        s.popup_confirm();
+        let ed = s.sched_editor.as_mut().unwrap();
+        ed.select_field(SchedEditorField::Group);
+        let o = ed.enter();
+        s.sched_editor_outcome(o);
+        let items = s.popup.as_ref().unwrap().items.clone();
+        assert_eq!(items, vec!["(none)", "Convert to a new group…"]);
+        s.popup.as_mut().unwrap().down();
+        s.popup_confirm();
+        // Saved, in a group named after it with its times, the group's
+        // editor open to rename it.
+        assert!(s.sched_editor.is_none());
+        let g = s.schedule.groups()[0].clone();
+        assert_eq!(g.name, "NAVTEX");
+        assert_eq!((g.window.start, g.window.end, g.has_end), (600, 630, true));
+        let j = &s.schedule.jobs()[0];
+        assert_eq!((j.group, j.window.start), (Some(g.id), 600));
+        let ged = s.sched_group_editor.as_ref().expect("the group's editor");
+        assert_eq!(ged.original, Some(g.id));
+        assert_eq!(ged.members.len(), 1);
+        s.sched_group_outcome(GroupOutcome::Cancel);
+        assert_eq!(
+            s.schedule.rows(),
+            vec![SchedRow::Group(g.id), SchedRow::Job(0, true)]
+        );
+        // A second job, Tune only: by the button, a unique name, no end.
+        s.schedule_request(SchedRequest::Add);
+        s.popup_confirm();
+        let ed = s.sched_editor.as_mut().unwrap();
+        ed.action = JobAction::Tune;
+        assert!(ed.can_convert());
+        let o = ed.convert();
+        s.sched_editor_outcome(o);
+        let g2 = s.schedule.groups().iter().find(|x| x.id != g.id).unwrap();
+        assert_eq!((g2.name.as_str(), g2.has_end), ("NAVTEX 2", false));
+        s.sched_group_outcome(GroupOutcome::Cancel);
+        // A job already in a group is not converted.
+        s.schedule_request(SchedRequest::Edit(1));
+        let ed = s.sched_editor.as_ref().unwrap();
+        assert!(ed.group.is_some() && !ed.can_convert());
+        // A job the editor refuses is not converted either.
+        s.sched_editor_outcome(SchedEditorOutcome::Cancel);
+        s.schedule_request(SchedRequest::Add);
+        s.popup_confirm();
+        let ed = s.sched_editor.as_mut().unwrap();
+        ed.record_native = false;
+        let o = ed.convert();
+        s.sched_editor_outcome(o);
+        assert!(s.sched_editor.as_ref().unwrap().error.is_some());
+        assert_eq!(s.schedule.groups().len(), 2);
     }
 }

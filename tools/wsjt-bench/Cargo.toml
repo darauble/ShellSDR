@@ -1,0 +1,20 @@
+[package]
+name = "wsjt-bench"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "SPECIFICATION 71.9 step 1: mfsk-core FT8 / FT4 / WSPR decode and IQ front-end cost, for the Pi 3"
+publish = false
+
+# Standalone, not part of ShellSDR's build.
+[workspace]
+
+[dependencies]
+num-complex = "0.4"
+rustfft = "6"
+# No `parallel`: one core, as the WSJT decode worker on a Pi 3 (71.5).
+mfsk-core = { version = "0.18.0", default-features = false, features = ["std", "fft-rustfft", "ft8", "ft4", "wspr"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -48,11 +48,67 @@ pub struct Cli {
     /// may be repeated).
     #[arg(long, value_name = "PATH", requires = "serve")]
     pub serve_file: Vec<PathBuf>,
+
+    /// List the plugins found (name, id, version, author, file, state) and
+    /// exit.
+    #[arg(long)]
+    pub plugins: bool,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// Subcommands.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum Command {
+    /// Run a VFO type plugin headless on a baseband recording: the plan,
+    /// the grant, the proc, its audio and frames, and the CPU time per
+    /// second of signal.
+    PluginRun {
+        /// The plugin library (lib<name>.so).
+        file: PathBuf,
+        /// The baseband (IQ) WAV.
+        #[arg(long, value_name = "WAV")]
+        iq: PathBuf,
+        /// The VFO's frequency (Hz).
+        #[arg(long, value_name = "HZ")]
+        vfo: f64,
+        /// The recording's center (Hz) when its name and comment lack it.
+        #[arg(long, value_name = "HZ")]
+        center: Option<f64>,
+        /// The VFO's settings (a JSON object); the defaults fill the rest.
+        #[arg(long, value_name = "JSON")]
+        settings: Option<String>,
+        /// Write the plugin's audio to this WAV (48 kHz; stereo when granted).
+        #[arg(long, value_name = "WAV")]
+        audio: Option<PathBuf>,
+    },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_plugins_and_plugin_run() {
+        let cli = Cli::try_parse_from(["shellsdr", "--plugins"]).unwrap();
+        assert!(cli.plugins && cli.command.is_none());
+        let cli = Cli::try_parse_from([
+            "shellsdr",
+            "plugin-run",
+            "libtone.so",
+            "--iq",
+            "a.wav",
+            "--vfo",
+            "7030000",
+        ])
+        .unwrap();
+        let Some(Command::PluginRun { file, vfo, .. }) = cli.command else {
+            panic!("no plugin-run");
+        };
+        assert_eq!(file, PathBuf::from("libtone.so"));
+        assert_eq!(vfo, 7_030_000.0);
+    }
 
     #[test]
     fn parses_no_args() {

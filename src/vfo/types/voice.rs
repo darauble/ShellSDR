@@ -5,9 +5,13 @@ use num_complex::Complex32;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{NativeOutput, ProcessorMeters, Schema, Settings, VOICE, VfoProcessor, VfoType};
+use super::{
+    DataItem, NativeOutput, ProcessorMeters, Schema, Settings, VOICE, VfoProcessor, VfoType,
+};
+use crate::dsp::audio_nr::{AudioNr, Kind as AudioNrKind};
 use crate::dsp::chain::VfoChain;
-use crate::vfo::model::{AmAgcMode, CW_TONE_MAX_HZ, CW_TONE_MIN_HZ, Mode};
+use crate::vfo::front::Conditioning;
+use crate::vfo::model::{AmAgcMode, CW_TONE_MAX_HZ, CW_TONE_MIN_HZ, DeemphMode, Mode};
 
 /// Highest bandwidth the Bandwidth field allows (Hz; WFM is 150 kHz).
 pub const MAX_BANDWIDTH_HZ: f64 = 500_000.0;
@@ -21,6 +25,62 @@ pub struct VoiceSettings {
     pub snap_hz: u64,
     pub cw_tone_hz: f64,
     pub am_agc: AmAgcMode,
+    /// WFM: decode stereo (0.6.6-b; on by default).
+    pub stereo: bool,
+    /// WFM: the de-emphasis (0.6.6-b; 50 µs by default).
+    pub deemphasis: DeemphMode,
+    /// WFM: decode RDS (0.6.7-b; on by default).
+    pub rds: bool,
+}
+
+/// The RDS log's memory (MB, 1..5; 0.6.7-b). Not a [`VoiceSettings`]
+/// field: a change does not rebuild the processor.
+pub const RDS_MEMORY: &str = "rds_memory_mb";
+
+/// The FM band scan's settings (0.6.8-b, spec 65.7): not bookmark fields,
+/// no rebuild of the processor.
+pub const SCAN_BAND: &str = "scan_band";
+pub const SCAN_FROM: &str = "scan_from_mhz";
+pub const SCAN_TO: &str = "scan_to_mhz";
+pub const SCAN_STEP: &str = "scan_step_khz";
+pub const SCAN_DWELL: &str = "scan_dwell_s";
+pub const SCAN_THRESHOLD: &str = "scan_threshold_db";
+
+/// The scan settings of a VFO's settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScanSettings {
+    pub band: crate::rds::scan::ScanBand,
+    pub plan: crate::rds::scan::BandPlan,
+    pub dwell_s: f64,
+    pub threshold_db: f32,
+}
+
+pub fn scan_settings(s: &Settings) -> ScanSettings {
+    let num = |k: &str, d: f64, lo: f64, hi: f64| {
+        s.get(k).and_then(Value::as_f64).unwrap_or(d).clamp(lo, hi)
+    };
+    let band = s
+        .get(SCAN_BAND)
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let custom = (
+        num(SCAN_FROM, 64.0, 30.0, 300.0),
+        num(SCAN_TO, 108.0, 30.0, 300.0),
+        num(SCAN_STEP, 100.0, 10.0, 1000.0),
+    );
+    ScanSettings {
+        band,
+        plan: crate::rds::scan::BandPlan::of(band, custom),
+        dwell_s: num(SCAN_DWELL, 6.0, 2.0, 20.0),
+        threshold_db: num(SCAN_THRESHOLD, 12.0, 6.0, 30.0) as f32,
+    }
+}
+
+/// The RDS memory of a VFO's settings (MB, 1..5, default 1).
+pub fn rds_memory_mb(s: &Settings) -> usize {
+    s.get(RDS_MEMORY)
+        .and_then(Value::as_f64)
+        .map_or(1, |m| m.round().clamp(1.0, 5.0) as usize)
 }
 
 impl Default for VoiceSettings {
@@ -38,6 +98,9 @@ impl VoiceSettings {
             snap_hz: mode.default_snap_hz(),
             cw_tone_hz: crate::dsp::chain::DEFAULT_CW_TONE_HZ,
             am_agc: AmAgcMode::default(),
+            stereo: true,
+            deemphasis: DeemphMode::default(),
+            rds: true,
         }
     }
 
@@ -64,6 +127,18 @@ impl VoiceSettings {
             .and_then(|v| serde_json::from_value(v.clone()).ok())
         {
             out.am_agc = a;
+        }
+        if let Some(b) = s.get("stereo").and_then(Value::as_bool) {
+            out.stereo = b;
+        }
+        if let Some(b) = s.get("rds").and_then(Value::as_bool) {
+            out.rds = b;
+        }
+        if let Some(d) = s
+            .get("deemphasis")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+        {
+            out.deemphasis = d;
         }
         out
     }
@@ -98,74 +173,38 @@ impl VoiceSettings {
     }
 }
 
-/// The settings keys of the notches (0.4.14). Not schema fields: the
-/// Voice view edits them, bookmarks do not carry them, the VFO keeps them
-/// across restarts.
-pub const NOTCHES: &str = "notches";
-pub const NOTCH_ON: &str = "notch_on";
-/// At most this many notches.
-pub const MAX_NOTCHES: usize = 8;
-/// Notch width limits and the width of a new one (Hz).
-pub const NOTCH_MIN_WIDTH_HZ: f64 = 20.0;
-pub const NOTCH_MAX_WIDTH_HZ: f64 = 3_000.0;
-pub const NOTCH_DEFAULT_WIDTH_HZ: f64 = 100.0;
+// The notches are the channel front end's (spec 72.2, 0.6.26-b), kept
+// under these names for the Voice view.
+pub use crate::vfo::front::{
+    MAX_NOTCHES, NOTCH_DEFAULT_WIDTH_HZ, NOTCH_MAX_WIDTH_HZ, NOTCH_MIN_WIDTH_HZ, NOTCH_ON, NOTCHES,
+    Notch, Notches,
+};
 
-/// One notch on the channel: its centre as an offset from the dial
-/// frequency (Hz, signed: below the dial is negative) and its -3 dB width.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Notch {
-    pub offset_hz: f64,
-    pub width_hz: f64,
+/// The host's conditioning for a Voice VFO: as its keys say, without IF
+/// NR on WFM (72.7).
+fn conditioning(settings: &Settings, mode: Mode) -> Conditioning {
+    let mut c = Conditioning::from_settings(settings);
+    if mode == Mode::Wfm {
+        c.nr = None;
+    }
+    c
 }
 
-/// The notches of a Voice VFO: the list (by frequency) and the On/Off
-/// switch.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Notches {
-    pub on: bool,
-    pub list: Vec<Notch>,
+/// The modes audio NR is offered on (72.9).
+fn speech_modes() -> Vec<Value> {
+    [Mode::Am, Mode::Dsb, Mode::Usb, Mode::Lsb, Mode::Nfm]
+        .iter()
+        .map(|m| json!(m))
+        .collect()
 }
 
-impl Notches {
-    /// From a settings object (missing or bad: none, off).
-    pub fn from_settings(s: &Settings) -> Self {
-        let mut list: Vec<Notch> = s
-            .get(NOTCHES)
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        list.retain(|n| n.offset_hz.is_finite() && n.width_hz.is_finite());
-        list.truncate(MAX_NOTCHES);
-        for n in &mut list {
-            n.width_hz = n.width_hz.clamp(NOTCH_MIN_WIDTH_HZ, NOTCH_MAX_WIDTH_HZ);
-        }
-        list.sort_by(|a, b| a.offset_hz.total_cmp(&b.offset_hz));
-        Self {
-            on: s.get(NOTCH_ON).and_then(Value::as_bool).unwrap_or(false),
-            list,
-        }
-    }
-
-    /// Write into a settings object (no notches: the keys are removed).
-    pub fn write(&self, s: &mut Settings) {
-        if self.list.is_empty() && !self.on {
-            s.remove(NOTCHES);
-            s.remove(NOTCH_ON);
-            return;
-        }
-        s.insert(NOTCHES.into(), json!(self.list));
-        s.insert(NOTCH_ON.into(), json!(self.on));
-    }
-
-    /// The notches the channel passes through, as (offset, width) (none
-    /// while off).
-    pub fn active(&self) -> Vec<(f64, f64)> {
-        if !self.on {
-            return Vec::new();
-        }
-        self.list
-            .iter()
-            .map(|n| (n.offset_hz, n.width_hz))
-            .collect()
+/// The audio NR a Voice VFO in `mode` runs, as its keys ask (72.9):
+/// none on CW and WFM.
+fn audio_nr_kind(settings: &Settings, mode: Mode) -> AudioNrKind {
+    if matches!(mode, Mode::Cw | Mode::Wfm) {
+        AudioNrKind::Off
+    } else {
+        crate::vfo::front::audio_nr(settings)
     }
 }
 
@@ -188,7 +227,7 @@ impl VfoType for VoiceType {
     fn schema(&self, settings: &Settings) -> Schema {
         let v = VoiceSettings::from_settings(settings);
         let d = VoiceSettings::for_mode(v.mode);
-        serde_json::from_value(json!({
+        let schema = json!({
             "vfo_type": VOICE,
             "fields": [
                 {"key": "mode", "label": "Mode", "kind": "choice", "default": "Nfm",
@@ -204,10 +243,62 @@ impl VfoType for VoiceType {
                  "visible_if": {"mode": ["Cw"]}},
                 {"key": "am_agc", "label": "AM AGC", "kind": "choice", "default": "Audio",
                  "bookmark": true, "options": options(&AmAgcMode::ALL, AmAgcMode::label),
-                 "visible_if": {"mode": ["Am"]}}
+                 "visible_if": {"mode": ["Am"]}},
+                {"key": "stereo", "label": "Stereo", "kind": "bool", "default": true,
+                 "bookmark": true, "visible_if": {"mode": ["Wfm"]}},
+                {"key": "deemphasis", "label": "De-emphasis", "kind": "choice",
+                 "default": "Us50", "bookmark": true,
+                 "options": options(&DeemphMode::ALL, DeemphMode::label),
+                 "visible_if": {"mode": ["Wfm"]}},
+                {"key": "rds", "label": "RDS", "kind": "bool", "default": true,
+                 "bookmark": true, "visible_if": {"mode": ["Wfm"]}},
+                {"key": RDS_MEMORY, "label": "RDS memory", "kind": "number", "default": 1,
+                 "min": 1, "max": 5, "step": 1, "unit": "MB",
+                 "visible_if": {"mode": ["Wfm"]}},
+                {"key": SCAN_BAND, "label": "Scan band", "kind": "choice", "default": "Europe",
+                 "options": options(&crate::rds::scan::ScanBand::ALL, crate::rds::scan::ScanBand::label),
+                 "visible_if": {"mode": ["Wfm"]}},
+                {"key": SCAN_FROM, "label": "Scan from", "kind": "number", "default": 64.0,
+                 "min": 30.0, "max": 300.0, "step": 0.1, "unit": "MHz",
+                 "visible_if": {"mode": ["Wfm"], SCAN_BAND: ["Custom"]}},
+                {"key": SCAN_TO, "label": "Scan to", "kind": "number", "default": 108.0,
+                 "min": 30.0, "max": 300.0, "step": 0.1, "unit": "MHz",
+                 "visible_if": {"mode": ["Wfm"], SCAN_BAND: ["Custom"]}},
+                {"key": SCAN_STEP, "label": "Scan step", "kind": "number", "default": 100.0,
+                 "min": 10.0, "max": 1000.0, "step": 10.0, "unit": "kHz",
+                 "visible_if": {"mode": ["Wfm"], SCAN_BAND: ["Custom"]}},
+                {"key": SCAN_DWELL, "label": "Scan dwell", "kind": "number", "default": 6,
+                 "min": 2, "max": 20, "step": 1, "unit": "s",
+                 "visible_if": {"mode": ["Wfm"]}},
+                {"key": SCAN_THRESHOLD, "label": "Scan threshold", "kind": "number", "default": 12,
+                 "min": 6, "max": 30, "step": 1, "unit": "dB",
+                 "visible_if": {"mode": ["Wfm"]}}
             ]
-        }))
-        .expect("voice schema is valid")
+        });
+        let mut schema = schema;
+        // the host's conditioning (spec 72.2)
+        if let Some(f) = schema["fields"].as_array_mut() {
+            let not_wfm: Vec<Value> = Mode::ALL
+                .iter()
+                .filter(|m| **m != Mode::Wfm)
+                .map(|m| json!(m))
+                .collect();
+            for mut field in crate::vfo::front::schema_fields() {
+                // no IF NR on WFM: a Pi 3 core would not keep up (72.7)
+                if [crate::vfo::front::NR, crate::vfo::front::NR_AMOUNT]
+                    .contains(&field["key"].as_str().unwrap_or(""))
+                {
+                    field["visible_if"]["mode"] = json!(not_wfm);
+                }
+                f.push(field);
+            }
+            // audio NR on speech: not CW (RNNoise takes a tone for noise)
+            // nor WFM (stereo, broadcast quality) (72.9)
+            let mut anr = crate::vfo::front::audio_field();
+            anr["visible_if"] = json!({"mode": speech_modes()});
+            f.push(anr);
+        }
+        serde_json::from_value(schema).expect("voice schema is valid")
     }
 
     fn normalize(&self, settings: &mut Settings, changed: Option<&str>) {
@@ -230,6 +321,16 @@ impl VfoType for VoiceType {
 
     fn native_output(&self) -> NativeOutput {
         NativeOutput::Audio
+    }
+
+    fn native_channels(&self, settings: &Settings) -> u16 {
+        // WFM records stereo, also with Stereo off or while the pilot is
+        // lost (L = R): a recording never changes its format (spec 65.1).
+        if VoiceSettings::from_settings(settings).mode == Mode::Wfm {
+            2
+        } else {
+            1
+        }
     }
 
     fn native_token(&self) -> &'static str {
@@ -265,6 +366,7 @@ impl VfoType for VoiceType {
         match v.mode {
             Mode::Cw => s.push_str(&format!(" {}Hz", super::schema::fmt_num(v.cw_tone_hz))),
             Mode::Am => s.push_str(&format!(" {}", v.am_agc.label())),
+            Mode::Wfm if v.stereo => s.push_str(" Stereo"),
             _ => {}
         }
         s
@@ -277,7 +379,7 @@ impl VfoType for VoiceType {
         offset_hz: f64,
     ) -> Box<dyn VfoProcessor> {
         let v = VoiceSettings::from_settings(settings);
-        let mut chain = VfoChain::new_with_tone(
+        let chain = VfoChain::new_with_tone(
             source_rate_hz,
             offset_hz,
             v.mode,
@@ -285,8 +387,21 @@ impl VfoType for VoiceType {
             v.am_agc,
             v.cw_tone_hz,
         );
-        chain.set_notches(&Notches::from_settings(settings).active());
-        Box::new(VoiceProcessor { chain, settings: v })
+        let mut chain = chain.with_wfm(v.stereo, v.deemphasis).with_rds(v.rds);
+        chain.set_conditioning(&conditioning(settings, v.mode));
+        Box::new(VoiceProcessor {
+            anr: AudioNr::new(audio_nr_kind(settings, v.mode)),
+            chain,
+            settings: v,
+            freq_hz: settings
+                .get("_vfo_hz")
+                .and_then(Value::as_f64)
+                .map_or(0, |f| f.round().max(0.0) as u64),
+            rds_every: (source_rate_hz * RDS_REPORT_S) as usize,
+            rds_fed: 0,
+            rds_last: None,
+            rds_out: Vec::new(),
+        })
     }
 }
 
@@ -294,12 +409,53 @@ impl VfoType for VoiceType {
 /// change of only the notches is taken live).
 struct VoiceProcessor {
     chain: VfoChain,
+    /// Audio NR after the demodulator, when on (72.9).
+    anr: Option<AudioNr>,
     settings: VoiceSettings,
+    /// The frequency it was built for (Hz; 0 when not told), stamped on
+    /// the RDS reports.
+    freq_hz: u64,
+    /// Input samples between RDS reports, and fed since the last.
+    rds_every: usize,
+    rds_fed: usize,
+    /// What the last report said (an unchanged one is not sent).
+    rds_last: Option<crate::rds::RdsInfo>,
+    rds_out: Vec<DataItem>,
 }
+
+/// Seconds between RDS reports.
+const RDS_REPORT_S: f64 = 0.5;
 
 impl VfoProcessor for VoiceProcessor {
     fn process(&mut self, wideband: &[Complex32]) -> Vec<f32> {
-        self.chain.process(wideband)
+        let mut audio = self.chain.process(wideband);
+        if let Some(nr) = &mut self.anr
+            && !self.chain.stereo()
+        {
+            nr.process(&mut audio);
+        }
+        self.rds_fed += wideband.len();
+        if self.rds_fed >= self.rds_every {
+            self.rds_fed = 0;
+            let stereo = self.chain.pilot().is_some_and(|p| p.locked);
+            if let Some(mut r) = self.chain.rds_report() {
+                r.stereo = stereo;
+                r.freq_hz = self.freq_hz;
+                if !r.events.is_empty() || self.rds_last.as_ref() != Some(&r.info) {
+                    self.rds_last = Some(r.info.clone());
+                    self.rds_out.push(DataItem::Rds(Box::new(r)));
+                }
+            }
+        }
+        audio
+    }
+
+    fn take_data(&mut self) -> Vec<DataItem> {
+        std::mem::take(&mut self.rds_out)
+    }
+
+    fn stereo(&self) -> bool {
+        self.chain.stereo()
     }
 
     fn channel_iq(&self) -> (&[Complex32], f64) {
@@ -319,17 +475,35 @@ impl VfoProcessor for VoiceProcessor {
             return false;
         }
         self.chain
-            .set_notches(&Notches::from_settings(settings).active());
+            .set_conditioning(&conditioning(settings, self.settings.mode));
+        // a stage already on keeps its state
+        let kind = audio_nr_kind(settings, self.settings.mode);
+        if self.anr.as_ref().map(AudioNr::kind) != Some(kind) {
+            self.anr = AudioNr::new(kind);
+        }
         true
     }
 }
 
 /// The keys Voice owns.
-const VOICE_KEYS: [&str; 5] = ["mode", "bandwidth_hz", "snap_hz", "cw_tone_hz", "am_agc"];
+const VOICE_KEYS: [&str; 8] = [
+    "mode",
+    "bandwidth_hz",
+    "snap_hz",
+    "cw_tone_hz",
+    "am_agc",
+    "stereo",
+    "deemphasis",
+    "rds",
+];
 
 impl VfoProcessor for VfoChain {
     fn process(&mut self, wideband: &[Complex32]) -> Vec<f32> {
         VfoChain::process(self, wideband)
+    }
+
+    fn stereo(&self) -> bool {
+        VfoChain::stereo(self)
     }
 
     fn channel_iq(&self) -> (&[Complex32], f64) {
@@ -345,6 +519,7 @@ impl VfoProcessor for VfoChain {
             level_db: self.level_db(),
             agc_gain_db: self.agc_gain_db(),
             decoder: None,
+            pilot: self.pilot(),
         }
     }
 }
@@ -361,10 +536,14 @@ mod tests {
             snap_hz: 100,
             cw_tone_hz: 700.0,
             am_agc: AmAgcMode::Carrier,
+            stereo: false,
+            deemphasis: DeemphMode::Us75,
+            rds: false,
         };
         let s = v.to_settings();
         assert_eq!(s["mode"], "Usb");
         assert_eq!(s["am_agc"], "Carrier");
+        assert_eq!(s["deemphasis"], "Us75");
         assert_eq!(VoiceSettings::from_settings(&s), v);
     }
 
@@ -406,9 +585,56 @@ mod tests {
         };
         assert_eq!(
             keys(Mode::Usb),
-            ["mode", "bandwidth_hz"],
-            "the step is the VFO's Step row"
+            ["mode", "bandwidth_hz", "nb", "nr", "anr"],
+            "the step is the VFO's Step row; NB, NR and audio NR are the front end's"
         );
+        // their levels only while on
+        let mut on = VoiceSettings::for_mode(Mode::Usb).to_settings();
+        on.insert("nb".into(), json!(true));
+        on.insert("nr".into(), json!(true));
+        let shown: Vec<String> = t
+            .schema(&on)
+            .visible_fields(&on, false)
+            .iter()
+            .map(|f| f.key.clone())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "mode",
+                "bandwidth_hz",
+                "nb",
+                "nb_level",
+                "nr",
+                "nr_amount",
+                "anr"
+            ]
+        );
+        on.insert("mode".into(), json!("Wfm"));
+        let wfm: Vec<String> = t
+            .schema(&on)
+            .visible_fields(&on, false)
+            .iter()
+            .map(|f| f.key.clone())
+            .collect();
+        assert!(
+            wfm.contains(&"nb".to_string()) && !wfm.contains(&"nr".to_string()),
+            "no NR on WFM: {wfm:?}"
+        );
+        assert_eq!(conditioning(&on, Mode::Wfm).nr, None);
+        assert!(conditioning(&on, Mode::Usb).nr.is_some());
+        assert!(!wfm.contains(&"anr".to_string()), "no audio NR on WFM");
+        assert!(!keys(Mode::Cw).contains(&"anr".to_string()), "nor on CW");
+        for m in [Mode::Am, Mode::Dsb, Mode::Lsb, Mode::Nfm] {
+            assert!(keys(m).contains(&"anr".to_string()), "{m:?}");
+        }
+        on.insert("anr".into(), json!("RNNoise"));
+        assert_eq!(audio_nr_kind(&on, Mode::Usb), AudioNrKind::RnNoise);
+        assert_eq!(audio_nr_kind(&on, Mode::Cw), AudioNrKind::Off);
+        assert_eq!(audio_nr_kind(&on, Mode::Wfm), AudioNrKind::Off);
+        on.insert("anr".into(), json!("NR2"));
+        assert_eq!(audio_nr_kind(&on, Mode::Lsb), AudioNrKind::Nr2);
+        on.insert("anr".into(), json!("RNNoise"));
         assert!(keys(Mode::Cw).contains(&"cw_tone_hz".to_string()));
         assert!(keys(Mode::Am).contains(&"am_agc".to_string()));
         let s = VoiceSettings::for_mode(Mode::Cw).to_settings();
@@ -465,7 +691,9 @@ mod tests {
                 v.bandwidth_hz,
                 v.am_agc,
                 v.cw_tone_hz,
-            );
+            )
+            .with_wfm(v.stereo, v.deemphasis);
+            assert_eq!(p.stereo(), mode == Mode::Wfm, "WFM is stereo by default");
             let (a, b): (Vec<f32>, Vec<f32>) = iq
                 .chunks(1250)
                 .map(|blk| (p.process(blk), c.process(blk)))
@@ -518,6 +746,31 @@ mod tests {
         assert!(p.update_settings(&s));
         let again = level(&mut p);
         assert!(again > open * 0.5, "switched off: {again}");
+        // the blanker and NR are taken live too; a clean tone stays
+        s.insert(crate::vfo::front::NB.into(), json!(true));
+        s.insert(crate::vfo::front::NR.into(), json!(true));
+        assert!(p.update_settings(&s), "NB and NR: taken live");
+        let cleaned = level(&mut p);
+        assert!(
+            cleaned > open * 0.5,
+            "the tone through NB and NR: {open} -> {cleaned}"
+        );
+        s.insert(crate::vfo::front::NR_AMOUNT.into(), json!(150.0));
+        assert!(p.update_settings(&s));
+        // audio NR live as well: the block's length is kept
+        s.insert(crate::vfo::front::ANR.into(), json!("RNNoise"));
+        assert!(p.update_settings(&s), "audio NR: taken live");
+        let band = vec![Complex32::new(0.01, 0.0); 4_000];
+        let plain = p.process(&band).len();
+        assert!(plain > 0);
+        assert_eq!(p.process(&band).len(), plain);
+        for kind in ["OMLSA", "NR2"] {
+            s.insert(crate::vfo::front::ANR.into(), json!(kind));
+            assert!(p.update_settings(&s), "{kind}: taken live");
+            assert_eq!(p.process(&band).len(), plain);
+        }
+        s.insert(crate::vfo::front::ANR.into(), json!("Off"));
+        assert!(p.update_settings(&s));
         s.insert("mode".into(), json!("Lsb"));
         assert!(!p.update_settings(&s), "another mode: rebuilt");
     }

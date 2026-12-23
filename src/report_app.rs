@@ -55,6 +55,7 @@ pub enum ReportSetting {
     HookHfdl,
     HookNavtex,
     HookAle,
+    HookWsjt,
     HookHealth,
     HookTest,
     /// The phone status page (spec 49.10): the switch, the address, the
@@ -66,7 +67,7 @@ pub enum ReportSetting {
 }
 
 impl ReportSetting {
-    pub const ALL: [ReportSetting; 18] = [
+    pub const ALL: [ReportSetting; 19] = [
         ReportSetting::Folder,
         ReportSetting::LocalTime,
         ReportSetting::KeepDays,
@@ -79,6 +80,7 @@ impl ReportSetting {
         ReportSetting::HookHfdl,
         ReportSetting::HookNavtex,
         ReportSetting::HookAle,
+        ReportSetting::HookWsjt,
         ReportSetting::HookHealth,
         ReportSetting::HookTest,
         ReportSetting::StatusPage,
@@ -97,6 +99,7 @@ impl ReportSetting {
                 | ReportSetting::HookHfdl
                 | ReportSetting::HookNavtex
                 | ReportSetting::HookAle
+                | ReportSetting::HookWsjt
                 | ReportSetting::HookHealth
                 | ReportSetting::StatusPage
         )
@@ -285,7 +288,10 @@ pub fn job_runs(events: &[&crate::report::model::Event], name: &str) -> Vec<JobR
 /// NAVTEX is not one: a station sends for a few minutes every four hours,
 /// and an HF channel stays quiet for hours.
 fn decodes(vfo_type: &str) -> bool {
-    matches!(vfo_type, "DSC" | "HFDL" | "FAX" | "Digital" | "ALE")
+    matches!(
+        vfo_type,
+        "DSC" | "HFDL" | "FAX" | "Digital" | "ALE" | "WSJT"
+    )
 }
 
 /// The median of a spectrum frame, dB.
@@ -535,6 +541,7 @@ impl AppState {
         }
         self.report_navtex();
         self.report_ale();
+        self.report_wsjt();
         let calls = self
             .dsc
             .as_mut()
@@ -786,6 +793,50 @@ impl AppState {
         for (text, hz) in n.events {
             let tag = self.vfo_tag_near(crate::vfo::types::ALE, hz);
             self.report_event(Level::Info, Category::Ale, format!("{tag}{text}"), None);
+        }
+    }
+
+    fn report_wsjt(&mut self) {
+        let n = self
+            .wsjt
+            .as_mut()
+            .map(|s| s.take_reported())
+            .unwrap_or_default();
+        self.report_wsjt_counts(n);
+    }
+
+    /// Count what the WSJT service accepted (also its last decodes when
+    /// the last WSJT VFO goes): the decodes by mode, balloon fixes, slots
+    /// dropped, the calls and balloons heard (live only), and a log line
+    /// for each watched call heard and each followed balloon's fix (spec
+    /// 71.6).
+    pub fn report_wsjt_counts(&mut self, n: crate::wsjt::service::Reported) {
+        let all = n.ft8 + n.ft4 + n.wspr + n.later.values().sum::<u64>();
+        self.note_decoded(all);
+        self.report_output(keys::WSJT_DECODES, all);
+        self.report_output(keys::WSJT_FT8, n.ft8);
+        self.report_output(keys::WSJT_FT4, n.ft4);
+        self.report_output(keys::WSJT_WSPR, n.wspr);
+        for (&sub, &c) in &n.later {
+            self.report_output(&keys::wsjt_mode(sub), c);
+        }
+        self.report_output(keys::WSJT_FIXES, n.fixes);
+        if n.dropped > 0 {
+            self.report_count(keys::WSJT_DROPPED, n.dropped);
+        }
+        if self.source.kind != crate::source::model::SourceKind::File
+            && let Some(r) = &mut self.report
+        {
+            let (now, off) = (now_unix(), self.utc_offset_min);
+            let st: Vec<String> = n.stations.into_iter().collect();
+            let bl: Vec<String> = n.balloons.into_iter().collect();
+            use crate::report::seen::SeenKind;
+            r.seen(now, off, SeenKind::WsjtStation, &st);
+            r.seen(now, off, SeenKind::WsjtBalloon, &bl);
+        }
+        for (text, hz) in n.events {
+            let tag = self.vfo_tag_near(crate::vfo::types::WSJT, hz);
+            self.report_event(Level::Info, Category::Wsjt, format!("{tag}{text}"), None);
         }
     }
 
@@ -1147,6 +1198,7 @@ impl AppState {
             | ReportSetting::HookHfdl
             | ReportSetting::HookNavtex
             | ReportSetting::HookAle
+            | ReportSetting::HookWsjt
             | ReportSetting::HookHealth => {
                 let c = &mut self.report_config;
                 let b = match row {
@@ -1156,6 +1208,7 @@ impl AppState {
                     ReportSetting::HookHfdl => &mut c.hook_hfdl,
                     ReportSetting::HookNavtex => &mut c.hook_navtex,
                     ReportSetting::HookAle => &mut c.hook_ale,
+                    ReportSetting::HookWsjt => &mut c.hook_wsjt,
                     _ => &mut c.hook_health,
                 };
                 *b = !*b;
@@ -1263,6 +1316,7 @@ impl AppState {
             r.config.hook_hfdl = c.hook_hfdl;
             r.config.hook_navtex = c.hook_navtex;
             r.config.hook_ale = c.hook_ale;
+            r.config.hook_wsjt = c.hook_wsjt;
             r.config.hook_health = c.hook_health;
         }
     }
@@ -1718,6 +1772,67 @@ mod tests {
             r.config.hook_filter().wants(watch),
             "on ALE watch is on by default"
         );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn wsjt_decodes_are_counted_with_calls_balloons_and_watch_in_the_log() {
+        let (mut s, d) = state_with_report("wsjt");
+        let n = crate::wsjt::service::Reported {
+            ft8: 4,
+            ft4: 1,
+            wspr: 2,
+            later: [
+                (crate::wsjt::dials::Sub::Jt9, 2),
+                (crate::wsjt::dials::Sub::Msk144, 1),
+            ]
+            .into(),
+            fixes: 1,
+            dropped: 2,
+            stations: ["DL1ABC".to_string(), "LY2BOS".to_string()].into(),
+            balloons: ["LY2BOS".to_string()].into(),
+            events: vec![
+                (
+                    "WATCH 13:02  LY2BOS heard on FT8 14074 kHz: CQ LY2BOS KO24".into(),
+                    14_074_000,
+                ),
+                (
+                    "BALLOON 13:04  LY2BOS KO24ab 12340 m on WSPR 14095.6 kHz".into(),
+                    14_095_600,
+                ),
+            ],
+        };
+        s.report_wsjt_counts(n);
+        let r = s.report.as_ref().unwrap();
+        let day = r.doc().day(r.today_key()).unwrap();
+        assert_eq!(
+            day.get(keys::WSJT_DECODES),
+            10,
+            "the later modes count in all"
+        );
+        assert_eq!(day.get(keys::WSJT_FT8), 4);
+        assert_eq!(day.get(keys::WSJT_FT4), 1);
+        assert_eq!(day.get(keys::WSJT_WSPR), 2);
+        assert_eq!(day.get("wsjt.jt9"), 2, "each later mode its own");
+        assert_eq!(day.get("wsjt.msk144"), 1);
+        assert_eq!(
+            keys::wsjt_modes_text(|k| day.get(k)),
+            "FT8 4, FT4 1, WSPR 2, JT9 2, MSK144 1"
+        );
+        assert_eq!(day.get(keys::WSJT_FIXES), 1);
+        assert_eq!(day.get(keys::WSJT_DROPPED), 2);
+        assert_eq!(day.max_of(keys::WSJT_STATIONS), Some(2));
+        assert_eq!(day.max_of(keys::WSJT_BALLOONS), Some(1));
+        let ev = r.today();
+        let (watch, balloon) = (&ev[ev.len() - 2], &ev[ev.len() - 1]);
+        assert_eq!((watch.level, watch.category), (Level::Info, Category::Wsjt));
+        assert!(r.config.hook_filter().wants(watch));
+        assert!(r.config.hook_filter().wants(balloon));
+        let off = crate::report::hook::HookFilter {
+            wsjt: false,
+            ..r.config.hook_filter()
+        };
+        assert!(!off.wants(balloon));
         std::fs::remove_dir_all(d).unwrap();
     }
 
