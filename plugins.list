@@ -10,3 +10,4 @@
 # plugin's latest GitHub release and installs the .deb files with ShellSDR's own to check that
 # every plugin loads. `tools/dev plugins [x64|arm64|all]` builds them from ../<name> into dist/.
 darauble/DBL-DAB
+darauble/DBL-CW-AI

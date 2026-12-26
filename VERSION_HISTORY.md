@@ -25,7 +25,7 @@ Everything since 0.6.0, gathered from the betas 0.6.1-b to 0.6.40-b. The SPECIFI
   - example plugins `tone` (a CW receiver) and `beacon` (a burst logger with every kind of tab);
   - plugins build as Linux `.so` and Windows `.dll`;
   - the README has a plugin chapter.
-- **External plugins in every release** (47.22). Each GitHub release now also carries the `.tar.gz` and `.deb` files of the latest release of each external plugin in `plugins.list`. The first is **DAB / DAB+** ([DBL-DAB](https://github.com/darauble/DBL-DAB)). The workflow checks that each plugin loads with that ShellSDR. `tools/dev plugins` builds them locally.
+- **External plugins in every release** (47.22). Each GitHub release now also carries the `.tar.gz` and `.deb` files of the latest release of each external plugin in `plugins.list`. The first are **DAB / DAB+** ([DBL-DAB](https://github.com/darauble/DBL-DAB)) and a **CW skimmer** with neural decoders ([DBL-CW-AI](https://github.com/darauble/DBL-CW-AI), Linux only). The workflow checks that each plugin loads with that ShellSDR. `tools/dev plugins` builds them locally.
 
 ### WSJT: FT8, FT4, WSPR and more (SPECIFICATION.md 71)
 - **A new VFO type.** One WSJT VFO decodes FT8, FT4 and WSPR on every dial of the ticked modes inside its span at once (*In span*), or just at the VFO's frequency. The dials are the IARU region's from WSJT-X's list, plus your own in `Own dials` (`FT8 14074, WSPR 10138.7`). Slots follow the system clock live, and the recording's own time in playback.
